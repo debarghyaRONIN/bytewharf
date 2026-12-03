@@ -6,7 +6,7 @@ browser-based development environments, shipped as one Rust binary with a React 
 **Status:** phases 1-6 done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
-a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines), and
+a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines),
 browser workspaces (VS Code via code-server, one container per workspace, idle shutdown), and
 branch protection with rebase merges.
 Needs git 2.40 or newer.
@@ -151,6 +151,9 @@ For UI development, run the server and then `npm run dev` in `web/`.
 ```sh
 cargo test
 ```
+
+GitHub Actions runs the same checks on every push and pull request (`.github/workflows/ci.yml`):
+the web build, `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test`.
 
 The workspace test runs only when Docker is available. It builds a small stand-in image
 (`bytewharf-test-workspace:1`, from `alpine:3`) the first time.
