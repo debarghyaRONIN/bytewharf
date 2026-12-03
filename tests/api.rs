@@ -20,7 +20,7 @@ async fn start(open_signup: bool) -> Env {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let config = Config::for_tests(dir.path(), &url, open_signup);
     let store = Store::open(&config.database_path()).unwrap();
-    let app = router(AppState::new(config, store));
+    let app = router(AppState::new(config, store).unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Env { url, _dir: dir }
 }
@@ -818,4 +818,441 @@ async fn pull_request_flow() {
         .call(&carol, "GET", &format!("{base}/commits"), None)
         .await;
     assert_eq!(commits[0]["title"], "ff commit");
+}
+
+/// Polls `path` until `done` accepts the body, for work the server finishes in the background.
+async fn wait_for(env: &Env, c: &Client, path: &str, done: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..100 {
+        let (_, body) = env.call(c, "GET", path, None).await;
+        if done(&body) {
+            return body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting on {path}");
+}
+
+/// A request from a runner, authenticated with a runner or job token.
+async fn runner_call(
+    env: &Env,
+    token: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Client::new()
+        .post(format!("{}/api/v1/runner{path}", env.url))
+        .bearer_auth(token)
+        .header("X-Bytewharf-Request", "1");
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status();
+    (status, res.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pipeline_flow() {
+    let env = start(true).await;
+    let root = env.signup("root").await;
+    let alice = env.signup("alice").await;
+    let carol = env.signup("carol").await;
+
+    // Only site admins manage runners; the token is shown once.
+    assert_eq!(
+        env.call(
+            &alice,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r1"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, created) = env
+        .call(
+            &root,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r1"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let runner_token = created["token"].as_str().unwrap().to_string();
+    assert!(runner_token.starts_with("bwr_"));
+    assert_eq!(
+        runner_call(&env, "bwr_forged", "/claim", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/carol",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+
+    // Secrets: admins set them; values are never returned; readers cannot see them.
+    let (s, _) = env
+        .call(
+            &alice,
+            "PUT",
+            "/api/v1/projects/proj/secrets/DEPLOY_KEY",
+            Some(json!({"value": "s3cr3t-value"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, list) = env
+        .call(&alice, "GET", "/api/v1/projects/proj/secrets", None)
+        .await;
+    assert_eq!(list[0]["name"], "DEPLOY_KEY");
+    assert!(!list.to_string().contains("s3cr3t"));
+    assert_ne!(
+        env.call(&carol, "GET", "/api/v1/projects/proj/secrets", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        env.call(
+            &alice,
+            "PUT",
+            "/api/v1/projects/proj/secrets/1BAD",
+            Some(json!({"value": "x"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let token = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/tokens",
+            Some(json!({"name": "cli"})),
+        )
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let host = env.url.trim_start_matches("http://");
+    let remote = format!("http://alice:{token}@{host}/git/proj/app.git");
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::create_dir(w.join(".bytewharf")).unwrap();
+    let pipeline = "image: alpine:3\nbranches: [main]\nsteps:\n  - name: build\n    run: echo building\n  - name: deploy\n    run: echo $DEPLOY_KEY\n    secrets: [DEPLOY_KEY]\n";
+    commit_and_push(
+        w,
+        &remote,
+        "main",
+        &[(".bytewharf/pipeline.yaml", pipeline)],
+        "add pipeline",
+    )
+    .await;
+
+    // A push to a covered branch queues a run.
+    let base = "/api/v1/projects/proj/repos/app";
+    let runs = wait_for(&env, &carol, &format!("{base}/runs"), |b| {
+        b.as_array().is_some_and(|a| a.len() == 1)
+    })
+    .await;
+    assert_eq!(
+        (runs[0]["number"].as_i64(), runs[0]["event"].as_str()),
+        (Some(1), Some("push"))
+    );
+    assert_eq!(runs[0]["status"], "queued");
+
+    // The runner claims it and receives only the secrets the steps asked for.
+    let (s, job) = runner_call(&env, &runner_token, "/claim", None).await;
+    assert_eq!(s, StatusCode::OK, "{job}");
+    let job_token = job["jobToken"].as_str().unwrap().to_string();
+    assert_eq!(job["steps"][0]["secrets"], json!({}));
+    assert_eq!(job["steps"][1]["secrets"]["DEPLOY_KEY"], "s3cr3t-value");
+    assert_eq!(job["steps"][0]["env"]["BYTEWHARF_REPO"], "proj/app");
+
+    let source = Client::new()
+        .get(format!("{}/api/v1/runner/job/source", env.url))
+        .bearer_auth(&job_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(source.status(), StatusCode::OK);
+    let tar = source.bytes().await.unwrap();
+    assert!(
+        tar.windows(13).any(|w| w == b"pipeline.yaml"),
+        "archive holds the files"
+    );
+    // A runner token is not a job token.
+    assert_eq!(
+        runner_call(&env, &runner_token, "/job/heartbeat", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    assert_eq!(
+        runner_call(&env, &job_token, "/job/steps/0/start", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let res = Client::new()
+        .post(format!("{}/api/v1/runner/job/steps/0/log", env.url))
+        .bearer_auth(&job_token)
+        .header("X-Bytewharf-Request", "1")
+        .body("building\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let (s, _) = runner_call(
+        &env,
+        &job_token,
+        "/job/steps/0/finish",
+        Some(json!({"status": "success", "exitCode": 0})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    runner_call(&env, &job_token, "/job/steps/1/start", None).await;
+    runner_call(
+        &env,
+        &job_token,
+        "/job/steps/1/finish",
+        Some(json!({"status": "failure", "exitCode": 3})),
+    )
+    .await;
+    // The server trusts the step reports over a claimed overall success.
+    let (s, _) = runner_call(
+        &env,
+        &job_token,
+        "/job/finish",
+        Some(json!({"status": "success"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(
+        runner_call(&env, &job_token, "/job/heartbeat", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED,
+        "job token retired"
+    );
+
+    let (_, run) = env
+        .call(&carol, "GET", &format!("{base}/runs/1"), None)
+        .await;
+    assert_eq!(run["status"], "failure");
+    assert_eq!(run["runner"], "r1");
+    assert_eq!(
+        (
+            run["steps"][0]["status"].as_str(),
+            run["steps"][1]["exitCode"].as_i64()
+        ),
+        (Some("success"), Some(3))
+    );
+    let (_, log) = env
+        .call(
+            &carol,
+            "GET",
+            &format!("{base}/runs/1/steps/0/log?offset=0"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (log["content"].as_str(), log["complete"].as_bool()),
+        (Some("building\n"), Some(true))
+    );
+    let (_, log) = env
+        .call(
+            &carol,
+            "GET",
+            &format!("{base}/runs/1/steps/0/log?offset=4"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (log["content"].as_str(), log["nextOffset"].as_i64()),
+        (Some("ding\n"), Some(9))
+    );
+
+    // A branch outside the filter does not run on push, but does once a pull request is open.
+    commit_and_push(w, &remote, "feature", &[("a.txt", "a")], "feature work").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        env.call(&carol, "GET", &format!("{base}/runs"), None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (s, pr) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{base}/pulls"),
+            Some(json!({"title": "Feature", "sourceBranch": "feature", "targetBranch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{pr}");
+    let (_, run) = env
+        .call(&carol, "GET", &format!("{base}/runs/2"), None)
+        .await;
+    assert_eq!(
+        (run["event"].as_str(), run["prNumber"].as_i64()),
+        (Some("pull_request"), Some(1))
+    );
+    let (_, view) = env
+        .call(&carol, "GET", &format!("{base}/pulls/1"), None)
+        .await;
+    assert_eq!(view["check"]["number"], 2, "the PR shows its check");
+
+    // Cancelling a running run tells the runner to stop.
+    let (_, job) = runner_call(&env, &runner_token, "/claim", None).await;
+    let job_token = job["jobToken"].as_str().unwrap().to_string();
+    assert_eq!(
+        env.call(&carol, "POST", &format!("{base}/runs/2/cancel"), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        env.call(&alice, "POST", &format!("{base}/runs/2/cancel"), None)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        runner_call(&env, &job_token, "/job/heartbeat", None)
+            .await
+            .1["cancel"],
+        true
+    );
+    runner_call(
+        &env,
+        &job_token,
+        "/job/finish",
+        Some(json!({"status": "cancelled"})),
+    )
+    .await;
+    let (_, run) = env
+        .call(&carol, "GET", &format!("{base}/runs/2"), None)
+        .await;
+    assert_eq!(run["status"], "cancelled");
+    assert_eq!(run["steps"][0]["status"], "cancelled");
+
+    // A waiting runner is woken as soon as a run is queued.
+    let waiting = {
+        let (url, t) = (env.url.clone(), runner_token.clone());
+        tokio::spawn(async move {
+            let res = Client::new()
+                .post(format!("{url}/api/v1/runner/claim"))
+                .bearer_auth(t)
+                .header("X-Bytewharf-Request", "1")
+                .send()
+                .await
+                .unwrap();
+            (
+                res.status(),
+                res.json::<Value>().await.unwrap_or(Value::Null),
+            )
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let started = std::time::Instant::now();
+    let (s, run) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{base}/runs"),
+            Some(json!({"branch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{run}");
+    assert_eq!(
+        (run["number"].as_i64(), run["triggeredBy"].as_str()),
+        (Some(3), Some("alice"))
+    );
+    let (s, job) = waiting.await.unwrap();
+    assert_eq!((s, job["runNumber"].as_i64()), (StatusCode::OK, Some(3)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    // A queued run is cancelled at once; a finished one cannot be cancelled again.
+    env.call(
+        &alice,
+        "POST",
+        &format!("{base}/runs"),
+        Some(json!({"branch": "main"})),
+    )
+    .await;
+    assert_eq!(
+        env.call(&alice, "POST", &format!("{base}/runs/4/cancel"), None)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        env.call(&carol, "GET", &format!("{base}/runs/4"), None)
+            .await
+            .1["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        env.call(&alice, "POST", &format!("{base}/runs/4/cancel"), None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        env.call(
+            &alice,
+            "POST",
+            &format!("{base}/runs"),
+            Some(json!({"branch": "nope"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A broken pipeline file produces a visible failed run, not silence.
+    commit_and_push(
+        w,
+        &remote,
+        "main",
+        &[(".bytewharf/pipeline.yaml", "steps: [oops")],
+        "break it",
+    )
+    .await;
+    let runs = wait_for(&env, &carol, &format!("{base}/runs"), |b| {
+        b.as_array().is_some_and(|a| a.len() == 5)
+    })
+    .await;
+    assert_eq!(runs[0]["status"], "error");
+    assert!(
+        runs[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid pipeline file")
+    );
 }

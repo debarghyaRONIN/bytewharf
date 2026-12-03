@@ -195,6 +195,24 @@ impl GitManager {
         }
     }
 
+    /// Streams the files of a commit as a tar archive.
+    pub fn archive(&self, repo_id: i64, sha: &str) -> Result<Body> {
+        valid_ref(sha)?;
+        let mut child = self
+            .command()
+            .args(["archive", "--format=tar", sha])
+            .current_dir(self.path(repo_id))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(Body::from_stream(ReaderStream::new(stdout)))
+    }
+
     /// Whether a repository has no commits yet.
     pub async fn is_empty(&self, repo_id: i64) -> Result<bool> {
         let out = self
@@ -364,7 +382,7 @@ impl GitManager {
         path_info: &str,
         remote_user: &str,
         req: Request<Body>,
-    ) -> Result<Response<Body>> {
+    ) -> Result<(Response<Body>, tokio::task::JoinHandle<()>)> {
         let (parts, body) = req.into_parts();
         let (method, headers) = (&parts.method, &parts.headers);
         let query = parts.uri.query().unwrap_or("");
@@ -455,12 +473,14 @@ impl GitManager {
             }
         }
 
-        // Keep the child alive (and reaped) until its output has been streamed.
-        tokio::spawn(async move {
+        // Keep the child alive (and reaped) until its output has been streamed. The handle
+        // resolves once git has exited, which for a push means its refs are updated.
+        let done = tokio::spawn(async move {
             let _ = child.wait().await;
         });
         builder
             .body(Body::from_stream(ReaderStream::new(stdout)))
+            .map(|res| (res, done))
             .map_err(|e| GitError::Failed {
                 cmd: "http-backend".into(),
                 msg: e.to_string(),

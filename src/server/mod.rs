@@ -1,11 +1,16 @@
 //! Wires Bytewharf's HTTP API, Git endpoints and web UI together.
 
 mod api;
+mod ci;
 mod git;
 mod pulls;
 mod ui;
 
-use std::sync::LazyLock;
+pub use ci::RUNNER_SILENCE_LIMIT_MS;
+
+use std::sync::{Arc, LazyLock};
+
+use tokio::sync::Notify;
 
 use axum::extract::{FromRequest, Request, State};
 use axum::http::{StatusCode, header};
@@ -20,6 +25,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, AuthError, SESSION_COOKIE, SESSION_TTL_MS};
 use crate::config::Config;
+use crate::crypto::SecretBox;
 use crate::gitrepo::{GitError, GitManager};
 use crate::store::{Store, StoreError, User};
 
@@ -30,22 +36,28 @@ pub struct AppState {
     pub store: Store,
     pub auth: Auth,
     pub git: GitManager,
+    pub secrets: SecretBox,
+    /// Wakes runners waiting for work when a run is queued.
+    pub run_queued: Arc<Notify>,
 }
 
 impl AppState {
-    pub fn new(config: Config, store: Store) -> Self {
+    pub fn new(config: Config, store: Store) -> anyhow::Result<Self> {
         let git = GitManager {
             root: config.repos_dir(),
             git: config.git_binary.clone(),
         };
-        Self {
+        let secrets = SecretBox::load(config.secret_key.as_deref(), &config.secret_key_file())?;
+        Ok(Self {
             auth: Auth {
                 store: store.clone(),
             },
             config,
             store,
             git,
-        }
+            secrets,
+            run_queued: Arc::new(Notify::new()),
+        })
     }
 }
 
@@ -136,6 +148,42 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/repos/{repo}/pulls/{number}/reopen",
             post(pulls::reopen),
         )
+        .route(
+            "/projects/{project}/repos/{repo}/runs",
+            get(ci::list_runs).post(ci::start_run),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}",
+            get(ci::get_run),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/cancel",
+            post(ci::cancel_run),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/steps/{idx}/log",
+            get(ci::step_log),
+        )
+        .route("/projects/{project}/secrets", get(ci::list_secrets))
+        .route(
+            "/projects/{project}/secrets/{name}",
+            put(ci::set_secret).delete(ci::delete_secret),
+        )
+        .route(
+            "/admin/runners",
+            get(ci::list_runners).post(ci::create_runner),
+        )
+        .route(
+            "/admin/runners/{id}",
+            axum::routing::delete(ci::delete_runner),
+        )
+        .route("/runner/claim", post(ci::claim))
+        .route("/runner/job/source", get(ci::job_source))
+        .route("/runner/job/heartbeat", post(ci::job_heartbeat))
+        .route("/runner/job/steps/{idx}/start", post(ci::job_step_start))
+        .route("/runner/job/steps/{idx}/log", post(ci::job_step_log))
+        .route("/runner/job/steps/{idx}/finish", post(ci::job_step_finish))
+        .route("/runner/job/finish", post(ci::job_finish))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes));
 
@@ -185,10 +233,12 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
 }
 
 fn signed_out_route(path: &str) -> bool {
-    matches!(
-        path,
-        "/api/v1/setup" | "/api/v1/auth/login" | "/api/v1/auth/signup" | "/api/v1/auth/logout"
-    ) || !(path.starts_with("/api/") || path.starts_with("/git/"))
+    path.starts_with("/api/v1/runner/")
+        || matches!(
+            path,
+            "/api/v1/setup" | "/api/v1/auth/login" | "/api/v1/auth/signup" | "/api/v1/auth/logout"
+        )
+        || !(path.starts_with("/api/") || path.starts_with("/git/"))
 }
 
 /// Blocks cross-site form posts: a request that changes data must be JSON (which browsers cannot

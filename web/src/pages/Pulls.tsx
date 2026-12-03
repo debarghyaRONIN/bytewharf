@@ -1,5 +1,6 @@
 import {
   Alert,
+  Anchor,
   Avatar,
   Badge,
   Button,
@@ -33,6 +34,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, type MergeMethod, type PrEvent, type PrState, type PullRequest, type PullRequestView, type Repo } from '../api'
 import { DiffView } from '../components/DiffView'
 import { PageState } from '../components/PageState'
+import { RunBadge } from './Pipelines'
 import { timeAgo } from './RepoPage'
 
 const stateBadge: Record<PrState, { color: string; label: string; icon: React.ReactNode }> = {
@@ -201,7 +203,15 @@ export function NewPull({ repo }: { repo: Repo }) {
 // ---------------------------------------------------------------------------------------------
 
 export function PullDetail({ repo, number }: { repo: Repo; number: number }) {
-  const pr = useQuery({ queryKey: ['pull', repo.project, repo.slug, number], queryFn: () => api.pull(repo.project, repo.slug, number) })
+  const pr = useQuery({
+    queryKey: ['pull', repo.project, repo.slug, number],
+    queryFn: () => api.pull(repo.project, repo.slug, number),
+    // Follow a pipeline check until it finishes.
+    refetchInterval: (q) => {
+      const s = q.state.data?.check?.status
+      return s === 'queued' || s === 'running' ? 3000 : false
+    },
+  })
   const [tab, setTab] = useState<string | null>('conversation')
 
   return (
@@ -462,6 +472,17 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
   return (
     <Card withBorder style={{ borderLeft: `3px solid var(--mantine-color-${check.clean ? 'teal' : 'orange'}-6)` }}>
       <Stack gap="sm">
+        {pr.check && (
+          <Group gap="xs">
+            <Text size="sm">Pipeline</Text>
+            <RunBadge status={pr.check.status} />
+            <Text size="sm">
+              <Anchor component={Link} to={`/${repo.project}/${repo.slug}/pipelines/${pr.check.number}`}>
+                run #{pr.check.number}
+              </Anchor>
+            </Text>
+          </Group>
+        )}
         {pr.changesRequestedBy.length > 0 && (
           <Text size="sm" c="orange">
             <IconX size={14} /> Changes requested by {pr.changesRequestedBy.join(', ')}

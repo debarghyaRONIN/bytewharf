@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod ci;
 mod pulls;
+pub use ci::*;
 pub use pulls::*;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
@@ -45,7 +47,7 @@ fn unique_violation(err: &rusqlite::Error) -> bool {
 }
 
 /// Maps a uniqueness failure to `Conflict`, and anything else to a database error.
-fn conflict(err: rusqlite::Error) -> StoreError {
+pub(crate) fn conflict(err: rusqlite::Error) -> StoreError {
     if unique_violation(&err) {
         StoreError::Conflict
     } else {
@@ -61,6 +63,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0002_pull_requests",
         include_str!("../migrations/0002_pull_requests.sql"),
+    ),
+    (
+        "0003_pipelines",
+        include_str!("../migrations/0003_pipelines.sql"),
     ),
 ];
 

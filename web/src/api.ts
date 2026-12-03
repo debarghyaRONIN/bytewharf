@@ -107,6 +107,7 @@ export interface PullRequestView extends PullRequest {
   mergeCheck: MergeCheck | null
   approvedBy: string[]
   changesRequestedBy: string[]
+  check: Run | null
   permissions: { canComment: boolean; canReview: boolean; canMerge: boolean; canClose: boolean; canEdit: boolean }
 }
 
@@ -138,6 +139,57 @@ export interface Comparison {
   behind: number
   files: FileDiff[]
   filesTruncated: boolean
+}
+
+export type RunStatus = 'queued' | 'running' | 'success' | 'failure' | 'cancelled' | 'error'
+
+export interface Run {
+  number: number
+  commitSha: string
+  branch: string
+  event: 'push' | 'pull_request' | 'manual'
+  prNumber: number | null
+  status: RunStatus
+  error: string
+  triggeredBy: string | null
+  runner: string | null
+  cancelRequested: boolean
+  createdAt: number
+  startedAt: number | null
+  finishedAt: number | null
+}
+
+export interface RunStep {
+  idx: number
+  name: string
+  image: string
+  status: 'pending' | 'running' | 'success' | 'failure' | 'skipped' | 'cancelled'
+  exitCode: number | null
+  startedAt: number | null
+  finishedAt: number | null
+}
+
+export interface RunView extends Run {
+  steps: RunStep[]
+}
+
+export interface LogChunk {
+  content: string
+  nextOffset: number
+  complete: boolean
+}
+
+export interface SecretMeta {
+  name: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface Runner {
+  id: number
+  name: string
+  createdAt: number
+  lastSeenAt: number | null
 }
 
 export class ApiError extends Error {
@@ -228,4 +280,22 @@ export const api = {
     request<PullRequest>('POST', `${pullPath(project, repo, n)}/merge`, { method, message }),
   closePull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/close`),
   reopenPull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/reopen`),
+
+  runs: (project: string, repo: string) => request<Run[]>('GET', `${repoPath(project, repo)}/runs`),
+  startRun: (project: string, repo: string, branch: string) =>
+    request<Run>('POST', `${repoPath(project, repo)}/runs`, { branch }),
+  run: (project: string, repo: string, n: number) => request<RunView>('GET', `${repoPath(project, repo)}/runs/${n}`),
+  cancelRun: (project: string, repo: string, n: number) =>
+    request<void>('POST', `${repoPath(project, repo)}/runs/${n}/cancel`),
+  stepLog: (project: string, repo: string, n: number, idx: number, offset: number) =>
+    request<LogChunk>('GET', `${repoPath(project, repo)}/runs/${n}/steps/${idx}/log?offset=${offset}`),
+
+  secrets: (project: string) => request<SecretMeta[]>('GET', `/projects/${enc(project)}/secrets`),
+  setSecret: (project: string, name: string, value: string) =>
+    request<void>('PUT', `/projects/${enc(project)}/secrets/${enc(name)}`, { value }),
+  deleteSecret: (project: string, name: string) => request<void>('DELETE', `/projects/${enc(project)}/secrets/${enc(name)}`),
+
+  runners: () => request<Runner[]>('GET', '/admin/runners'),
+  createRunner: (name: string) => request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name }),
+  deleteRunner: (id: number) => request<void>('DELETE', `/admin/runners/${id}`),
 }

@@ -114,3 +114,36 @@ pre,
   font-variant-ligatures: none;
   font-feature-settings: 'liga' 0, 'calt' 0;
 }
+
+.step-log {
+  margin: 0;
+  padding: 10px 14px;
+  max-height: 480px;
+  overflow: auto;
+  background: #11151c;
+  color: #d6dde6;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-top: 1px solid var(--mantine-color-default-border);
+  border-radius: 0 0 var(--mantine-radius-sm) var(--mantine-radius-sm);
+  font-variant-ligatures: none;
+}
+
+.step-log-cursor {
+  animation: step-log-blink 1s steps(1) infinite;
+  color: #7aa2f7;
+}
+
+.step-log-note {
+  color: #8b95a3;
+  font-style: italic;
+}
+
+@keyframes step-log-blink {
+  50% {
+    opacity: 0;
+  }
+}

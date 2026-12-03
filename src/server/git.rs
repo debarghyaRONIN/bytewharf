@@ -4,9 +4,12 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use std::collections::HashMap;
+
 use super::{AppState, CurrentUser};
+use crate::gitrepo::Branch;
 use crate::gitrepo::{allowed_path, is_push};
-use crate::store::{Role, StoreError};
+use crate::store::{Repo, Role, StoreError};
 
 fn challenge() -> Response {
     (
@@ -86,12 +89,52 @@ pub async fn handle(
         .as_ref()
         .map(|u| u.username.clone())
         .unwrap_or_default();
+    // For a push, note where branches pointed so the ones it moved can start pipelines.
+    let pushing = needed == Role::Writer && path_info == "/git-receive-pack";
+    let before = if pushing {
+        match state.git.branches(repo.id).await {
+            Ok(b) => Some(b),
+            Err(e) => return internal(e),
+        }
+    } else {
+        None
+    };
+
     match state
         .git
         .serve_http(repo.id, &path_info, &remote_user, req)
         .await
     {
-        Ok(res) => res,
+        Ok((res, done)) => {
+            if let Some(before) = before {
+                let pusher = user.as_ref().map(|u| u.id);
+                tokio::spawn(async move {
+                    let _ = done.await;
+                    after_push(state, repo, before, pusher).await;
+                });
+            }
+            res
+        }
         Err(e) => internal(e),
+    }
+}
+
+/// Starts pipelines for the branches a push created or moved.
+async fn after_push(state: AppState, repo: Repo, before: Vec<Branch>, pusher: Option<i64>) {
+    let after = match state.git.branches(repo.id).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!(repo_id = repo.id, "list branches after push: {e}");
+            return;
+        }
+    };
+    let old: HashMap<String, String> = before.into_iter().map(|b| (b.name, b.commit)).collect();
+    let changed: Vec<(String, String)> = after
+        .into_iter()
+        .filter(|b| old.get(&b.name) != Some(&b.commit))
+        .map(|b| (b.name, b.commit))
+        .collect();
+    if !changed.is_empty() {
+        super::ci::on_push(&state, &repo, changed, pusher).await;
     }
 }

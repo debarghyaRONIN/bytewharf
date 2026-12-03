@@ -2,6 +2,9 @@
 
 pub mod auth;
 pub mod config;
+pub mod crypto;
 pub mod gitrepo;
+pub mod pipeline;
+pub mod runner;
 pub mod server;
 pub mod store;

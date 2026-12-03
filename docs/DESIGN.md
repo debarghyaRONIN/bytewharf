@@ -45,6 +45,33 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 4. Registry | OCI registry with token auth tied to Bytewharf users, image list and tags in the UI, pipeline push | CI pushes an image that `docker pull` can fetch |
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
 
+Phases 1-3 are done. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
+branch protection are deferred.
+
+## Pipelines (phase 3)
+
+- **Runs** belong to a commit and are numbered per repository. The parsed pipeline is stored with
+  the run, so editing the file later does not change it. An invalid file creates a run in `error`
+  with the parser's message, so mistakes are visible.
+- **Triggers:** a push to a branch the pipeline's `branches` filter covers; otherwise a push to the
+  source branch of an open pull request; opening a pull request; or a writer starting one by hand.
+  Automatic triggers skip a commit that already has a run on that branch (checked atomically), so a
+  push and a pull request opening together run once.
+- **Runner protocol** (`/api/v1/runner/*`, outside cookie auth): a runner token (`bwr_`) long-polls
+  `claim` (up to 25 s, woken at once when a run is queued). A claim atomically moves the oldest
+  queued run to `running` and issues a job token (`bwj_`) valid only for that run while it runs.
+  With it the runner fetches the commit as a tar, starts/finishes steps, appends logs and sends
+  heartbeats. Each reply says whether the run was cancelled. A run whose runner is silent for two
+  minutes is failed. The server does not accept a run's `success` if any step did not succeed.
+- **Logs** are files under `<data>/logs/<run id>/<step>.log`, capped at 10 MiB per step; the UI
+  follows them by offset.
+- **Secrets** are encrypted with XChaCha20-Poly1305 under a server key, with the project and name
+  as associated data, so a ciphertext cannot be moved to another project. Values are only ever
+  sent to the runner of a run whose step asks for them, through the Docker CLI's environment rather
+  than its command line, and masked in uploaded logs.
+- **Isolation:** each run gets a fresh Docker volume; steps run with `no-new-privileges`, never
+  with the Docker socket, and are removed when they finish.
+
 ## Data model (phase 1)
 
 | Table | Key columns |

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bytewharf::config::Config;
-use bytewharf::server::{AppState, router};
+use bytewharf::server::{AppState, RUNNER_SILENCE_LIMIT_MS, router};
 use bytewharf::store::{Store, now_millis};
 use tracing_subscriber::EnvFilter;
 
@@ -30,13 +30,15 @@ async fn main() -> anyhow::Result<()> {
 
     let store = Store::open(&config.database_path()).context("open database")?;
     tokio::spawn(clean_sessions(store.clone()));
+    tokio::spawn(expire_stale_runs(store.clone()));
+    let state = AppState::new(config.clone(), store).context("load the secret encryption key")?;
 
     let listener = tokio::net::TcpListener::bind(&config.addr)
         .await
         .with_context(|| format!("listen on {}", config.addr))?;
     tracing::info!(addr = %config.addr, url = %config.base_url, data = %config.data_dir.display(), "bytewharf listening");
 
-    axum::serve(listener, router(AppState::new(config, store)))
+    axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
             tracing::info!("shutting down");
@@ -51,6 +53,22 @@ async fn clean_sessions(store: Store) {
         tick.tick().await;
         if let Err(e) = store.delete_expired_sessions(now_millis()).await {
             tracing::warn!("clean expired sessions: {e}");
+        }
+    }
+}
+
+/// Fails runs whose runner has gone quiet, so they do not stay "running" forever.
+async fn expire_stale_runs(store: Store) {
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tick.tick().await;
+        match store
+            .expire_stale_runs(now_millis() - RUNNER_SILENCE_LIMIT_MS)
+            .await
+        {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!("{n} pipeline run(s) failed: their runner stopped responding"),
+            Err(e) => tracing::warn!("expire stale runs: {e}"),
         }
     }
 }

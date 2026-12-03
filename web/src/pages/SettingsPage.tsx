@@ -6,9 +6,11 @@ import { useState } from 'react'
 import { api } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
+import { RunnersPanel } from './CiSettings'
 import { timeAgo } from './RepoPage'
 
 export function SettingsPage() {
+  const me = useQuery({ queryKey: ['me'], queryFn: api.me })
   const tokens = useQuery({ queryKey: ['tokens'], queryFn: api.tokens })
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
@@ -97,6 +99,7 @@ export function SettingsPage() {
           )
         }
       </PageState>
+      {me.data?.isAdmin && <RunnersPanel />}
     </Stack>
   )
 }

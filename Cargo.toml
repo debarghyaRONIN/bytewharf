@@ -1,4 +1,5 @@
 [package]
+default-run = "bytewharf"
 name = "bytewharf"
 version = "0.1.0"
 edition = "2024"
@@ -9,15 +10,18 @@ argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["macros"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
+chacha20poly1305 = "0.11.0"
 futures-util = "0.3.34"
 hex = "0.4.3"
 mime_guess = "2.0.5"
 rand = "0.10.4"
 regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "cookies", "stream"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rust-embed = "8.14.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+serde_yaml_ng = "0.10.0"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
@@ -27,5 +31,4 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", features = ["json", "cookies"] }
 tempfile = "3.27.0"

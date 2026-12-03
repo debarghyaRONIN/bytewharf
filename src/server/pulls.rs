@@ -12,7 +12,7 @@ use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
 use crate::gitrepo::{Comparison, GitError, MergeCheck, MergeMethod, MergeRequest, Signature};
 use crate::store::{
     EventKind, MergeRecord, NewPullRequest, PrEvent, PrState, Project, PullRequest, Repo, Role,
-    StoreError, User,
+    Run, StoreError, User,
 };
 
 type RepoPath = Path<(String, String)>;
@@ -174,6 +174,23 @@ pub async fn create(
             ),
             other => other.into(),
         })?;
+    // Run the pipeline for the pull request's head, unless a push already started one for it.
+    if let Err(e) = super::ci::trigger(
+        &state,
+        &repo,
+        &head,
+        &pr.source_branch,
+        super::ci::Trigger::PullRequest(pr.number),
+        Some(author.id),
+    )
+    .await
+    {
+        tracing::error!(
+            repo_id = repo.id,
+            pr = pr.number,
+            "could not start pipeline: {e:?}"
+        );
+    }
     Ok((StatusCode::CREATED, Json(pr)))
 }
 
@@ -200,6 +217,8 @@ pub struct PrView {
     /// Reviewers whose latest review approves / requests changes.
     approved_by: Vec<String>,
     changes_requested_by: Vec<String>,
+    /// The latest pipeline run for the source branch's current commit.
+    check: Option<Run>,
     permissions: Permissions,
 }
 
@@ -259,6 +278,16 @@ pub async fn get(
     let events = state.store.pr_events(pr.id).await?;
     let (approved_by, changes_requested_by) = verdicts(&events);
     let permissions = permissions(user.0.as_ref(), role, &pr);
+    let check_sha = pr.merged_head.clone().or_else(|| source_sha.clone());
+    let check = match check_sha {
+        Some(sha) => state
+            .store
+            .runs_for_commit(repo.id, sha)
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
     Ok(Json(PrView {
         pr,
         source_sha,
@@ -266,6 +295,7 @@ pub async fn get(
         merge_check,
         approved_by,
         changes_requested_by,
+        check,
         permissions,
     }))
 }

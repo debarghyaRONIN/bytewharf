@@ -18,6 +18,8 @@ pub struct Config {
     pub open_signup: bool,
     /// The git executable used for repository operations.
     pub git_binary: String,
+    /// Base64 32-byte key for encrypting secrets; when unset, `<data>/secret.key` is used.
+    pub secret_key: Option<String>,
 }
 
 impl Config {
@@ -38,11 +40,21 @@ impl Config {
             data_dir,
             open_signup,
             git_binary: env("BYTEWHARF_GIT_BINARY").unwrap_or_else(|| "git".into()),
+            secret_key: env("BYTEWHARF_SECRET_KEY"),
         })
     }
 
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("bytewharf.db")
+    }
+
+    /// Pipeline step logs, one file per step.
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    pub fn secret_key_file(&self) -> PathBuf {
+        self.data_dir.join("secret.key")
     }
 
     pub fn repos_dir(&self) -> PathBuf {
@@ -57,6 +69,7 @@ impl Config {
             data_dir: dir.into(),
             open_signup,
             git_binary: "git".into(),
+            secret_key: None,
         }
     }
 }
