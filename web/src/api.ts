@@ -77,7 +77,33 @@ export interface ApiToken {
 }
 
 export type PrState = 'open' | 'closed' | 'merged'
-export type MergeMethod = 'merge' | 'squash' | 'fast-forward'
+export type MergeMethod = 'merge' | 'squash' | 'rebase' | 'fast-forward'
+
+export interface BranchRuleSettings {
+  pattern: string
+  requirePullRequest: boolean
+  requiredApprovals: number
+  dismissStaleApprovals: boolean
+  requirePipeline: boolean
+  blockForcePush: boolean
+  blockDeletion: boolean
+  adminsBypass: boolean
+}
+
+export interface BranchRule extends BranchRuleSettings {
+  id: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface Protection {
+  rules: string[]
+  requiredApprovals: number
+  approvals: number
+  requirePipeline: boolean
+  blockers: string[]
+  canBypass: boolean
+}
 
 export interface PullRequest {
   number: number
@@ -108,6 +134,7 @@ export interface PullRequestView extends PullRequest {
   approvedBy: string[]
   changesRequestedBy: string[]
   check: Run | null
+  protection: Protection | null
   permissions: { canComment: boolean; canReview: boolean; canMerge: boolean; canClose: boolean; canEdit: boolean }
 }
 
@@ -314,8 +341,15 @@ export const api = {
     request<PrEvent>('POST', `${pullPath(project, repo, n)}/comments`, { body }),
   reviewPull: (project: string, repo: string, n: number, verdict: 'approve' | 'request_changes', body: string) =>
     request<PrEvent>('POST', `${pullPath(project, repo, n)}/reviews`, { verdict, body }),
-  mergePull: (project: string, repo: string, n: number, method: MergeMethod, message: string) =>
-    request<PullRequest>('POST', `${pullPath(project, repo, n)}/merge`, { method, message }),
+  mergePull: (project: string, repo: string, n: number, method: MergeMethod, message: string, bypassRules = false) =>
+    request<PullRequest>('POST', `${pullPath(project, repo, n)}/merge`, { method, message, bypassRules }),
+  branchRules: (project: string, repo: string) => request<BranchRule[]>('GET', `${repoPath(project, repo)}/branch-rules`),
+  createBranchRule: (project: string, repo: string, r: BranchRuleSettings) =>
+    request<BranchRule>('POST', `${repoPath(project, repo)}/branch-rules`, r),
+  updateBranchRule: (project: string, repo: string, id: number, r: BranchRuleSettings) =>
+    request<BranchRule>('PUT', `${repoPath(project, repo)}/branch-rules/${id}`, r),
+  deleteBranchRule: (project: string, repo: string, id: number) =>
+    request<void>('DELETE', `${repoPath(project, repo)}/branch-rules/${id}`),
   closePull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/close`),
   reopenPull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/reopen`),
 

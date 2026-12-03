@@ -1,6 +1,7 @@
 //! Wires Bytewharf's HTTP API, Git endpoints and web UI together.
 
 mod api;
+mod branch_rules;
 mod ci;
 mod git;
 mod pulls;
@@ -57,6 +58,7 @@ impl AppState {
             root: config.repos_dir(),
             git: config.git_binary.clone(),
         };
+        git.install_hooks()?;
         let blobs = BlobStore {
             root: config.data_dir.join("registry"),
         };
@@ -127,6 +129,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/repos/{repo}/commits",
             get(api::commits),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/branch-rules",
+            get(branch_rules::list).post(branch_rules::create),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/branch-rules/{id}",
+            put(branch_rules::update).delete(branch_rules::delete),
         )
         .route(
             "/projects/{project}/repos/{repo}/compare",

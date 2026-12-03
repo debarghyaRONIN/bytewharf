@@ -60,6 +60,7 @@ pub struct MergeCheck {
 pub enum MergeMethod {
     Merge,
     Squash,
+    Rebase,
     FastForward,
 }
 
@@ -368,32 +369,23 @@ impl GitManager {
                 }
                 head_sha.to_string()
             }
+            MergeMethod::Rebase => self.rebase(repo_id, base_sha, head_sha, &who).await?,
             MergeMethod::Merge | MergeMethod::Squash => {
                 let tree = check.tree.ok_or_else(|| GitError::Failed {
                     cmd: "merge-tree".into(),
                     msg: "no tree".into(),
                 })?;
-                let mut args = vec!["commit-tree", tree.as_str(), "-p", base_sha];
+                let mut parents = vec![base_sha];
                 if method == MergeMethod::Merge {
-                    args.extend(["-p", head_sha]);
+                    parents.push(head_sha);
                 }
-                args.extend(["-m", message]);
-                let mut cmd = self.command();
-                cmd.args(&args)
-                    .current_dir(self.path(repo_id))
-                    .stdin(std::process::Stdio::null())
-                    .env("GIT_AUTHOR_NAME", who.name)
-                    .env("GIT_AUTHOR_EMAIL", who.email)
-                    .env("GIT_COMMITTER_NAME", who.name)
-                    .env("GIT_COMMITTER_EMAIL", who.email);
-                let out = cmd.output().await?;
-                if !out.status.success() {
-                    return Err(GitError::Failed {
-                        cmd: "commit-tree".into(),
-                        msg: String::from_utf8_lossy(&out.stderr).trim().into(),
-                    });
-                }
-                String::from_utf8_lossy(&out.stdout).trim().to_string()
+                let author = Author {
+                    name: who.name,
+                    email: who.email,
+                    date: None,
+                };
+                self.commit_tree(repo_id, &tree, &parents, message, &author, &who)
+                    .await?
             }
         };
 
@@ -416,6 +408,147 @@ impl GitManager {
             return Err(GitError::Moved);
         }
         Ok(new_sha)
+    }
+}
+
+/// Who wrote a commit, and when (Git's raw date format); `None` means now.
+struct Author<'a> {
+    name: &'a str,
+    email: &'a str,
+    date: Option<&'a str>,
+}
+
+impl GitManager {
+    async fn commit_tree(
+        &self,
+        repo_id: i64,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+        author: &Author<'_>,
+        committer: &Signature<'_>,
+    ) -> Result<String> {
+        let mut args = vec!["commit-tree", tree];
+        for p in parents {
+            args.extend(["-p", p]);
+        }
+        args.extend(["-m", message]);
+        let mut cmd = self.command();
+        cmd.args(&args)
+            .current_dir(self.path(repo_id))
+            .stdin(std::process::Stdio::null())
+            .env("GIT_AUTHOR_NAME", author.name)
+            .env("GIT_AUTHOR_EMAIL", author.email)
+            .env("GIT_COMMITTER_NAME", committer.name)
+            .env("GIT_COMMITTER_EMAIL", committer.email);
+        if let Some(date) = author.date {
+            cmd.env("GIT_AUTHOR_DATE", date);
+        }
+        let out = cmd.output().await?;
+        if !out.status.success() {
+            return Err(GitError::Failed {
+                cmd: "commit-tree".into(),
+                msg: String::from_utf8_lossy(&out.stderr).trim().into(),
+            });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Replays the commits `head` has and `base` lacks on top of `base`, one by one, keeping
+    /// their authors and messages; the merger becomes their committer. Fails rather than
+    /// guessing when a commit does not apply cleanly or is itself a merge.
+    async fn rebase(
+        &self,
+        repo_id: i64,
+        base: &str,
+        head: &str,
+        who: &Signature<'_>,
+    ) -> Result<String> {
+        let refuse = |msg: String| GitError::Failed {
+            cmd: "merge".into(),
+            msg,
+        };
+        if self.is_ancestor(repo_id, base, head).await? {
+            return Ok(head.to_string());
+        }
+        let fork = self
+            .merge_base(repo_id, base, head)
+            .await?
+            .ok_or_else(|| refuse("the branches share no history".into()))?;
+        let range = format!("{fork}..{head}");
+        let list = self
+            .run_in(repo_id, &["rev-list", "--reverse", "--parents", &range])
+            .await?;
+        let list = String::from_utf8_lossy(&list).into_owned();
+        let mut onto = base.to_string();
+        for line in list.lines() {
+            let ids: Vec<&str> = line.split_whitespace().collect();
+            let (sha, parents) = (ids[0], &ids[1..]);
+            if parents.len() != 1 {
+                return Err(refuse(
+                    "the source branch contains merge commits; use a merge commit or squash".into(),
+                ));
+            }
+            let merge_base = format!("--merge-base={}", parents[0]);
+            let out = self
+                .output(
+                    repo_id,
+                    &[
+                        "merge-tree",
+                        "--write-tree",
+                        "--no-messages",
+                        &merge_base,
+                        &onto,
+                        sha,
+                    ],
+                )
+                .await?;
+            match out.status {
+                0 => {}
+                1 => {
+                    return Err(refuse(format!(
+                        "commit {} does not apply cleanly on the target branch; use a merge commit or rebase the branch yourself",
+                        &sha[..sha.len().min(10)]
+                    )));
+                }
+                _ => {
+                    return Err(GitError::Failed {
+                        cmd: "merge-tree".into(),
+                        msg: out.stderr,
+                    });
+                }
+            }
+            let tree = out.stdout.lines().next().unwrap_or("").to_string();
+            let meta = self
+                .run_in(
+                    repo_id,
+                    &[
+                        "log",
+                        "-1",
+                        "--date=raw",
+                        "--format=%an%x00%ae%x00%ad%x00%B",
+                        sha,
+                    ],
+                )
+                .await?;
+            let meta = String::from_utf8_lossy(&meta).into_owned();
+            let mut f = meta.splitn(4, '\0');
+            let (name, email, date, message) = (
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+                f.next().unwrap_or("").trim_end(),
+            );
+            let author = Author {
+                name,
+                email,
+                date: Some(date),
+            };
+            onto = self
+                .commit_tree(repo_id, &tree, &[&onto], message, &author, who)
+                .await?;
+        }
+        Ok(onto)
     }
 }
 

@@ -5,6 +5,7 @@ pub mod config;
 pub mod crypto;
 pub mod gitrepo;
 pub mod pipeline;
+pub mod protection;
 pub mod registry;
 pub mod runner;
 pub mod server;

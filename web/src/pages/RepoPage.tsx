@@ -1,11 +1,12 @@
 import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Select, Stack, Tabs, Text, Title } from '@mantine/core'
-import { IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket } from '@tabler/icons-react'
+import { IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { api, type Repo } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
+import { BranchRules } from './BranchRules'
 import { RunDetail, RunList } from './Pipelines'
 import { NewPull, PullDetail, PullList } from './Pulls'
 import { WorkspaceButton } from './Workspaces'
@@ -79,10 +80,13 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
 
   const isPulls = view === 'pulls'
   const isPipelines = view === 'pipelines'
-  const tab = isPulls || isPipelines ? view : view === 'commits' ? 'commits' : 'code'
+  const isRules = view === 'rules'
+  const tab = isPulls || isPipelines || isRules ? view : view === 'commits' ? 'commits' : 'code'
   const goTab = (v: string | null) =>
     navigate(
-      v === 'pulls' || v === 'pipelines' ? `${base}/${v}` : withRef(v === 'commits' ? `${base}/commits` : base),
+      v === 'pulls' || v === 'pipelines' || v === 'rules'
+        ? `${base}/${v}`
+        : withRef(v === 'commits' ? `${base}/commits` : base),
     )
 
   return (
@@ -101,9 +105,12 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           <Tabs.Tab value="pipelines" leftSection={<IconRocket size={16} />}>
             Pipelines
           </Tabs.Tab>
+          <Tabs.Tab value="rules" leftSection={<IconShieldLock size={16} />}>
+            Branch rules
+          </Tabs.Tab>
         </Tabs.List>
       </Tabs>
-      {!isPulls && !isPipelines && (
+      {!isPulls && !isPipelines && !isRules && (
         <Group justify="space-between" align="flex-end">
           <Select
             w={240}
@@ -127,7 +134,9 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           </div>
         </Group>
       )}
-      {isPipelines ? (
+      {isRules ? (
+        <BranchRules repo={repo} />
+      ) : isPipelines ? (
         path === '' ? (
           <RunList repo={repo} />
         ) : (

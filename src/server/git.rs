@@ -106,10 +106,19 @@ pub async fn handle(
     } else {
         None
     };
+    // The pre-receive hook enforces branch protection with the rules for this user.
+    let branch_rules = if pushing {
+        match state.store.branch_rules(repo.id).await {
+            Ok(rules) => crate::protection::push_rules(&rules, role),
+            Err(e) => return internal(e),
+        }
+    } else {
+        String::new()
+    };
 
     match state
         .git
-        .serve_http(repo.id, &path_info, &remote_user, req)
+        .serve_http(repo.id, &path_info, &remote_user, &branch_rules, req)
         .await
     {
         Ok((res, done)) => {

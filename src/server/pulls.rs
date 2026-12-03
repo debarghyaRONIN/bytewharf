@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use super::api::{ApiResult, char_len, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
 use crate::gitrepo::{Comparison, GitError, MergeCheck, MergeMethod, MergeRequest, Signature};
+use crate::protection::{self, Verdict};
 use crate::store::{
     EventKind, MergeRecord, NewPullRequest, PrEvent, PrState, Project, PullRequest, Repo, Role,
-    Run, StoreError, User,
+    Run, RunStatus, StoreError, User,
 };
 
 type RepoPath = Path<(String, String)>;
@@ -219,7 +220,84 @@ pub struct PrView {
     changes_requested_by: Vec<String>,
     /// The latest pipeline run for the source branch's current commit.
     check: Option<Run>,
+    /// Branch protection on the target branch, for open pull requests.
+    protection: Option<Protection>,
     permissions: Permissions,
+}
+
+/// What the target branch's protection asks of a pull request, and what is still missing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Protection {
+    /// Patterns of the rules that apply.
+    rules: Vec<String>,
+    required_approvals: u32,
+    /// Approvals that count towards the requirement.
+    approvals: u32,
+    require_pipeline: bool,
+    /// Why the pull request cannot merge yet; empty when it can.
+    blockers: Vec<String>,
+    /// The caller may merge despite the blockers.
+    can_bypass: bool,
+}
+
+/// Each reviewer's latest verdict, with the commit it was made on.
+fn latest_verdicts(events: &[PrEvent]) -> Vec<(String, bool, Option<String>)> {
+    let mut latest: HashMap<&str, (bool, Option<String>)> = HashMap::new();
+    for e in events {
+        if e.kind == "approve" || e.kind == "request_changes" {
+            latest.insert(&e.author, (e.kind == "approve", e.commit_sha.clone()));
+        }
+    }
+    let mut out: Vec<_> = latest
+        .into_iter()
+        .map(|(a, (ok, sha))| (a.to_string(), ok, sha))
+        .collect();
+    out.sort();
+    out
+}
+
+async fn protection_for(
+    state: &AppState,
+    repo: &Repo,
+    pr: &PullRequest,
+    events: &[PrEvent],
+    head: &str,
+    role: Role,
+) -> ApiResult<Option<Protection>> {
+    let rules = state.store.branch_rules(repo.id).await?;
+    let Some(rules) = protection::effective(&rules, &pr.target_branch) else {
+        return Ok(None);
+    };
+    let latest = latest_verdicts(events);
+    let verdicts: Vec<Verdict> = latest
+        .iter()
+        .map(|(reviewer, approved, sha)| Verdict {
+            reviewer,
+            approved: *approved,
+            commit: sha.as_deref(),
+        })
+        .collect();
+    let pipeline_passed = if rules.require_pipeline {
+        state
+            .store
+            .runs_for_commit(repo.id, head.to_string())
+            .await?
+            .first()
+            .map(|r| r.status == RunStatus::Success)
+    } else {
+        None
+    };
+    let (approvals, blockers) =
+        protection::merge_blockers(&rules, &verdicts, head, pipeline_passed);
+    Ok(Some(Protection {
+        can_bypass: role == Role::Admin && rules.admins_bypass,
+        rules: rules.patterns,
+        required_approvals: rules.required_approvals,
+        approvals,
+        require_pipeline: rules.require_pipeline,
+        blockers,
+    }))
 }
 
 fn permissions(user: Option<&User>, role: Role, pr: &PullRequest) -> Permissions {
@@ -277,6 +355,12 @@ pub async fn get(
     };
     let events = state.store.pr_events(pr.id).await?;
     let (approved_by, changes_requested_by) = verdicts(&events);
+    let protection = match (&pr.state, &source_sha) {
+        (PrState::Open, Some(head)) => {
+            protection_for(&state, &repo, &pr, &events, head, role).await?
+        }
+        _ => None,
+    };
     let permissions = permissions(user.0.as_ref(), role, &pr);
     let check_sha = pr.merged_head.clone().or_else(|| source_sha.clone());
     let check = match check_sha {
@@ -296,6 +380,7 @@ pub async fn get(
         approved_by,
         changes_requested_by,
         check,
+        protection,
         permissions,
     }))
 }
@@ -452,11 +537,14 @@ pub async fn review(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MergeInput {
     method: MergeMethod,
     #[serde(default)]
     message: String,
+    /// A project admin merging past unmet branch protection, where the rules allow it.
+    #[serde(default)]
+    bypass_rules: bool,
 }
 
 pub async fn merge(
@@ -493,6 +581,17 @@ pub async fn merge(
     let head = branch_sha(&state, &repo, &pr.source_branch)
         .await?
         .ok_or_else(gone)?;
+
+    let events = state.store.pr_events(pr.id).await?;
+    if let Some(p) = protection_for(&state, &repo, &pr, &events, &head, role).await?
+        && !p.blockers.is_empty()
+        && !(input.bypass_rules && p.can_bypass)
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!("branch protection: {}", p.blockers.join("; ")),
+        ));
+    }
 
     let message = if input.message.trim().is_empty() {
         match input.method {

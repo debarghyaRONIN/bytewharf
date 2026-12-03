@@ -44,9 +44,17 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 3. CI | `.bytewharf/pipeline.yaml`, triggers on push and PR, separate runner binary, Docker steps, live logs, PR status checks, secrets | A PR runs its pipeline and shows a check |
 | 4. Registry | OCI registry with token auth tied to Bytewharf users, image list and tags in the UI, pipeline push | CI pushes an image that `docker pull` can fetch |
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
+| 6. Merge governance | Branch protection (required approvals, required passing pipeline, no force-push or deletion, pull-request-only branches), rebase merges | A protected branch refuses a direct push and merges only an approved, green pull request |
+| 7. Integrations | Issues linked to pull requests and commits, outgoing webhooks signed with HMAC, SSH Git access, Postgres store | An issue closes when its pull request merges, and a webhook receiver verifies the event |
+| 8. Continuous delivery | Environments (e.g. staging, production) with their own secrets and protection, deployment pipelines, manual approval gates, one deployment at a time per environment, history and rollback | A merge to main deploys to staging, waits for approval, then deploys to production; a rollback redeploys the previous version |
+| 9. Deployment strategies | Deploy targets (Kubernetes, Docker hosts), rolling, blue-green and canary rollouts, health verification from HTTP checks and metrics, automatic rollback | A canary that fails its health check rolls back without anyone acting |
+| 10. Feature flags | Flags per project and environment, targeting rules and percentage rollouts, evaluation API with SDK keys, flag change audit log, stale-flag report | An app reads a flag through the evaluation API and a percentage rollout changes it for a stable share of users |
+| 11. Supply-chain security | Secret and dependency scanning in pipelines, image vulnerability scanning and SBOMs in the registry, findings per repo with triage, policies that block merges or deployments | A pull request adding a leaked key or a critical vulnerability is blocked |
+| 12. Insights | Delivery metrics (deployment frequency, lead time, change failure rate, time to restore), pipeline and runner usage, audit log UI | The project page shows its delivery metrics from real deployments |
 
-All five phases are done. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
-branch protection are deferred. Phase 5 runs one admin-chosen image for every workspace;
+Phases 1-6 are done; later phases extend Bytewharf from a developer platform toward a full
+delivery suite, each building on the earlier ones. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
+branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
 
 ## Pipelines (phase 3)
@@ -162,3 +170,23 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   minute, running workspaces whose container died are marked failed, and those with no open
   connection or request for the idle limit are stopped. On start-up, workspaces left mid-change
   are settled. Every ten minutes, containers and volumes without a workspace record are removed.
+
+## Branch protection (phase 6)
+
+- **Rules** belong to a repository and match branches by pattern (`*` matches any characters,
+  including `/`, the same way the hook's shell `case` does). Settings combine across matching
+  rules at their strictest; admins may bypass only if every matching rule allows it.
+- **Pushes:** `git http-backend` runs with `core.hooksPath` set (through `GIT_CONFIG_*`
+  environment variables) to `<data>/repos/.hooks`, so no repository is modified. The server writes
+  the rules that apply to the pushing user into `BYTEWHARF_BRANCH_RULES`, and the pre-receive hook
+  refuses updates to pull-request-only branches, deletions, and non-fast-forward updates, while the
+  pushed objects are still quarantined. The whole push is refused if any ref breaks a rule. The
+  server's own ref updates (merges) do not run hooks.
+- **Merges** are checked in the merge handler against the target branch's rules: approvals (each
+  reviewer's latest verdict; stale ones ignored if configured; outstanding change requests block),
+  and the latest pipeline run on the head commit. A project admin may merge past unmet rules only
+  by sending `bypassRules: true`, and only where the rules allow it.
+- **Rebase merges** replay each commit of the source branch onto the target with
+  `git merge-tree --write-tree --merge-base` (git 2.40+) and `commit-tree`, keeping author, date
+  and message and making the merger the committer. No worktree is used; a conflict or a merge
+  commit in the branch refuses the rebase.

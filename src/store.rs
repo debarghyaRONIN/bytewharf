@@ -7,10 +7,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod branch_rules;
 mod ci;
 mod pulls;
 mod registry;
 mod workspaces;
+pub use branch_rules::*;
 pub use ci::*;
 pub use pulls::*;
 pub use registry::*;
@@ -79,6 +81,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0005_workspaces",
         include_str!("../migrations/0005_workspaces.sql"),
+    ),
+    (
+        "0006_branch_rules",
+        include_str!("../migrations/0006_branch_rules.sql"),
     ),
 ];
 

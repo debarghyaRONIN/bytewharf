@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   Group,
   Menu,
   SegmentedControl,
@@ -25,6 +26,8 @@ import {
   IconGitPullRequest,
   IconGitPullRequestClosed,
   IconMessage,
+  IconShieldCheck,
+  IconShieldLock,
   IconX,
 } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -443,15 +446,17 @@ function EventCard({ author, when, verb, body, kind }: { author: string; when: n
 const methodLabel: Record<MergeMethod, string> = {
   merge: 'Create a merge commit',
   squash: 'Squash and merge',
+  rebase: 'Rebase and merge',
   'fast-forward': 'Fast-forward',
 }
 
 function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDone: () => void }) {
   const check = pr.mergeCheck
   const [method, setMethod] = useState<MergeMethod>('merge')
+  const [bypass, setBypass] = useState(false)
   const queryClient = useQueryClient()
   const merge = useMutation({
-    mutationFn: () => api.mergePull(repo.project, repo.slug, pr.number, method, ''),
+    mutationFn: () => api.mergePull(repo.project, repo.slug, pr.number, method, '', bypass),
     onSuccess: (merged: PullRequest) => {
       notifications.show({ color: 'violet', message: `Merged #${merged.number}` })
       queryClient.invalidateQueries({ queryKey: ['repo', repo.project, repo.slug] })
@@ -467,7 +472,9 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
       </Alert>
     )
   }
-  const blocked = check.upToDate || !check.clean || (method === 'fast-forward' && !check.canFastForward)
+  const protection = pr.protection
+  const ruleBlocked = !!protection && protection.blockers.length > 0 && !bypass
+  const blocked = check.upToDate || !check.clean || (method === 'fast-forward' && !check.canFastForward) || ruleBlocked
 
   return (
     <Card withBorder style={{ borderLeft: `3px solid var(--mantine-color-${check.clean ? 'teal' : 'orange'}-6)` }}>
@@ -492,6 +499,42 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
           <Text size="sm" c="teal">
             <IconCheck size={14} /> Approved by {pr.approvedBy.join(', ')}
           </Text>
+        )}
+        {protection && (
+          <Stack gap={4}>
+            <Group gap={6}>
+              {protection.blockers.length === 0 ? (
+                <IconShieldCheck size={16} color="var(--mantine-color-teal-6)" />
+              ) : (
+                <IconShieldLock size={16} color="var(--mantine-color-orange-6)" />
+              )}
+              <Text size="sm" fw={600}>
+                {pr.targetBranch} is protected
+              </Text>
+              <Text size="xs" c="dimmed">
+                ({protection.rules.join(', ')})
+              </Text>
+            </Group>
+            {protection.requiredApprovals > 0 && (
+              <Text size="sm" c={protection.approvals >= protection.requiredApprovals ? 'teal' : 'orange'}>
+                {protection.approvals} of {protection.requiredApprovals} required approvals
+              </Text>
+            )}
+            {protection.blockers.map((b) => (
+              <Text key={b} size="sm" c="orange">
+                <IconX size={14} /> {b}
+              </Text>
+            ))}
+            {protection.blockers.length > 0 && protection.canBypass && pr.permissions.canMerge && (
+              <Checkbox
+                size="xs"
+                color="orange"
+                label="Merge without meeting the branch's rules (project admin)"
+                checked={bypass}
+                onChange={(e) => setBypass(e.currentTarget.checked)}
+              />
+            )}
+          </Stack>
         )}
         {check.upToDate ? (
           <Text fw={600}>{pr.targetBranch} already contains these changes.</Text>

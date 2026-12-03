@@ -8,7 +8,7 @@ pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, c
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
 a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines), and
 browser workspaces (VS Code via code-server, one container per workspace, idle shutdown).
-Needs git 2.38 or newer.
+Needs git 2.40 or newer.
 See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and roadmap.
 
 ## Run it
@@ -29,6 +29,27 @@ Open http://127.0.0.1:3200. The first account you create becomes the site admin.
 | `BYTEWHARF_DATA_DIR` | `data` | Database and repositories |
 | `BYTEWHARF_OPEN_SIGNUP` | `false` | Let anyone create an account |
 | `BYTEWHARF_SECRET_KEY` | `<data>/secret.key` | Base64 32-byte key that encrypts pipeline secrets; generated on first start if unset. Back it up separately from the database. |
+
+## Branch protection
+
+Each repository's **Branch rules** tab lists rules for branch-name patterns (`main`, `release/*`;
+`*` matches any characters, including `/`). Project admins manage them. A rule can:
+
+- require a pull request: pushes to an existing matching branch are refused, so it changes only
+  by merging;
+- require approvals (from writers other than the author; "changes requested" also blocks), counting
+  only approvals of the latest commit if you choose;
+- require the latest pipeline run on the pull request's commit to have passed;
+- block force pushes and deletion;
+- let project admins bypass it: their pushes pass, and they may merge past it by ticking a box.
+
+When several rules match a branch, the strictest setting of each applies. Pushes are checked by a
+pre-receive hook the server runs (kept in `<data>/repos/.hooks`), so the rules apply to every push
+over HTTP, including from workspaces and pipelines.
+
+Pull requests merge with a merge commit, a squash, a fast-forward, or a rebase, which replays each
+commit on the target branch keeping its author and message. A rebase refuses branches that contain
+merge commits or whose commits do not apply cleanly.
 
 ## Pipelines
 

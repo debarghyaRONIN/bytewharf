@@ -2197,3 +2197,320 @@ async fn workspace_lifecycle() {
     }
     panic!("container {container} was not removed");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Branch protection
+
+async fn user_token(env: &Env, c: &Client) -> String {
+    env.call(
+        c,
+        "POST",
+        "/api/v1/user/tokens",
+        Some(json!({"name": "git"})),
+    )
+    .await
+    .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn rule(pattern: &str, overrides: Value) -> Value {
+    let mut r = json!({
+        "pattern": pattern,
+        "requirePullRequest": false,
+        "requiredApprovals": 0,
+        "dismissStaleApprovals": false,
+        "requirePipeline": false,
+        "blockForcePush": false,
+        "blockDeletion": false,
+        "adminsBypass": false,
+    });
+    for (k, v) in overrides.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    r
+}
+
+async fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_async(
+        dir.to_path_buf(),
+        args.iter().map(|s| s.to_string()).collect(),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn branch_protection_and_rebase() {
+    let env = start(true).await;
+    env.signup("root").await;
+    let alice = env.signup("alice").await; // project admin
+    let bob = env.signup("bob").await; // writer, author
+    let carol = env.signup("carol").await; // writer, reviewer
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    for who in ["bob", "carol"] {
+        env.call(
+            &alice,
+            "PUT",
+            &format!("/api/v1/projects/proj/members/{who}"),
+            Some(json!({"role": "writer"})),
+        )
+        .await;
+    }
+    let host = env.url.trim_start_matches("http://").to_string();
+    let alice_remote = format!(
+        "http://alice:{}@{host}/git/proj/app.git",
+        user_token(&env, &alice).await
+    );
+    let bob_remote = format!(
+        "http://bob:{}@{host}/git/proj/app.git",
+        user_token(&env, &bob).await
+    );
+
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    commit_and_push(w, &alice_remote, "main", &[("a.txt", "1\n")], "init").await;
+
+    // Rules: only admins manage them, patterns are checked, readers can see them.
+    let rules = "/api/v1/projects/proj/repos/app/branch-rules";
+    let main_rule = rule(
+        "main",
+        json!({"requirePullRequest": true, "requiredApprovals": 1, "dismissStaleApprovals": true,
+               "blockForcePush": true, "blockDeletion": true}),
+    );
+    assert_eq!(
+        env.call(&bob, "POST", rules, Some(main_rule.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        env.call(&alice, "POST", rules, Some(rule("bad pattern", json!({}))))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, main_rule) = env.call(&alice, "POST", rules, Some(main_rule)).await;
+    assert_eq!(status, StatusCode::CREATED, "{main_rule}");
+    assert_eq!(
+        env.call(&alice, "POST", rules, Some(rule("main", json!({}))))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    env.call(
+        &alice,
+        "POST",
+        rules,
+        Some(rule("release/*", json!({"blockDeletion": true}))),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        rules,
+        Some(rule("stable", json!({"blockForcePush": true}))),
+    )
+    .await;
+    let (_, list) = env.call(&carol, "GET", rules, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 3);
+
+    // Pushes: no direct changes to main, no deleting release branches, no force pushes to stable.
+    std::fs::write(w.join("a.txt"), "direct\n").unwrap();
+    git(w, &["commit", "-qam", "direct"]).unwrap();
+    let err = git_in(w, &["push", "-q", &bob_remote, "main"])
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("changes must go through a pull request"),
+        "{err}"
+    );
+    git(w, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+
+    git_in(w, &["push", "-q", &bob_remote, "main:release/1"])
+        .await
+        .unwrap();
+    let err = git_in(w, &["push", "-q", &bob_remote, ":release/1"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("cannot be deleted"), "{err}");
+
+    commit_and_push(w, &bob_remote, "stable", &[("s.txt", "1\n")], "s1").await;
+    commit_and_push(w, &bob_remote, "stable", &[("s.txt", "2\n")], "s2").await;
+    git(w, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+    std::fs::write(w.join("s.txt"), "rewritten\n").unwrap();
+    git(w, &["commit", "-qam", "rewrite"]).unwrap();
+    let err = git_in(w, &["push", "-q", "-f", &bob_remote, "stable"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("force pushes are not allowed"), "{err}");
+
+    // A pull request needs an approval of its latest commit.
+    git(w, &["checkout", "-q", "main"]).unwrap();
+    commit_and_push(
+        w,
+        &bob_remote,
+        "feature",
+        &[("b.txt", "1\n")],
+        "feature one",
+    )
+    .await;
+    let (status, pr) = env
+        .call(
+            &bob,
+            "POST",
+            "/api/v1/projects/proj/repos/app/pulls",
+            Some(json!({"title": "Feature", "sourceBranch": "feature", "targetBranch": "main"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{pr}");
+    let pr_path = "/api/v1/projects/proj/repos/app/pulls/1";
+    let (_, view) = env.call(&bob, "GET", pr_path, None).await;
+    assert_eq!(view["protection"]["requiredApprovals"], 1);
+    assert_eq!(
+        view["protection"]["blockers"].as_array().unwrap().len(),
+        1,
+        "{view}"
+    );
+    let (status, body) = env
+        .call(
+            &bob,
+            "POST",
+            &format!("{pr_path}/merge"),
+            Some(json!({"method": "rebase"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["error"].as_str().unwrap().contains("approving review"),
+        "{body}"
+    );
+
+    env.call(
+        &carol,
+        "POST",
+        &format!("{pr_path}/reviews"),
+        Some(json!({"verdict": "approve"})),
+    )
+    .await;
+    // A new commit makes that approval stale.
+    commit_and_push(
+        w,
+        &bob_remote,
+        "feature",
+        &[("b.txt", "2\n")],
+        "feature two",
+    )
+    .await;
+    let (_, view) = env.call(&bob, "GET", pr_path, None).await;
+    assert_eq!(view["protection"]["approvals"], 0, "{view}");
+    // Bypassing needs an admin and a rule that allows it.
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{pr_path}/merge"),
+            Some(json!({"method": "rebase", "bypassRules": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    env.call(
+        &carol,
+        "POST",
+        &format!("{pr_path}/reviews"),
+        Some(json!({"verdict": "approve"})),
+    )
+    .await;
+    let (_, view) = env.call(&bob, "GET", pr_path, None).await;
+    assert!(
+        view["protection"]["blockers"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{view}"
+    );
+
+    // Main moved since the branch was cut, so rebasing really replays the commits.
+    env.call(
+        &alice,
+        "PUT",
+        &format!("{rules}/{}", main_rule["id"]),
+        Some(rule(
+            "main",
+            json!({"requirePullRequest": true, "requiredApprovals": 1,
+            "dismissStaleApprovals": true, "adminsBypass": true}),
+        )),
+    )
+    .await;
+    git(w, &["checkout", "-q", "main"]).unwrap();
+    commit_and_push(
+        w,
+        &alice_remote,
+        "main",
+        &[("c.txt", "1\n")],
+        "admin direct push",
+    )
+    .await;
+
+    let (status, merged) = env
+        .call(
+            &bob,
+            "POST",
+            &format!("{pr_path}/merge"),
+            Some(json!({"method": "rebase"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    git_in(w, &["fetch", "-q", &alice_remote, "main"])
+        .await
+        .unwrap();
+    let log = git(w, &["log", "--format=%s|%an|%cn", "FETCH_HEAD"]).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "feature two|Test|bob",
+            "feature one|Test|bob",
+            "admin direct push|Test|Test",
+            "init|Test|Test",
+        ]
+    );
+    assert_eq!(
+        git(w, &["rev-list", "--merges", "--count", "FETCH_HEAD"])
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    let files = git(w, &["ls-tree", "--name-only", "FETCH_HEAD"]).unwrap();
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        vec!["a.txt", "b.txt", "c.txt"]
+    );
+
+    // Admins may delete rules; a deleted rule no longer applies.
+    let (status, _) = env
+        .call(
+            &alice,
+            "DELETE",
+            &format!("{rules}/{}", main_rule["id"]),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    git(w, &["checkout", "-q", "-B", "main", "FETCH_HEAD"]).unwrap();
+    commit_and_push(w, &bob_remote, "main", &[("d.txt", "1\n")], "now allowed").await;
+}

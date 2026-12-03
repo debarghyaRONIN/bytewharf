@@ -119,6 +119,29 @@ impl GitManager {
         self.root.join(format!("{repo_id}.git"))
     }
 
+    /// Hooks Git runs for pushes served by [`Self::serve_http`]; not part of any repository.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.root.join(".hooks")
+    }
+
+    /// Writes Bytewharf's hooks, replacing outdated copies.
+    pub fn install_hooks(&self) -> std::io::Result<()> {
+        let dir = self.hooks_dir();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("pre-receive");
+        if std::fs::read_to_string(&path).ok().as_deref()
+            != Some(crate::protection::PRE_RECEIVE_HOOK)
+        {
+            std::fs::write(&path, crate::protection::PRE_RECEIVE_HOOK)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    }
+
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.git);
         cmd.env("GIT_TERMINAL_PROMPT", "0")
@@ -396,6 +419,7 @@ impl GitManager {
         repo_id: i64,
         path_info: &str,
         remote_user: &str,
+        branch_rules: &str,
         req: Request<Body>,
     ) -> Result<(Response<Body>, tokio::task::JoinHandle<()>)> {
         let (parts, body) = req.into_parts();
@@ -416,7 +440,12 @@ impl GitManager {
             .env("REQUEST_METHOD", method.as_str())
             .env("QUERY_STRING", query)
             .env("REMOTE_USER", remote_user)
-            .env("REMOTE_ADDR", "127.0.0.1");
+            .env("REMOTE_ADDR", "127.0.0.1")
+            // Pushes run Bytewharf's hooks, which enforce these branch rules.
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", self.hooks_dir())
+            .env("BYTEWHARF_BRANCH_RULES", branch_rules);
         if let Some(ct) = headers.get("content-type").and_then(|v| v.to_str().ok()) {
             cmd.env("CONTENT_TYPE", ct);
         }
