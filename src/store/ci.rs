@@ -151,10 +151,13 @@ pub struct Run {
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
+    #[serde(skip)]
+    pub payload: Option<String>,
 }
 
 pub(super) const RUN_SELECT: &str = "SELECT r.id, r.repo_id, r.number, r.commit_sha, r.branch, r.event, r.pr_number, r.status,
-        r.error, r.config, u.username, rn.name, r.cancel_requested, r.created_at, r.started_at, r.finished_at
+        r.error, r.config, u.username, rn.name, r.cancel_requested, r.created_at, r.started_at, r.finished_at,
+        r.payload
    FROM pipeline_runs r
    LEFT JOIN users u ON u.id = r.triggered_by
    LEFT JOIN runners rn ON rn.id = r.runner_id";
@@ -177,6 +180,7 @@ pub(super) fn run_row(r: &Row) -> rusqlite::Result<Run> {
         created_at: r.get(13)?,
         started_at: r.get(14)?,
         finished_at: r.get(15)?,
+        payload: r.get(16)?,
     })
 }
 
@@ -202,6 +206,8 @@ pub struct NewRun {
     /// Ok(config JSON and its steps' names and images), or Err(why the pipeline is invalid),
     /// which creates the run already failed so the problem is visible.
     pub config: std::result::Result<(String, Vec<(String, String)>), String>,
+    /// The body an inbound trigger was called with.
+    pub payload: Option<String>,
 }
 
 impl Store {
@@ -211,7 +217,8 @@ impl Store {
     pub async fn create_run(&self, new: NewRun) -> Result<Option<Run>> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
-            if new.event != "manual" {
+            // A commit runs once per branch for pushes and pull requests; other events always run.
+            if matches!(new.event, "push" | "pull_request") {
                 let exists: bool = tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM pipeline_runs WHERE repo_id = ?1 AND commit_sha = ?2 AND branch = ?3)",
                     params![new.repo_id, new.commit_sha, new.branch],
@@ -234,8 +241,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO pipeline_runs
                     (repo_id, number, commit_sha, branch, event, pr_number, status, config, error, triggered_by,
-                     created_at, finished_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                     created_at, finished_at, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     new.repo_id,
                     number,
@@ -248,7 +255,8 @@ impl Store {
                     error,
                     new.triggered_by,
                     now,
-                    finished
+                    finished,
+                    new.payload
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -639,6 +647,7 @@ mod tests {
             } else {
                 Err("bad yaml".into())
             },
+            payload: None,
         }
     }
 

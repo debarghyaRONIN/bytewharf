@@ -20,13 +20,14 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconBox, IconGitBranch, IconKey, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconGitBranch, IconKey, IconPlus, IconTrash, IconUsers, IconWebhook } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 
 import { api, type ProjectWithRole, type RemoteInput, type Role } from '../api'
 import { PageState } from '../components/PageState'
+import { WebhooksPanel } from './Automation'
 import { SecretsPanel } from './CiSettings'
 import { ImagesPanel } from './Images'
 import { RemoteFields } from './Remotes'
@@ -70,6 +71,11 @@ export function ProjectPage() {
                   Secrets
                 </Tabs.Tab>
               )}
+              {p.role === 'admin' && (
+                <Tabs.Tab value="webhooks" leftSection={<IconWebhook size={16} />}>
+                  Webhooks
+                </Tabs.Tab>
+              )}
             </Tabs.List>
             <Tabs.Panel value="repos" pt="md">
               <RepoList project={p} />
@@ -83,6 +89,11 @@ export function ProjectPage() {
             {p.role === 'admin' && (
               <Tabs.Panel value="secrets" pt="md">
                 <SecretsPanel project={p.slug} />
+              </Tabs.Panel>
+            )}
+            {p.role === 'admin' && (
+              <Tabs.Panel value="webhooks" pt="md">
+                <WebhooksPanel project={p} />
               </Tabs.Panel>
             )}
           </Tabs>

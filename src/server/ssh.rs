@@ -435,7 +435,7 @@ async fn run(
             };
             finish(&write, code).await;
             if let Some(before) = before {
-                after_push(state, repo, before, Some(user.id)).await;
+                after_push(state, repo, before, Some(user)).await;
             }
         }
     }

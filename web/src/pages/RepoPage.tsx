@@ -1,10 +1,12 @@
 import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Loader, Select, Stack, Tabs, Text, Title } from '@mantine/core'
-import { IconArrowsExchange, IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock } from '@tabler/icons-react'
+import { IconArrowsExchange, IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock, IconStack2 } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { api, type Repo } from '../api'
 import { PageState } from '../components/PageState'
+import { SignatureBadge } from '../components/SignatureBadge'
+import { RepoAutomation } from './Automation'
 import { BranchRules } from './BranchRules'
 import { CloneUrl, Remotes } from './Remotes'
 import { RunDetail, RunList } from './Pipelines'
@@ -110,10 +112,11 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const isPipelines = view === 'pipelines'
   const isRules = view === 'rules'
   const isMirrors = view === 'mirrors'
-  const tab = isPulls || isPipelines || isRules || isMirrors ? view : view === 'commits' ? 'commits' : 'code'
+  const isAutomation = view === 'automation'
+  const tab = isPulls || isPipelines || isRules || isMirrors || isAutomation ? view : view === 'commits' ? 'commits' : 'code'
   const goTab = (v: string | null) =>
     navigate(
-      v === 'pulls' || v === 'pipelines' || v === 'rules' || v === 'mirrors'
+      v === 'pulls' || v === 'pipelines' || v === 'rules' || v === 'mirrors' || v === 'automation'
         ? `${base}/${v}`
         : withRef(v === 'commits' ? `${base}/commits` : base),
     )
@@ -140,9 +143,12 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           <Tabs.Tab value="mirrors" leftSection={<IconArrowsExchange size={16} />}>
             Mirrors
           </Tabs.Tab>
+          <Tabs.Tab value="automation" leftSection={<IconStack2 size={16} />}>
+            Queue &amp; triggers
+          </Tabs.Tab>
         </Tabs.List>
       </Tabs>
-      {!isPulls && !isPipelines && !isRules && !isMirrors && (
+      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && (
         <Group justify="space-between" align="flex-end">
           <Select
             w={240}
@@ -166,7 +172,9 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           </div>
         </Group>
       )}
-      {isMirrors ? (
+      {isAutomation ? (
+        <RepoAutomation repo={repo} />
+      ) : isMirrors ? (
         <Remotes repo={repo} />
       ) : isRules ? (
         <BranchRules repo={repo} />
@@ -356,9 +364,12 @@ function CommitList({ repo, gitRef }: { repo: Repo; gitRef: string }) {
                   {c.authorName} committed {timeAgo(c.authoredAt)}
                 </Text>
               </div>
-              <Badge variant="outline" color="gray" ff="monospace" tt="none">
-                {c.shortSha}
-              </Badge>
+              <Group gap={6} wrap="nowrap">
+                <SignatureBadge verification={c.verification} />
+                <Badge variant="outline" color="gray" ff="monospace" tt="none">
+                  {c.shortSha}
+                </Badge>
+              </Group>
             </div>
           ))}
         </Card>

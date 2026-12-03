@@ -173,7 +173,7 @@ pub async fn handle(
     {
         Ok((res, done)) => {
             if let Some(before) = before {
-                let pusher = user.as_ref().map(|u| u.id);
+                let pusher = user.clone();
                 tokio::spawn(async move {
                     let _ = done.await;
                     after_push(state, repo, before, pusher).await;
@@ -185,12 +185,12 @@ pub async fn handle(
     }
 }
 
-/// Starts pipelines for the branches a push created or moved, and updates push mirrors.
+/// After a push: works out which branches it created, moved or deleted.
 pub(crate) async fn after_push(
     state: AppState,
     repo: Repo,
     before: Vec<Branch>,
-    pusher: Option<i64>,
+    pusher: Option<User>,
 ) {
     let after = match state.git.branches(repo.id).await {
         Ok(b) => b,
@@ -199,22 +199,81 @@ pub(crate) async fn after_push(
             return;
         }
     };
-    let old: HashMap<String, String> = before
+    let old: HashMap<&str, &str> = before
         .iter()
-        .map(|b| (b.name.clone(), b.commit.clone()))
+        .map(|b| (b.name.as_str(), b.commit.as_str()))
         .collect();
-    let changed: Vec<(String, String)> = after
+    let mut changes: Vec<(String, Option<String>, Option<String>)> = after
         .iter()
-        .filter(|b| old.get(&b.name) != Some(&b.commit))
-        .map(|b| (b.name.clone(), b.commit.clone()))
+        .filter(|b| old.get(b.name.as_str()) != Some(&b.commit.as_str()))
+        .map(|b| {
+            (
+                b.name.clone(),
+                old.get(b.name.as_str()).map(|s| s.to_string()),
+                Some(b.commit.clone()),
+            )
+        })
         .collect();
-    let deleted = before
-        .iter()
-        .any(|b| !after.iter().any(|a| a.name == b.name));
-    if !changed.is_empty() || deleted {
-        super::sources::repo_changed(&state, repo.id);
+    for b in &before {
+        if !after.iter().any(|a| a.name == b.name) {
+            changes.push((b.name.clone(), Some(b.commit.clone()), None));
+        }
     }
-    if !changed.is_empty() {
-        super::ci::on_push(&state, &repo, changed, pusher).await;
+    branches_moved(&state, &repo, changes, pusher.as_ref()).await;
+}
+
+/// Everything that follows branches changing, by push or merge: `push` events, push mirrors,
+/// pipelines, and the merge queue. Each change is (branch, old commit, new commit), `None` for a
+/// branch that did not exist before or no longer does.
+pub(crate) async fn branches_moved(
+    state: &AppState,
+    repo: &Repo,
+    changes: Vec<(String, Option<String>, Option<String>)>,
+    by: Option<&User>,
+) {
+    if changes.is_empty() {
+        return;
     }
+    super::sources::repo_changed(state, repo.id);
+    const ZERO: &str = "0000000000000000000000000000000000000000";
+    for (branch, old, new) in &changes {
+        let action = match (old, new) {
+            (None, _) => "created",
+            (_, None) => "deleted",
+            _ => "updated",
+        };
+        super::events::emit(
+            state,
+            repo,
+            "push",
+            action,
+            by,
+            serde_json::json!({
+                "ref": format!("refs/heads/{branch}"),
+                "branch": branch,
+                "before": old.as_deref().unwrap_or(ZERO),
+                "after": new.as_deref().unwrap_or(ZERO),
+            }),
+        );
+    }
+    let moved: Vec<(String, String)> = changes
+        .into_iter()
+        .filter_map(|(b, _, new)| new.map(|n| (b, n)))
+        .collect();
+    if !moved.is_empty() {
+        if let Ok(open) = state
+            .store
+            .list_pull_requests(repo.id, Some(crate::store::PrState::Open))
+            .await
+        {
+            for pr in open
+                .iter()
+                .filter(|pr| moved.iter().any(|(b, _)| *b == pr.source_branch))
+            {
+                super::events::emit_pr(state, repo, pr, "synchronize", by).await;
+            }
+        }
+        super::ci::on_push(state, repo, moved, by.map(|u| u.id)).await;
+    }
+    super::review::nudge(state, repo.id);
 }

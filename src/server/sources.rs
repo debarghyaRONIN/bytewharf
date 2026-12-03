@@ -106,6 +106,7 @@ pub async fn add_key(
             }
             other => other.into(),
         })?;
+    super::review::sync_signing(&state).await;
     Ok((StatusCode::CREATED, Json(key)))
 }
 
@@ -116,6 +117,7 @@ pub async fn delete_key(
 ) -> ApiResult<StatusCode> {
     let user = require_user(&user)?;
     state.store.delete_ssh_key(user.id, id).await?;
+    super::review::sync_signing(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

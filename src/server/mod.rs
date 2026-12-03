@@ -3,17 +3,22 @@
 mod api;
 mod branch_rules;
 mod ci;
+mod events;
 mod git;
 mod lfs;
 mod pulls;
 mod registry;
+mod review;
 mod sources;
 mod ssh;
 mod ui;
 mod workspaces;
 
 pub use ci::RUNNER_SILENCE_LIMIT_MS;
+pub use events::maintenance as webhook_maintenance;
 pub use registry::maintenance as registry_maintenance;
+pub use review::init_signing;
+pub use review::maintenance as merge_queue_maintenance;
 pub use sources::maintenance as remote_maintenance;
 pub use ssh::serve_ssh;
 pub use workspaces::maintenance as workspace_maintenance;
@@ -57,6 +62,9 @@ pub struct AppState {
     pub activity: workspaces::Activity,
     /// Remote syncs in progress.
     pub syncs: sources::Syncs,
+    /// Wakes the webhook delivery worker.
+    pub deliveries: events::Deliveries,
+    pub queue_lock: review::QueueLock,
 }
 
 impl AppState {
@@ -66,6 +74,7 @@ impl AppState {
             git: config.git_binary.clone(),
         };
         git.install_hooks()?;
+        git.install_signing()?;
         let blobs = BlobStore {
             root: config.data_dir.join("registry"),
         };
@@ -78,6 +87,8 @@ impl AppState {
             docker,
             activity: Default::default(),
             syncs: Default::default(),
+            deliveries: Default::default(),
+            queue_lock: Default::default(),
             auth: Auth {
                 store: store.clone(),
             },
@@ -114,6 +125,47 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/user/keys/{id}",
             axum::routing::delete(sources::delete_key),
+        )
+        .route(
+            "/user/gpg-keys",
+            get(review::list_gpg_keys).post(review::add_gpg_key),
+        )
+        .route(
+            "/user/gpg-keys/{id}",
+            axum::routing::delete(review::delete_gpg_key),
+        )
+        .route(
+            "/projects/{project}/webhooks",
+            get(events::list_webhooks).post(events::create_webhook),
+        )
+        .route(
+            "/projects/{project}/webhooks/{id}",
+            put(events::update_webhook).delete(events::delete_webhook),
+        )
+        .route(
+            "/projects/{project}/webhooks/{id}/deliveries",
+            get(events::list_deliveries),
+        )
+        .route(
+            "/projects/{project}/webhooks/{id}/deliveries/{delivery}/redeliver",
+            post(events::redeliver),
+        )
+        .route("/projects/{project}/webhooks/{id}/ping", post(events::ping))
+        .route(
+            "/projects/{project}/repos/{repo}/triggers",
+            get(events::list_triggers).post(events::create_trigger),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/triggers/{id}",
+            axum::routing::delete(events::delete_trigger),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/queue",
+            get(review::list_queue),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/queue",
+            post(review::enqueue).delete(review::dequeue),
         )
         .route(
             "/projects",
@@ -265,6 +317,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .route("/git/{project}/{repo}/{*rest}", any(git::handle))
+        .route("/hooks/{token}", post(events::call_trigger))
         .route("/v2", get(registry::root))
         .route("/v2/", get(registry::root))
         .route("/v2/{*rest}", any(registry::handle))

@@ -82,7 +82,7 @@ PHASES = [
 ]
 
 # Phases that have shipped.
-DONE_THROUGH = 7
+DONE_THROUGH = 8
 # Items shipped in part, with what is missing.
 PARTIAL = {
     213: "fixed roles (reader, writer, admin, site admin); custom roles in phase 11",

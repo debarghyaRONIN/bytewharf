@@ -4,7 +4,9 @@ use std::path::Path;
 use std::process::Command;
 
 use bytewharf::config::Config;
-use bytewharf::server::{AppState, router, serve_ssh};
+use bytewharf::server::{
+    AppState, merge_queue_maintenance, router, serve_ssh, webhook_maintenance,
+};
 use bytewharf::store::Store;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -33,6 +35,8 @@ async fn start_with(open_signup: bool, configure: impl FnOnce(&mut Config)) -> E
     let state = AppState::new(config, store).unwrap();
     let ssh_state = state.clone();
     tokio::spawn(async move { serve_ssh(ssh_state, ssh).await.unwrap() });
+    tokio::spawn(webhook_maintenance(state.clone()));
+    tokio::spawn(merge_queue_maintenance(state.clone()));
     let app = router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Env {
@@ -3259,4 +3263,945 @@ async fn import_and_mirrors() {
     )
     .await;
     assert!(remotes[0]["syncError"].is_null(), "{remotes}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Code review and events: webhooks, triggers, code owners, signatures, merge queue
+
+/// What a test webhook receiver got: (path, headers, body).
+type Received = std::sync::Arc<std::sync::Mutex<Vec<(String, reqwest::header::HeaderMap, String)>>>;
+
+/// A server that records every request; paths starting /fail answer 500.
+async fn receiver() -> (String, Received) {
+    use axum::extract::{Request, State};
+    let got: Received = Default::default();
+    async fn record(State(got): State<Received>, req: Request) -> axum::http::StatusCode {
+        let path = req.uri().path().to_string();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (k, v) in req.headers() {
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(k.as_str().as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_bytes(v.as_bytes()).unwrap(),
+            );
+        }
+        let body = axum::body::to_bytes(req.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        got.lock().unwrap().push((
+            path.clone(),
+            headers,
+            String::from_utf8_lossy(&body).into_owned(),
+        ));
+        if path.starts_with("/fail") {
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            axum::http::StatusCode::OK
+        }
+    }
+    let app = axum::Router::new().fallback(record).with_state(got.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, got)
+}
+
+/// Waits for a request to the `/ok` receiver whose event header and body match.
+async fn received(
+    got: &Received,
+    event: &str,
+    matches: impl Fn(&Value) -> bool,
+) -> (reqwest::header::HeaderMap, String) {
+    for _ in 0..100 {
+        let found = got
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(p, h, b)| {
+                p == "/ok"
+                    && h.get("x-bytewharf-event").and_then(|v| v.to_str().ok()) == Some(event)
+                    && serde_json::from_str::<Value>(b).is_ok_and(|v| matches(&v))
+            })
+            .map(|(_, h, b)| (h.clone(), b.clone()));
+        if let Some(f) = found {
+            return f;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("no {event} delivery arrived");
+}
+
+fn hmac(key: &[u8], msg: &[u8]) -> String {
+    use sha2::Digest;
+    let mut k = [0u8; 64];
+    k[..key.len()].copy_from_slice(key);
+    let mut inner = sha2::Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    inner.update(msg);
+    let mut outer = sha2::Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    hex::encode(outer.finalize())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webhooks_and_triggers() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await; // site admin, project admin
+    let bob = env.signup("bob").await; // writer
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    for slug in ["app", "other"] {
+        env.call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos",
+            Some(json!({"slug": slug})),
+        )
+        .await;
+    }
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "writer"})),
+    )
+    .await;
+    let (hook_url, got) = receiver().await;
+    let hooks = "/api/v1/projects/proj/webhooks";
+
+    // Only admins manage webhooks; events and URLs are checked.
+    let all = json!([
+        "push",
+        "pull_request",
+        "pull_request_review",
+        "pull_request_comment",
+        "pipeline"
+    ]);
+    let ok_url = format!("{hook_url}/ok");
+    let (status, _) = env
+        .call(
+            &bob,
+            "POST",
+            hooks,
+            Some(json!({"url": ok_url, "events": all})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            hooks,
+            Some(json!({"url": ok_url, "events": ["nope"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            hooks,
+            Some(json!({"url": "file:///etc/passwd", "events": ["push"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, hook) = env
+        .call(
+            &alice,
+            "POST",
+            hooks,
+            Some(json!({"url": ok_url, "events": all, "secret": "s3cret"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{hook}");
+    assert_eq!(hook["hasSecret"], true);
+    assert!(!hook.to_string().contains("s3cret"));
+    // A hook for another repository, and one whose receiver fails.
+    env.call(
+        &alice,
+        "POST",
+        hooks,
+        Some(json!({"url": format!("{hook_url}/other"), "events": ["push"], "repo": "other"})),
+    )
+    .await;
+    let (_, failing) = env
+        .call(
+            &alice,
+            "POST",
+            hooks,
+            Some(json!({"url": format!("{hook_url}/fail"), "events": ["push"]})),
+        )
+        .await;
+
+    // A push is delivered, signed.
+    let host = env.url.trim_start_matches("http://").to_string();
+    let token = user_token(&env, &alice).await;
+    let remote = format!("http://alice:{token}@{host}/git/proj/app.git");
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    commit_and_push(w, &remote, "main", &[("a.txt", "1\n")], "one").await;
+    let (headers, body) = received(&got, "push", |v| v["branch"] == "main").await;
+    let payload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["action"], "created");
+    assert_eq!(payload["repository"]["fullName"], "proj/app");
+    assert_eq!(payload["sender"]["username"], "alice");
+    assert_eq!(
+        headers["x-bytewharf-signature-256"].to_str().unwrap(),
+        format!("sha256={}", hmac(b"s3cret", body.as_bytes()))
+    );
+    assert!(headers.contains_key("x-bytewharf-delivery"));
+    assert!(
+        !got.lock().unwrap().iter().any(|(p, _, _)| p == "/other"),
+        "a hook for another repository gets nothing"
+    );
+
+    // Pull request activity.
+    commit_and_push(w, &remote, "feature", &[("b.txt", "2\n")], "two").await;
+    let pulls = "/api/v1/projects/proj/repos/app/pulls";
+    let (_, pr) = env
+        .call(
+            &alice,
+            "POST",
+            pulls,
+            Some(json!({"title": "Feature", "sourceBranch": "feature", "targetBranch": "main"})),
+        )
+        .await;
+    let number = pr["number"].as_i64().unwrap();
+    received(&got, "pull_request", |v| {
+        v["action"] == "opened" && v["pullRequest"]["number"] == number
+    })
+    .await;
+    env.call(
+        &bob,
+        "POST",
+        &format!("{pulls}/{number}/reviews"),
+        Some(json!({"verdict": "approve", "body": "ok"})),
+    )
+    .await;
+    received(&got, "pull_request_review", |v| {
+        v["action"] == "approved" && v["sender"]["username"] == "bob"
+    })
+    .await;
+    env.call(
+        &bob,
+        "POST",
+        &format!("{pulls}/{number}/comments"),
+        Some(json!({"body": "nice"})),
+    )
+    .await;
+    received(&got, "pull_request_comment", |v| {
+        v["comment"]["body"] == "nice"
+    })
+    .await;
+    commit_and_push(w, &remote, "feature", &[("c.txt", "3\n")], "three").await;
+    received(&got, "pull_request", |v| v["action"] == "synchronize").await;
+    env.call(
+        &alice,
+        "POST",
+        &format!("{pulls}/{number}/merge"),
+        Some(json!({"method": "merge"})),
+    )
+    .await;
+    received(&got, "pull_request", |v| {
+        v["action"] == "merged" && v["pullRequest"]["state"] == "merged"
+    })
+    .await;
+    received(&got, "push", |v| {
+        v["branch"] == "main" && v["action"] == "updated"
+    })
+    .await;
+
+    // Failed deliveries are kept, with the response, and can be sent again.
+    let failing_id = failing["id"].as_i64().unwrap();
+    let deliveries_path = format!("{hooks}/{failing_id}/deliveries");
+    let deliveries = wait_for(&env, &alice, &deliveries_path, |d| {
+        d.as_array()
+            .is_some_and(|a| a.iter().any(|x| x["responseStatus"] == 500))
+    })
+    .await;
+    let first = deliveries.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(first["status"], "pending", "retried later");
+    assert_eq!(first["attempts"], 1);
+    let before = deliveries.as_array().unwrap().len();
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{deliveries_path}/{}/redeliver", first["id"]),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for(&env, &alice, &deliveries_path, |d| {
+        d.as_array().is_some_and(|a| a.len() > before)
+    })
+    .await;
+    // A ping goes to one hook whatever it subscribes to.
+    let hook_id = hook["id"].as_i64().unwrap();
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{hooks}/{hook_id}/ping"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    received(&got, "ping", |v| v["hook"]["id"] == hook_id).await;
+    // Hooks can be turned off and deleted.
+    let (status, updated) = env
+        .call(
+            &alice,
+            "PUT",
+            &format!("{hooks}/{failing_id}"),
+            Some(json!({"url": format!("{hook_url}/fail"), "events": ["push"], "active": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["active"], false);
+    let (status, _) = env
+        .call(&alice, "DELETE", &format!("{hooks}/{failing_id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Inbound triggers: admins create them; the URL is shown once.
+    let triggers = "/api/v1/projects/proj/repos/app/triggers";
+    let (status, _) = env
+        .call(
+            &bob,
+            "POST",
+            triggers,
+            Some(json!({"name": "deploy", "branch": "main"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, trigger) = env
+        .call(
+            &alice,
+            "POST",
+            triggers,
+            Some(json!({"name": "deploy", "branch": "main"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{trigger}");
+    let trigger_url = trigger["url"].as_str().unwrap().to_string();
+    assert!(trigger_url.contains("/hooks/bwh_"));
+    let http = Client::new();
+    // No pipeline file yet: accepted, nothing runs.
+    let res = http.post(&trigger_url).body("{}").send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = res.json().await.unwrap();
+    assert!(body["run"].is_null());
+    // A pipeline that runs only for triggers: pushes start nothing, a call starts a run whose
+    // steps get the request body.
+    git(w, &["checkout", "-q", "main"]).unwrap();
+    git_in(w, &["pull", "-q", &remote, "main"]).await.unwrap();
+    std::fs::create_dir_all(w.join(".bytewharf")).unwrap();
+    commit_and_push(
+        w,
+        &remote,
+        "main",
+        &[(
+            ".bytewharf/pipeline.yaml",
+            "image: alpine:3\ntriggers: [webhook]\nsteps:\n  - name: deploy\n    run: echo $BYTEWHARF_TRIGGER_PAYLOAD\n",
+        )],
+        "pipeline",
+    )
+    .await;
+    let (_, runs) = env
+        .call(&alice, "GET", "/api/v1/projects/proj/repos/app/runs", None)
+        .await;
+    assert_eq!(runs.as_array().unwrap().len(), 0, "{runs}");
+    let res = http
+        .post(&trigger_url)
+        .header("Content-Type", "application/json")
+        .body(r#"{"version":"1.2.3"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["run"]["event"], "webhook");
+    received(&got, "pipeline", |v| {
+        v["action"] == "queued" && v["run"]["event"] == "webhook"
+    })
+    .await;
+    let (_, runner) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r"})),
+        )
+        .await;
+    let runner_token = runner["token"].as_str().unwrap().to_string();
+    let (_, job) = runner_call(&env, &runner_token, "/claim", None).await;
+    assert_eq!(
+        job["steps"][0]["env"]["BYTEWHARF_TRIGGER_PAYLOAD"],
+        r#"{"version":"1.2.3"}"#
+    );
+    assert_eq!(job["steps"][0]["env"]["BYTEWHARF_EVENT"], "webhook");
+    let job_token = job["jobToken"].as_str().unwrap();
+    runner_call(
+        &env,
+        job_token,
+        "/job/finish",
+        Some(json!({"status": "failure"})),
+    )
+    .await;
+    received(&got, "pipeline", |v| {
+        v["action"] == "completed" && v["run"]["status"] == "failure"
+    })
+    .await;
+    // Unknown and deleted tokens are refused.
+    let res = http
+        .post(format!("{}/hooks/bwh_nope", env.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let (_, list) = env.call(&alice, "GET", triggers, None).await;
+    assert!(list[0]["lastUsedAt"].is_i64());
+    env.call(
+        &alice,
+        "DELETE",
+        &format!("{triggers}/{}", trigger["id"]),
+        None,
+    )
+    .await;
+    let res = http.post(&trigger_url).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn code_owners() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    let carol = env.signup("carol").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    for who in ["bob", "carol"] {
+        env.call(
+            &alice,
+            "PUT",
+            &format!("/api/v1/projects/proj/members/{who}"),
+            Some(json!({"role": "writer"})),
+        )
+        .await;
+    }
+    let host = env.url.trim_start_matches("http://").to_string();
+    let remote = format!(
+        "http://alice:{}@{host}/git/proj/app.git",
+        user_token(&env, &alice).await
+    );
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::create_dir_all(w.join(".bytewharf")).unwrap();
+    std::fs::create_dir_all(w.join("src")).unwrap();
+    commit_and_push(
+        w,
+        &remote,
+        "main",
+        &[
+            (".bytewharf/CODEOWNERS", "* @alice\n/src/ @carol\n"),
+            ("src/a.txt", "a\n"),
+        ],
+        "init",
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos/app/branch-rules",
+        Some(rule("main", json!({"requireCodeOwnerReview": true}))),
+    )
+    .await;
+    // The pull request also tries to make bob the owner; owners come from the target branch.
+    commit_and_push(
+        w,
+        &remote,
+        "change",
+        &[
+            ("src/a.txt", "b\n"),
+            ("README", "r\n"),
+            (".bytewharf/CODEOWNERS", "* @bob\n"),
+        ],
+        "change",
+    )
+    .await;
+    let pulls = "/api/v1/projects/proj/repos/app/pulls";
+    let (_, pr) = env
+        .call(
+            &bob,
+            "POST",
+            pulls,
+            Some(json!({"title": "Change", "sourceBranch": "change", "targetBranch": "main"})),
+        )
+        .await;
+    let n = pr["number"].as_i64().unwrap();
+    let path = format!("{pulls}/{n}");
+    let v = env.call(&bob, "GET", &path, None).await.1;
+    assert_eq!(v["codeOwners"]["file"], ".bytewharf/CODEOWNERS");
+    assert_eq!(
+        v["codeOwners"]["groups"].as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
+    let blocker = v["protection"]["blockers"][0].as_str().unwrap().to_string();
+    assert!(
+        blocker.contains("@carol") && blocker.contains("@alice"),
+        "{v}"
+    );
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{path}/merge"),
+            Some(json!({"method": "merge"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    env.call(
+        &carol,
+        "POST",
+        &format!("{path}/reviews"),
+        Some(json!({"verdict": "approve"})),
+    )
+    .await;
+    let v = env.call(&bob, "GET", &path, None).await.1;
+    let blockers = v["protection"]["blockers"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1, "{v}");
+    assert!(blockers[0].as_str().unwrap().contains("@alice"));
+    assert!(!blockers[0].as_str().unwrap().contains("@carol"));
+    env.call(
+        &alice,
+        "POST",
+        &format!("{path}/reviews"),
+        Some(json!({"verdict": "approve"})),
+    )
+    .await;
+    let v = env.call(&bob, "GET", &path, None).await.1;
+    assert_eq!(v["protection"]["blockers"], json!([]), "{v}");
+    let (status, body) = env
+        .call(
+            &bob,
+            "POST",
+            &format!("{path}/merge"),
+            Some(json!({"method": "squash"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_signatures() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    let keys = tempfile::tempdir().unwrap();
+    let (key, public) = ssh_key(keys.path(), "alice");
+    let (stranger, _) = ssh_key(keys.path(), "stranger");
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/user/keys",
+        Some(json!({"publicKey": public})),
+    )
+    .await;
+    let host = env.url.trim_start_matches("http://").to_string();
+    let remote = format!(
+        "http://alice:{}@{host}/git/proj/app.git",
+        user_token(&env, &alice).await
+    );
+    let commits_path = "/api/v1/projects/proj/repos/app/commits?ref=main";
+    let find = |commits: &Value, title: &str| -> Value {
+        commits
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["title"] == title)
+            .cloned()
+            .unwrap_or_else(|| panic!("no commit {title}: {commits}"))
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    // git() commits as test@example.com; these commits are alice's.
+    let commit = |msg: &str| {
+        std::fs::write(w.join(msg.replace(' ', "_")), msg).unwrap();
+        git(w, &["add", "."]).unwrap();
+        git_env(
+            w,
+            &[("GIT_COMMITTER_EMAIL", "alice@example.com")],
+            &["commit", "-q", "-m", msg],
+        )
+        .unwrap();
+    };
+    commit("unsigned");
+    git(w, &["config", "gpg.format", "ssh"]).unwrap();
+    git(w, &["config", "user.signingkey", &key]).unwrap();
+    git(w, &["config", "commit.gpgsign", "true"]).unwrap();
+    commit("signed");
+    git(w, &["config", "user.signingkey", &stranger]).unwrap();
+    commit("stranger");
+    git_in(w, &["push", "-q", &remote, "main"]).await.unwrap();
+
+    let (_, commits) = env.call(&alice, "GET", commits_path, None).await;
+    assert!(find(&commits, "unsigned").get("verification").is_none());
+    let signed = find(&commits, "signed");
+    assert_eq!(signed["verification"]["verified"], true, "{signed}");
+    assert_eq!(signed["verification"]["signer"], "alice");
+    let other = find(&commits, "stranger");
+    assert_eq!(other["verification"]["verified"], false, "{other}");
+
+    // Branches can require verified signatures on the commits a push adds.
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos/app/branch-rules",
+        Some(rule("signed/*", json!({"requireSignedCommits": true}))),
+    )
+    .await;
+    git(w, &["config", "user.signingkey", &key]).unwrap();
+    git(w, &["checkout", "-q", "-b", "work", "main"]).unwrap();
+    git(w, &["config", "commit.gpgsign", "false"]).unwrap();
+    commit("new unsigned");
+    let err = git_in(w, &["push", "-q", &remote, "work:signed/a"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("does not have a verified signature"), "{err}");
+    git(w, &["reset", "-q", "--hard", "main"]).unwrap();
+    git(w, &["config", "commit.gpgsign", "true"]).unwrap();
+    commit("new signed");
+    // Commits already on the server (here, unsigned ones on main) do not count.
+    git_in(w, &["push", "-q", &remote, "work:signed/b"])
+        .await
+        .unwrap();
+
+    // Deleting the key un-verifies its signatures.
+    let (_, list) = env.call(&alice, "GET", "/api/v1/user/keys", None).await;
+    env.call(
+        &alice,
+        "DELETE",
+        &format!("/api/v1/user/keys/{}", list[0]["id"]),
+        None,
+    )
+    .await;
+    let (_, commits) = env.call(&alice, "GET", commits_path, None).await;
+    assert_eq!(find(&commits, "signed")["verification"]["verified"], false);
+
+    // OpenPGP keys, where gpg is installed.
+    if Command::new("gpg").arg("--version").output().is_err() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let home_path = bytewharf::gitrepo::signing::gpg_path(home.path());
+    let gpg = |args: &[&str]| {
+        let out = Command::new("gpg")
+            .args(["--batch", "--homedir", &home_path])
+            .args(["--pinentry-mode", "loopback", "--passphrase", ""])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    gpg(&[
+        "--quick-gen-key",
+        "Alice <alice@example.com>",
+        "ed25519",
+        "sign",
+        "never",
+    ]);
+    gpg(&[
+        "--quick-gen-key",
+        "Mallory <mallory@example.com>",
+        "ed25519",
+        "sign",
+        "never",
+    ]);
+    let armored = gpg(&["--armor", "--export", "alice@example.com"]);
+    let other = gpg(&["--armor", "--export", "mallory@example.com"]);
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/gpg-keys",
+            Some(json!({"armoredKey": other})),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "the key must carry the account's address"
+    );
+    let (status, gk) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/gpg-keys",
+            Some(json!({"armoredKey": armored})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{gk}");
+    assert_eq!(gk["emails"], json!(["alice@example.com"]));
+    let fpr = gk["fingerprint"].as_str().unwrap().to_string();
+
+    git(w, &["checkout", "-q", "main"]).unwrap();
+    git(w, &["config", "gpg.format", "openpgp"]).unwrap();
+    git(w, &["config", "user.signingkey", &fpr]).unwrap();
+    std::fs::write(w.join("g"), "g").unwrap();
+    git(w, &["add", "."]).unwrap();
+    git_env(
+        w,
+        &[
+            ("GIT_COMMITTER_EMAIL", "alice@example.com"),
+            ("GNUPGHOME", &home_path),
+        ],
+        &["commit", "-q", "-m", "gpg signed"],
+    )
+    .unwrap();
+    git_in(w, &["push", "-q", &remote, "main"]).await.unwrap();
+    let (_, commits) = env.call(&alice, "GET", commits_path, None).await;
+    let g = find(&commits, "gpg signed");
+    assert_eq!(g["verification"]["verified"], true, "{g}");
+    assert_eq!(g["verification"]["signer"], "alice");
+}
+
+/// Claims the next run as a runner and finishes it with `status`; returns the job.
+async fn finish_next_run(env: &Env, runner: &str, status: &str) -> Value {
+    for _ in 0..50 {
+        let (s, job) = runner_call(env, runner, "/claim", None).await;
+        if s == StatusCode::OK {
+            let token = job["jobToken"].as_str().unwrap();
+            runner_call(env, token, "/job/steps/0/start", None).await;
+            let code = if status == "success" { 0 } else { 1 };
+            runner_call(
+                env,
+                token,
+                "/job/steps/0/finish",
+                Some(json!({"status": status, "exitCode": code})),
+            )
+            .await;
+            runner_call(env, token, "/job/finish", Some(json!({"status": status}))).await;
+            return job;
+        }
+    }
+    panic!("no run to claim");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merge_queue() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "writer"})),
+    )
+    .await;
+    let (_, runner) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r"})),
+        )
+        .await;
+    let runner = runner["token"].as_str().unwrap().to_string();
+    let host = env.url.trim_start_matches("http://").to_string();
+    let remote = format!(
+        "http://bob:{}@{host}/git/proj/app.git",
+        user_token(&env, &bob).await
+    );
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::create_dir_all(w.join(".bytewharf")).unwrap();
+    commit_and_push(
+        w,
+        &remote,
+        "main",
+        &[(
+            ".bytewharf/pipeline.yaml",
+            "image: alpine:3\ntriggers: [merge_queue]\nsteps:\n  - name: test\n    run: \"true\"\n",
+        )],
+        "init",
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos/app/branch-rules",
+        Some(rule("main", json!({"requireMergeQueue": true}))),
+    )
+    .await;
+    let pulls = "/api/v1/projects/proj/repos/app/pulls";
+    let mut numbers = Vec::new();
+    for (branch, file) in [("one", "1.txt"), ("two", "2.txt")] {
+        git(w, &["checkout", "-q", "main"]).unwrap();
+        commit_and_push(w, &remote, branch, &[(file, branch)], branch).await;
+        let (_, pr) = env
+            .call(
+                &bob,
+                "POST",
+                pulls,
+                Some(json!({"title": branch, "sourceBranch": branch, "targetBranch": "main"})),
+            )
+            .await;
+        numbers.push(pr["number"].as_i64().unwrap());
+    }
+    let (one, two) = (numbers[0], numbers[1]);
+
+    // Direct merges are refused; the queue takes them, once each.
+    let (status, body) = env
+        .call(
+            &bob,
+            "POST",
+            &format!("{pulls}/{one}/merge"),
+            Some(json!({"method": "merge"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.to_string().contains("merge queue"), "{body}");
+    let enqueue = |n: i64, method: &'static str| {
+        let path = format!("{pulls}/{n}/queue");
+        let env = &env;
+        let bob = bob.clone();
+        async move {
+            env.call(&bob, "POST", &path, Some(json!({"method": method})))
+                .await
+        }
+    };
+    let (status, entry) = enqueue(one, "squash").await;
+    assert_eq!(status, StatusCode::CREATED, "{entry}");
+    assert_eq!(enqueue(one, "squash").await.0, StatusCode::CONFLICT);
+    enqueue(two, "merge").await;
+    let queue = "/api/v1/projects/proj/repos/app/queue";
+    let q = wait_for(&env, &bob, queue, |q| q[0]["status"] == "testing").await;
+    assert_eq!(q[0]["prNumber"], one);
+    assert_eq!(q[1]["status"], "waiting", "one at a time per branch");
+
+    // The run tests the merge result, on the target branch.
+    let job = finish_next_run(&env, &runner, "success").await;
+    assert_eq!(job["branch"], "main");
+    assert_eq!(job["steps"][0]["env"]["BYTEWHARF_EVENT"], "merge_queue");
+    assert_eq!(job["commitSha"], q[0]["mergeSha"]);
+    wait_for(&env, &bob, &format!("{pulls}/{one}"), |p| {
+        p["state"] == "merged"
+    })
+    .await;
+    let branches = env
+        .call(
+            &bob,
+            "GET",
+            "/api/v1/projects/proj/repos/app/branches",
+            None,
+        )
+        .await
+        .1;
+    let main_sha = branches
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "main")
+        .unwrap()["commit"]
+        .clone();
+    assert_eq!(main_sha, q[0]["mergeSha"]);
+
+    // The next entry is rebuilt on the new tip; a failing run takes it out of line.
+    let q = wait_for(&env, &bob, queue, |q| {
+        q[0]["prNumber"] == two && q[0]["status"] == "testing"
+    })
+    .await;
+    assert_eq!(q[0]["baseSha"], main_sha);
+    finish_next_run(&env, &runner, "failure").await;
+    let q = wait_for(&env, &bob, queue, |q| q[0]["status"] == "failed").await;
+    assert!(q[0]["error"].as_str().unwrap().contains("failure"), "{q}");
+    let v = env
+        .call(&bob, "GET", &format!("{pulls}/{two}"), None)
+        .await
+        .1;
+    assert_eq!(v["state"], "open");
+    assert_eq!(v["queue"]["status"], "failed");
+
+    // Queued again, it passes and lands with both changes.
+    enqueue(two, "merge").await;
+    wait_for(&env, &bob, queue, |q| q[0]["status"] == "testing").await;
+    finish_next_run(&env, &runner, "success").await;
+    wait_for(&env, &bob, &format!("{pulls}/{two}"), |p| {
+        p["state"] == "merged"
+    })
+    .await;
+    let (_, tree) = env
+        .call(
+            &bob,
+            "GET",
+            "/api/v1/projects/proj/repos/app/tree?ref=main",
+            None,
+        )
+        .await;
+    let names: Vec<&str> = tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"1.txt") && names.contains(&"2.txt"),
+        "{names:?}"
+    );
+    let (_, q) = env.call(&bob, "GET", queue, None).await;
+    assert_eq!(q, json!([]));
 }

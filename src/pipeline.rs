@@ -3,6 +3,8 @@
 //! ```yaml
 //! image: rust:1            # default image for steps (optional)
 //! branches: [main, "release/*"]   # push events only run on these (optional; default: all)
+//! triggers: [push, pull_request]   # events that start runs (optional; default: all of push,
+//!                          # pull_request, merge_queue and webhook; manual runs always work)
 //! timeout_minutes: 30      # whole-run limit (optional; default 60, max 360)
 //! steps:
 //!   - name: test
@@ -29,9 +31,13 @@ struct RawPipeline {
     image: Option<String>,
     #[serde(default)]
     branches: Vec<String>,
+    triggers: Option<Vec<String>>,
     timeout_minutes: Option<u32>,
     steps: Vec<RawStep>,
 }
+
+/// The events a pipeline can name in `triggers`.
+pub const TRIGGER_EVENTS: [&str; 4] = ["push", "pull_request", "merge_queue", "webhook"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +56,9 @@ struct RawStep {
 #[serde(rename_all = "camelCase")]
 pub struct Pipeline {
     pub branches: Vec<String>,
+    /// Events that start runs; empty means all of them.
+    #[serde(default)]
+    pub triggers: Vec<String>,
     pub timeout_minutes: u32,
     pub steps: Vec<Step>,
 }
@@ -90,6 +99,19 @@ pub fn parse(source: &str) -> Result<Pipeline, String> {
     }
     if raw.steps.len() > MAX_STEPS {
         return Err(format!("at most {MAX_STEPS} steps are allowed"));
+    }
+    if raw.triggers.as_ref().is_some_and(Vec::is_empty) {
+        return Err("triggers must name at least one event".into());
+    }
+    let triggers = raw.triggers.unwrap_or_default();
+    if let Some(bad) = triggers
+        .iter()
+        .find(|t| !TRIGGER_EVENTS.contains(&t.as_str()))
+    {
+        return Err(format!(
+            "unknown trigger {bad:?}: use {}",
+            TRIGGER_EVENTS.join(", ")
+        ));
     }
     let timeout_minutes = raw.timeout_minutes.unwrap_or(DEFAULT_TIMEOUT);
     if timeout_minutes == 0 || timeout_minutes > MAX_TIMEOUT {
@@ -139,6 +161,7 @@ pub fn parse(source: &str) -> Result<Pipeline, String> {
     }
     Ok(Pipeline {
         branches: raw.branches,
+        triggers,
         timeout_minutes,
         steps,
     })
@@ -147,7 +170,13 @@ pub fn parse(source: &str) -> Result<Pipeline, String> {
 impl Pipeline {
     /// Whether a push to `branch` should run this pipeline.
     pub fn runs_on_push(&self, branch: &str) -> bool {
-        self.branches.is_empty() || self.branches.iter().any(|p| glob_match(p, branch))
+        self.runs_on("push")
+            && (self.branches.is_empty() || self.branches.iter().any(|p| glob_match(p, branch)))
+    }
+
+    /// Whether `event` starts runs. Manual runs always do.
+    pub fn runs_on(&self, event: &str) -> bool {
+        event == "manual" || self.triggers.is_empty() || self.triggers.iter().any(|t| t == event)
     }
 }
 

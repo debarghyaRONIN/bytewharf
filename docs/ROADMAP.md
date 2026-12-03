@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 53 done, 4 partly done, 428 planned, of 485.
+Status: 60 done, 4 partly done, 421 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -23,7 +23,7 @@ against the real services needs accounts there.
 | 5 | Workspaces | 145, 146, 147, 148, 150, 151, 152, 154, 155, 156, 157, 158, 159, 164, 165 | done |
 | 6 | Merge governance | 5, 8, 17 | done |
 | 7 | Git access and sources | 2, 3, 12, 13, 19, 212 | done |
-| 8 | Code review and events | 9, 11, 14, 16, 29, 445, 449 | planned |
+| 8 | Code review and events | 9, 11, 14, 16, 29, 445, 449 | done |
 | 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | planned |
 | 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | planned |
 | 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | planned |
@@ -67,14 +67,14 @@ against the real services needs accounts there.
 | 6 | Pull request management | 2 | done |
 | 7 | Pull request reviews | 2 | done |
 | 8 | Merge strategies | 6 | done |
-| 9 | Merge queues | 8 | planned |
+| 9 | Merge queues | 8 | done |
 | 10 | Commit history | 1 | done |
-| 11 | Commit signing and verification | 8 | planned |
+| 11 | Commit signing and verification | 8 | done |
 | 12 | Git LFS | 7 | partial (LFS over HTTP and SSH (batch API, basic transfer); file locking not yet) |
 | 13 | SSH authentication | 7 | done |
-| 14 | Webhook management | 8 | planned |
+| 14 | Webhook management | 8 | done |
 | 15 | Repository permissions | 1 | done |
-| 16 | Code owners | 8 | planned |
+| 16 | Code owners | 8 | done |
 | 17 | Required reviewers | 6 | done |
 | 18 | Repository backups | 14 | planned |
 | 19 | Git synchronization | 7 | done |
@@ -92,7 +92,7 @@ against the real services needs accounts there.
 | 26 | Pipeline chaining | 9 | planned |
 | 27 | Pipeline triggers | 3 | done |
 | 28 | Git-based triggers | 3 | done |
-| 29 | Webhook-based triggers | 8 | planned |
+| 29 | Webhook-based triggers | 8 | done |
 | 30 | Scheduled triggers | 9 | planned |
 | 31 | Manual triggers | 3 | done |
 | 32 | Conditional execution | 9 | planned |
@@ -593,11 +593,11 @@ against the real services needs accounts there.
 | 442 | Monitoring platform integrations | 28 | planned |
 | 443 | Security scanner integrations | 22 | planned |
 | 444 | Incident management integrations | 28 | planned |
-| 445 | Webhook integrations | 8 | planned |
+| 445 | Webhook integrations | 8 | done |
 | 446 | Custom connectors | 33 | planned |
 | 447 | Integration authentication management | 12 | planned |
 | 448 | Integration health monitoring | 33 | planned |
-| 449 | Event-driven automation | 8 | planned |
+| 449 | Event-driven automation | 8 | done |
 | 450 | External service orchestration | 33 | planned |
 
 ### 20. Enterprise infrastructure and reliability

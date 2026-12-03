@@ -9,14 +9,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod branch_rules;
 mod ci;
+mod events;
 mod pulls;
 mod registry;
+mod review;
 mod sources;
 mod workspaces;
 pub use branch_rules::*;
 pub use ci::*;
+pub use events::*;
 pub use pulls::*;
 pub use registry::*;
+pub use review::*;
 pub use sources::*;
 pub use workspaces::*;
 
@@ -91,6 +95,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0007_git_sources",
         include_str!("../migrations/0007_git_sources.sql"),
+    ),
+    (
+        "0008_review_and_events",
+        include_str!("../migrations/0008_review_and_events.sql"),
     ),
 ];
 

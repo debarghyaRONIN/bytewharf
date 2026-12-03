@@ -602,11 +602,10 @@ pub async fn commits(
 ) -> ApiResult<Response> {
     let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
     let limit = q.limit.filter(|l| (1..=500).contains(l)).unwrap_or(50);
-    Ok(Json(
-        state
-            .git
-            .commits(repo.id, &q.git_ref(&repo), q.path(), limit)
-            .await?,
-    )
-    .into_response())
+    let mut commits = state
+        .git
+        .commits(repo.id, &q.git_ref(&repo), q.path(), limit)
+        .await?;
+    super::review::verify_commits(&state, &mut commits).await;
+    Ok(Json(commits).into_response())
 }

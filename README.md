@@ -3,8 +3,9 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-7 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
-import and mirroring, code browsing,
+**Status:** phases 1-8 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
+import and mirroring, code browsing, verified commit signatures, code owners, a merge queue,
+webhooks and URL-triggered pipelines,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
 a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines),
@@ -70,7 +71,24 @@ push mirrors: servers that receive every branch and tag after each change.
 | --- | --- | --- |
 | `BYTEWHARF_SSH_ADDR` | `127.0.0.1:2222` | Address for Git over SSH; `off` turns SSH off |
 | `BYTEWHARF_SSH_PUBLIC` | base URL's host with the SSH port | `host:port` shown in SSH clone URLs |
-| `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports and mirrors reach loopback and private-network servers |
+| `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports, mirrors and webhooks reach loopback and private-network servers |
+
+## Code review and events
+
+- **Signed commits**: commits signed with an SSH key (Settings → SSH keys) or an OpenPGP key
+  (Settings → OpenPGP keys) by its owner show as *Verified*. A branch rule can refuse pushes that
+  add commits without a verified signature.
+- **Code owners**: put `<pattern> @user …` lines in `.bytewharf/CODEOWNERS` (or `CODEOWNERS`, or
+  `docs/CODEOWNERS`). With the *Require code owner review* rule, each changed path needs an
+  approval from one of its owners.
+- **Merge queue**: with the *Merge through the merge queue* rule, the merge button queues the pull
+  request instead. Each entry is tested as merged on the branch's latest commit (a run with event
+  `merge_queue`) and lands only if it passes. The repository's **Queue & triggers** tab shows the
+  queue.
+- **Webhooks** (project **Webhooks** tab) post signed JSON for pushes, pull request activity and
+  pipeline runs, with a delivery log and redelivery.
+- **Pipeline triggers** (**Queue & triggers** tab) are secret URLs: `curl -X POST -d @payload.json
+  <url>` starts the pipeline, which reads the body from `$BYTEWHARF_TRIGGER_PAYLOAD`.
 
 ## Pipelines
 
@@ -79,6 +97,7 @@ Add `.bytewharf/pipeline.yaml` to a repository:
 ```yaml
 image: alpine:3                 # default image for steps
 branches: [main, "release/*"]   # pushes to other branches run only for open pull requests
+triggers: [push, pull_request]  # also merge_queue and webhook; all four by default
 timeout_minutes: 30             # whole run (default 60)
 steps:
   - name: test
@@ -174,6 +193,7 @@ cargo test
 GitHub Actions runs the same checks on every push and pull request (`.github/workflows/ci.yml`):
 the web build, `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test`.
 
-The SSH tests need `ssh` and `ssh-keygen`; the LFS test runs only when `git lfs` is installed.
+The SSH tests need `ssh` and `ssh-keygen`; the LFS test runs only when `git lfs` is installed,
+and the OpenPGP part of the signature test only when `gpg` is.
 The workspace test runs only when Docker is available. It builds a small stand-in image
 (`bytewharf-test-workspace:1`, from `alpine:3`) the first time.

@@ -22,7 +22,43 @@ type PrPath = Path<(String, String, i64)>;
 const MAX_TITLE: usize = 200;
 const MAX_BODY: usize = 65_536;
 
-async fn load_pr(state: &AppState, repo: &Repo, number: i64) -> ApiResult<PullRequest> {
+/// The default commit message for merging a pull request.
+pub(crate) fn merge_message(pr: &PullRequest, method: MergeMethod) -> String {
+    match method {
+        MergeMethod::Squash => format!("{} (#{})\n\n{}", pr.title, pr.number, pr.body)
+            .trim_end()
+            .to_string(),
+        _ => format!(
+            "Merge pull request #{} from {}\n\n{}",
+            pr.number, pr.source_branch, pr.title
+        ),
+    }
+}
+
+/// What still stops a pull request merging under its target branch's rules, for someone with
+/// `role` (without bypassing). Empty when nothing does, or when no rules apply.
+pub(crate) async fn blockers(
+    state: &AppState,
+    repo: &Repo,
+    pr: &PullRequest,
+    role: Role,
+) -> ApiResult<Vec<String>> {
+    let (Some(base), Some(head)) = (
+        branch_sha(state, repo, &pr.target_branch).await?,
+        branch_sha(state, repo, &pr.source_branch).await?,
+    ) else {
+        return Ok(vec![
+            "a branch of this pull request no longer exists".into(),
+        ]);
+    };
+    let events = state.store.pr_events(pr.id).await?;
+    Ok(protection_for(state, repo, pr, &events, &base, &head, role)
+        .await?
+        .map(|p| p.blockers)
+        .unwrap_or_default())
+}
+
+pub(crate) async fn load_pr(state: &AppState, repo: &Repo, number: i64) -> ApiResult<PullRequest> {
     state
         .store
         .pull_request(repo.id, number)
@@ -90,7 +126,8 @@ pub async fn compare(
     let head = branch_sha(&state, &repo, &q.head)
         .await?
         .ok_or_else(|| missing(&q.head))?;
-    let comparison = state.git.compare(repo.id, &base, &head).await?;
+    let mut comparison = state.git.compare(repo.id, &base, &head).await?;
+    super::review::verify_commits(&state, &mut comparison.commits).await;
     let merge_check = state.git.merge_check(repo.id, &base, &head).await?;
     Ok(Json(CompareView {
         comparison,
@@ -192,6 +229,7 @@ pub async fn create(
             "could not start pipeline: {e:?}"
         );
     }
+    super::events::emit_pr(&state, &repo, &pr, "opened", Some(&author)).await;
     Ok((StatusCode::CREATED, Json(pr)))
 }
 
@@ -222,6 +260,10 @@ pub struct PrView {
     check: Option<Run>,
     /// Branch protection on the target branch, for open pull requests.
     protection: Option<Protection>,
+    /// Who owns the changed files (from the target branch's CODEOWNERS), for open ones.
+    code_owners: Option<super::review::CodeOwnership>,
+    /// Its place in the merge queue, or why it left it.
+    queue: Option<crate::store::QueueEntry>,
     permissions: Permissions,
 }
 
@@ -235,6 +277,10 @@ pub struct Protection {
     /// Approvals that count towards the requirement.
     approvals: u32,
     require_pipeline: bool,
+    require_code_owner_review: bool,
+    require_signed_commits: bool,
+    /// Merges go through the merge queue.
+    require_merge_queue: bool,
     /// Why the pull request cannot merge yet; empty when it can.
     blockers: Vec<String>,
     /// The caller may merge despite the blockers.
@@ -257,11 +303,22 @@ fn latest_verdicts(events: &[PrEvent]) -> Vec<(String, bool, Option<String>)> {
     out
 }
 
+/// Reviewers whose approval counts: their latest verdict approves (of `head`, if stale
+/// approvals are dismissed).
+fn approvers(events: &[PrEvent], head: &str, dismiss_stale: bool) -> Vec<String> {
+    latest_verdicts(events)
+        .into_iter()
+        .filter(|(_, ok, sha)| *ok && (!dismiss_stale || sha.as_deref() == Some(head)))
+        .map(|(a, _, _)| a)
+        .collect()
+}
+
 async fn protection_for(
     state: &AppState,
     repo: &Repo,
     pr: &PullRequest,
     events: &[PrEvent],
+    base: &str,
     head: &str,
     role: Role,
 ) -> ApiResult<Option<Protection>> {
@@ -288,14 +345,22 @@ async fn protection_for(
     } else {
         None
     };
-    let (approvals, blockers) =
+    let (approvals, mut blockers) =
         protection::merge_blockers(&rules, &verdicts, head, pipeline_passed);
+    if rules.require_code_owner_review {
+        let ok = approvers(events, head, rules.dismiss_stale_approvals);
+        let ownership = super::review::code_ownership(state, repo, pr, base, head, &ok).await?;
+        blockers.extend(super::review::code_owner_blocker(&ownership));
+    }
     Ok(Some(Protection {
         can_bypass: role == Role::Admin && rules.admins_bypass,
         rules: rules.patterns,
         required_approvals: rules.required_approvals,
         approvals,
         require_pipeline: rules.require_pipeline,
+        require_code_owner_review: rules.require_code_owner_review,
+        require_signed_commits: rules.require_signed_commits,
+        require_merge_queue: rules.require_merge_queue,
         blockers,
     }))
 }
@@ -355,12 +420,23 @@ pub async fn get(
     };
     let events = state.store.pr_events(pr.id).await?;
     let (approved_by, changes_requested_by) = verdicts(&events);
-    let protection = match (&pr.state, &source_sha) {
-        (PrState::Open, Some(head)) => {
-            protection_for(&state, &repo, &pr, &events, head, role).await?
+    let protection = match (&pr.state, &target_sha, &source_sha) {
+        (PrState::Open, Some(base), Some(head)) => {
+            protection_for(&state, &repo, &pr, &events, base, head, role).await?
         }
         _ => None,
     };
+    let code_owners = match (&pr.state, &target_sha, &source_sha) {
+        (PrState::Open, Some(base), Some(head)) => {
+            let rules = state.store.branch_rules(repo.id).await?;
+            let dismiss = protection::effective(&rules, &pr.target_branch)
+                .is_some_and(|e| e.dismiss_stale_approvals);
+            let ok = approvers(&events, head, dismiss);
+            Some(super::review::code_ownership(&state, &repo, &pr, base, head, &ok).await?)
+        }
+        _ => None,
+    };
+    let queue = state.store.queue_entry_for(pr.id).await?;
     let permissions = permissions(user.0.as_ref(), role, &pr);
     let check_sha = pr.merged_head.clone().or_else(|| source_sha.clone());
     let check = match check_sha {
@@ -381,6 +457,8 @@ pub async fn get(
         changes_requested_by,
         check,
         protection,
+        code_owners,
+        queue,
         permissions,
     }))
 }
@@ -414,6 +492,8 @@ pub async fn edit(
         .store
         .update_pull_request_text(pr.id, input.title.trim().to_string(), input.body)
         .await?;
+    let edited = load_pr(&state, &repo, number).await?;
+    super::events::emit_pr(&state, &repo, &edited, "edited", user.0.as_ref()).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -453,7 +533,9 @@ pub async fn diff(
             (base, head)
         }
     };
-    Ok(Json(state.git.compare(repo.id, &base, &head).await?))
+    let mut comparison = state.git.compare(repo.id, &base, &head).await?;
+    super::review::verify_commits(&state, &mut comparison.commits).await;
+    Ok(Json(comparison))
 }
 
 #[derive(Deserialize)]
@@ -481,6 +563,16 @@ pub async fn comment(
         .store
         .add_pr_event(pr.id, author.id, EventKind::Comment, body, None)
         .await?;
+    emit_pr_activity(
+        &state,
+        &repo,
+        &pr,
+        "pull_request_comment",
+        "created",
+        &author,
+        &event,
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(event)))
 }
 
@@ -533,6 +625,21 @@ pub async fn review(
             head,
         )
         .await?;
+    let action = if kind == EventKind::Approve {
+        "approved"
+    } else {
+        "changes_requested"
+    };
+    emit_pr_activity(
+        &state,
+        &repo,
+        &pr,
+        "pull_request_review",
+        action,
+        &reviewer,
+        &event,
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(event)))
 }
 
@@ -586,26 +693,24 @@ pub async fn merge(
         .ok_or_else(gone)?;
 
     let events = state.store.pr_events(pr.id).await?;
-    if let Some(p) = protection_for(&state, &repo, &pr, &events, &head, role).await?
-        && !p.blockers.is_empty()
-        && !(input.bypass_rules && p.can_bypass)
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            format!("branch protection: {}", p.blockers.join("; ")),
-        ));
+    if let Some(p) = protection_for(&state, &repo, &pr, &events, &base, &head, role).await? {
+        let bypass = input.bypass_rules && p.can_bypass;
+        if !p.blockers.is_empty() && !bypass {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("branch protection: {}", p.blockers.join("; ")),
+            ));
+        }
+        if p.require_merge_queue && !bypass {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("{} merges through the merge queue", pr.target_branch),
+            ));
+        }
     }
 
     let message = if input.message.trim().is_empty() {
-        match input.method {
-            MergeMethod::Squash => format!("{} (#{})\n\n{}", pr.title, pr.number, pr.body)
-                .trim_end()
-                .to_string(),
-            _ => format!(
-                "Merge pull request #{} from {}\n\n{}",
-                pr.number, pr.source_branch, pr.title
-            ),
-        }
+        merge_message(&pr, input.method)
     } else {
         input.message.trim().to_string()
     };
@@ -635,6 +740,7 @@ pub async fn merge(
             other => other.into(),
         })?;
 
+    let (record_base, record_merge) = (base.clone(), merge_sha.clone());
     let record = MergeRecord {
         merge_sha,
         base_sha: base,
@@ -657,8 +763,20 @@ pub async fn merge(
             ),
             other => other.into(),
         })?;
-    super::sources::repo_changed(&state, repo.id);
-    Ok(Json(load_pr(&state, &repo, number).await?))
+    let merged = load_pr(&state, &repo, number).await?;
+    super::events::emit_pr(&state, &repo, &merged, "merged", Some(&merger)).await;
+    super::git::branches_moved(
+        &state,
+        &repo,
+        vec![(
+            merged.target_branch.clone(),
+            Some(record_base),
+            Some(record_merge),
+        )],
+        Some(&merger),
+    )
+    .await;
+    Ok(Json(merged))
 }
 
 async fn change_state(
@@ -705,7 +823,48 @@ async fn change_state(
             ),
             other => other.into(),
         })?;
-    Ok(Json(load_pr(&state, &repo, number).await?))
+    let changed = load_pr(&state, &repo, number).await?;
+    let action = if to == PrState::Open {
+        "reopened"
+    } else {
+        "closed"
+    };
+    super::events::emit_pr(&state, &repo, &changed, action, Some(&actor)).await;
+    Ok(Json(changed))
+}
+
+/// Emits a review or comment event, with the pull request and the review or comment.
+async fn emit_pr_activity(
+    state: &AppState,
+    repo: &Repo,
+    pr: &PullRequest,
+    event: &'static str,
+    action: &str,
+    by: &User,
+    activity: &PrEvent,
+) {
+    let label = state.store.repo_label(repo.id).await.unwrap_or_default();
+    let key = if event == "pull_request_review" {
+        "review"
+    } else {
+        "comment"
+    };
+    super::events::emit(
+        state,
+        repo,
+        event,
+        action,
+        Some(by),
+        serde_json::json!({
+            "pullRequest": super::events::pull_request_json(state, &label, pr),
+            key: {
+                "id": activity.id,
+                "body": activity.body,
+                "commitSha": activity.commit_sha,
+                "createdAt": activity.created_at,
+            },
+        }),
+    );
 }
 
 pub async fn close(

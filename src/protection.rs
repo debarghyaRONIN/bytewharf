@@ -8,7 +8,8 @@
 use crate::store::{BranchRule, BranchRuleSettings, Role};
 
 /// Rules arrive in `BYTEWHARF_BRANCH_RULES`, one per line: `<pattern><TAB><flags>`, with flags
-/// `p` (no pushes to an existing branch), `f` (no force pushes) and `d` (no deletion). A rule's
+/// `p` (no pushes to an existing branch), `f` (no force pushes), `d` (no deletion) and `s` (new
+/// commits need a verified signature; see `crate::gitrepo::signing`). A rule's
 /// pattern is matched by `case`, where '*' matches any characters; patterns are validated to
 /// contain no other glob or shell characters.
 pub const PRE_RECEIVE_HOOK: &str = "#!/bin/sh
@@ -29,6 +30,36 @@ violation() {
              fi ;;
       esac
     fi
+    if ! all_zero \"$3\"; then
+      case \"$flags\" in
+        *s*) bad=$(unsigned \"$3\")
+             if [ -n \"$bad\" ]; then
+               echo \"branch $1 is protected: commit $bad does not have a verified signature\"; exit 0
+             fi ;;
+      esac
+    fi
+  done
+}
+# Prints the first new commit reachable from $1 without a verified signature: a good SSH
+# signature from a key registered to the committer's e-mail address, or a good OpenPGP signature
+# from a key registered (in BYTEWHARF_GPG_EMAILS) for it.
+unsigned() {
+  git rev-list \"$1\" --not --all | while read -r c; do
+    info=$(git log -1 --format='%G?%x09%GF%x09%GP%x09%GS%x09%ce' \"$c\")
+    st=$(printf '%s' \"$info\" | cut -f1)
+    key=$(printf '%s' \"$info\" | cut -f2)
+    primary=$(printf '%s' \"$info\" | cut -f3)
+    signer=$(printf '%s' \"$info\" | cut -f4 | tr 'A-Z' 'a-z')
+    email=$(printf '%s' \"$info\" | cut -f5 | tr 'A-Z' 'a-z')
+    ok=
+    case \"$key\" in
+      SHA256:*) [ \"$st\" = G ] && [ \"$signer\" = \"$email\" ] && ok=1 ;;
+      ?*) [ -n \"$primary\" ] || primary=$key
+          case \"$st\" in G|U)
+            [ -n \"$BYTEWHARF_GPG_EMAILS\" ] && grep -qixF \"$primary $email\" \"$BYTEWHARF_GPG_EMAILS\" && ok=1 ;;
+          esac ;;
+    esac
+    if [ -z \"$ok\" ]; then echo \"$c\"; break; fi
   done
 }
 status=0
@@ -92,6 +123,9 @@ pub struct Effective {
     pub block_deletion: bool,
     /// Every matching rule lets project admins bypass it.
     pub admins_bypass: bool,
+    pub require_code_owner_review: bool,
+    pub require_signed_commits: bool,
+    pub require_merge_queue: bool,
 }
 
 pub fn effective(rules: &[BranchRule], branch: &str) -> Option<Effective> {
@@ -112,6 +146,9 @@ pub fn effective(rules: &[BranchRule], branch: &str) -> Option<Effective> {
         e.block_force_push |= r.block_force_push;
         e.block_deletion |= r.block_deletion;
         e.admins_bypass &= r.admins_bypass;
+        e.require_code_owner_review |= r.require_code_owner_review;
+        e.require_signed_commits |= r.require_signed_commits;
+        e.require_merge_queue |= r.require_merge_queue;
     }
     out
 }
@@ -133,6 +170,9 @@ pub fn push_rules(rules: &[BranchRule], role: Role) -> String {
             }
             if r.block_deletion {
                 flags.push('d');
+            }
+            if r.require_signed_commits {
+                flags.push('s');
             }
             (!flags.is_empty()).then(|| format!("{}\t{flags}\n", r.pattern))
         })
@@ -210,6 +250,9 @@ mod tests {
             block_force_push: false,
             block_deletion: false,
             admins_bypass: false,
+            require_code_owner_review: false,
+            require_signed_commits: false,
+            require_merge_queue: false,
         };
         f(&mut settings);
         BranchRule {

@@ -46,8 +46,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
 | 6. Merge governance | Branch protection (required approvals, required passing pipeline, no force-push or deletion, pull-request-only branches), rebase merges | A protected branch refuses a direct push and merges only an approved, green pull request |
 | 7. Git access and sources | SSH keys, Git over SSH, Git LFS, repository import, pull and push mirrors | A repository is cloned over SSH, imported from another server, and mirrored both ways |
+| 8. Code review and events | Merge queue, commit signature verification, code owners, outgoing webhooks, inbound pipeline triggers, event-driven pipeline filters | A queued pull request is tested as merged and lands; a webhook receives signed events; a URL starts a pipeline |
 
-Phases 1-7 are done. Phases 8-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-8 are done. Phases 9-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -217,3 +218,45 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   and merges. Each remote syncs one run at a time; a change during a run queues one more.
 - **Not yet:** importing LFS objects with a repository, SSH certificates, deploy keys, and garbage
   collection of unreferenced LFS objects.
+
+## Code review and events (phase 8)
+
+- **Signatures** are checked by git itself. The server keeps `<repos>/.signing/allowed_signers`
+  (every account's SSH keys, as `<email> namespaces="git" <key>`), a GnuPG home with every
+  registered OpenPGP key, and `gpg_emails` (`<primary fingerprint> <address>` per address on a
+  key). They are rewritten atomically whenever keys change and at start-up. Every git command gets
+  `gpg.ssh.allowedSignersFile` and `GNUPGHOME`, so `%G?`/`%GF`/`%GP`/`%GS` in the commit log
+  reflect them. A commit is verified when the signature is good and made by a key whose owner's
+  address is the committer address: for SSH, git's own principal match; for OpenPGP, the primary
+  key fingerprint must be registered and list that address. An OpenPGP key is accepted only if it
+  lists the account's address.
+- **Signed-commit rules** run in the pre-receive hook (flag `s` in `BYTEWHARF_BRANCH_RULES`): for
+  each commit the push adds (`rev-list <new> --not --all`) the hook applies the same test.
+- **Code owners** come from `.bytewharf/CODEOWNERS`, `CODEOWNERS` or `docs/CODEOWNERS` on the
+  *target* branch, so a pull request cannot name its own reviewers. Lines are `<pattern> @user…`;
+  patterns follow gitignore rules (leading `/` anchors, trailing `/` means a directory, `*`, `**`,
+  `?`) and the last matching line wins. Changed paths (from the merge base) are grouped by owner
+  set; a group is satisfied by an approval from any of its owners, counted like other approvals
+  (current head only when stale approvals are dismissed; the author's own review never counts).
+- **Merge queue**: one entry per pull request, tested one at a time per target branch. The
+  maintenance loop (every 10 seconds, and nudged on pushes and finished runs) builds the merge
+  commit for the head entry on the branch's current tip, keeps it at
+  `refs/bytewharf/queue/<id>` and starts a run with event `merge_queue` on that commit. On success
+  it moves the branch with a compare-and-swap `update-ref`; if the branch moved meanwhile, the
+  entry is rebuilt and tested again. A failed run, a conflict or a closed pull request takes the
+  entry out of line as `failed` until it is queued again.
+- **Webhooks** belong to a project, optionally narrowed to one repository, and subscribe to
+  `push`, `pull_request` (opened, edited, closed, reopened, synchronize, merged),
+  `pull_request_review`, `pull_request_comment` and `pipeline` (queued, completed). Each event is
+  stored as one delivery per matching hook, then sent by a worker: JSON body, `X-Bytewharf-Event`,
+  `X-Bytewharf-Delivery` (a UUID), and `X-Bytewharf-Signature-256: sha256=<HMAC-SHA256 of the
+  body>` when the hook has a secret (sealed at rest). Non-2xx answers and errors are retried after
+  1 minute, 5 minutes, 30 minutes and 2 hours, then marked failed. URLs get the same address
+  checks as mirrors; the connection is pinned to the checked address and redirects are not
+  followed. Finished deliveries older than 14 days are deleted.
+- **Pipeline triggers** are `bwh_` tokens (stored hashed) bound to a repository and branch.
+  `POST /hooks/<token>` starts a run with event `webhook`; the body (up to 64 KiB) reaches steps
+  as `BYTEWHARF_TRIGGER_PAYLOAD`. The pipeline file's `triggers:` list (`push`, `pull_request`,
+  `merge_queue`, `webhook`; all by default) says which events start it.
+- **Not yet:** organisation-wide webhooks, batching several queue entries into one run, and
+  X.509 signatures.

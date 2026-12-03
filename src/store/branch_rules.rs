@@ -17,6 +17,15 @@ pub struct BranchRuleSettings {
     pub block_force_push: bool,
     pub block_deletion: bool,
     pub admins_bypass: bool,
+    /// Each changed file needs an approval from one of its code owners.
+    #[serde(default)]
+    pub require_code_owner_review: bool,
+    /// Pushed commits must carry a verified signature.
+    #[serde(default)]
+    pub require_signed_commits: bool,
+    /// Pull requests merge only through the merge queue.
+    #[serde(default)]
+    pub require_merge_queue: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,7 +40,7 @@ pub struct BranchRule {
 
 const RULE_COLUMNS: &str = "id, pattern, require_pull_request, required_approvals,
     dismiss_stale_approvals, require_pipeline, block_force_push, block_deletion, admins_bypass,
-    created_at, updated_at";
+    created_at, updated_at, require_code_owner_review, require_signed_commits, require_merge_queue";
 
 fn rule_row(r: &Row) -> rusqlite::Result<BranchRule> {
     Ok(BranchRule {
@@ -45,6 +54,9 @@ fn rule_row(r: &Row) -> rusqlite::Result<BranchRule> {
             block_force_push: r.get(6)?,
             block_deletion: r.get(7)?,
             admins_bypass: r.get(8)?,
+            require_code_owner_review: r.get(11)?,
+            require_signed_commits: r.get(12)?,
+            require_merge_queue: r.get(13)?,
         },
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
@@ -73,8 +85,9 @@ impl Store {
             conn.execute(
                 "INSERT INTO branch_rules (repo_id, pattern, require_pull_request, required_approvals,
                     dismiss_stale_approvals, require_pipeline, block_force_push, block_deletion,
-                    admins_bypass, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                    admins_bypass, created_at, updated_at, require_code_owner_review,
+                    require_signed_commits, require_merge_queue)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
                 params![
                     repo_id,
                     s.pattern,
@@ -85,7 +98,10 @@ impl Store {
                     s.block_force_push,
                     s.block_deletion,
                     s.admins_bypass,
-                    now
+                    now,
+                    s.require_code_owner_review,
+                    s.require_signed_commits,
+                    s.require_merge_queue
                 ],
             )
             .map_err(conflict)?;
@@ -110,7 +126,9 @@ impl Store {
                 .execute(
                     "UPDATE branch_rules SET pattern = ?3, require_pull_request = ?4,
                         required_approvals = ?5, dismiss_stale_approvals = ?6, require_pipeline = ?7,
-                        block_force_push = ?8, block_deletion = ?9, admins_bypass = ?10, updated_at = ?11
+                        block_force_push = ?8, block_deletion = ?9, admins_bypass = ?10, updated_at = ?11,
+                        require_code_owner_review = ?12, require_signed_commits = ?13,
+                        require_merge_queue = ?14
                      WHERE repo_id = ?1 AND id = ?2",
                     params![
                         repo_id,
@@ -123,7 +141,10 @@ impl Store {
                         s.block_force_push,
                         s.block_deletion,
                         s.admins_bypass,
-                        now_millis()
+                        now_millis(),
+                        s.require_code_owner_review,
+                        s.require_signed_commits,
+                        s.require_merge_queue
                     ],
                 )
                 .map_err(conflict)?;

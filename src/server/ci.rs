@@ -37,11 +37,27 @@ pub const RUNNER_SILENCE_LIMIT_MS: i64 = 2 * 60 * 1000;
 // Triggering
 
 /// Why a run is being created.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Trigger {
     Push,
     PullRequest(i64),
     Manual,
+    /// Testing a pull request's merge result in the merge queue.
+    MergeQueue(i64),
+    /// An inbound trigger was called, with this request body.
+    Webhook(String),
+}
+
+impl Trigger {
+    fn event(&self) -> &'static str {
+        match self {
+            Trigger::Push => "push",
+            Trigger::PullRequest(_) => "pull_request",
+            Trigger::Manual => "manual",
+            Trigger::MergeQueue(_) => "merge_queue",
+            Trigger::Webhook(_) => "webhook",
+        }
+    }
 }
 
 /// Reads the pipeline file at `sha` and queues a run for it. Returns Ok(None) when the commit has
@@ -65,10 +81,14 @@ pub async fn trigger(
     } else {
         pipeline::parse(&file.content)
     };
-    if let (Ok(p), Trigger::Push) = (&parsed, trigger)
-        && !p.runs_on_push(branch)
-    {
-        return Ok(None);
+    if let Ok(p) = &parsed {
+        let runs = match &trigger {
+            Trigger::Push => p.runs_on_push(branch),
+            other => p.runs_on(other.event()),
+        };
+        if !runs {
+            return Ok(None);
+        }
     }
     let config = parsed.map(|p| {
         let steps = p
@@ -81,10 +101,11 @@ pub async fn trigger(
             steps,
         )
     });
-    let (event, pr_number) = match trigger {
-        Trigger::Push => ("push", None),
-        Trigger::PullRequest(n) => ("pull_request", Some(n)),
-        Trigger::Manual => ("manual", None),
+    let event = trigger.event();
+    let (pr_number, payload) = match trigger {
+        Trigger::PullRequest(n) | Trigger::MergeQueue(n) => (Some(n), None),
+        Trigger::Webhook(body) => (None, Some(body)),
+        Trigger::Push | Trigger::Manual => (None, None),
     };
     let Some(run) = state
         .store
@@ -96,6 +117,7 @@ pub async fn trigger(
             pr_number,
             triggered_by: user,
             config,
+            payload,
         })
         .await?
     else {
@@ -104,6 +126,16 @@ pub async fn trigger(
     if run.status == RunStatus::Queued {
         state.run_queued.notify_waiters();
     }
+    super::events::emit_run(
+        state,
+        &run,
+        if run.status == RunStatus::Queued {
+            "queued"
+        } else {
+            "completed"
+        },
+    )
+    .await;
     Ok(Some(run))
 }
 
@@ -249,12 +281,16 @@ pub async fn cancel_run(
 ) -> ApiResult<StatusCode> {
     let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
     let run = load_run(&state, &repo, number).await?;
-    state.store.cancel_run(run.id).await.map_err(|e| match e {
+    let status = state.store.cancel_run(run.id).await.map_err(|e| match e {
         StoreError::Conflict => {
             ApiError::new(StatusCode::CONFLICT, "this run has already finished")
         }
         other => other.into(),
     })?;
+    // A queued run is cancelled at once; a running one ends when its runner reports back.
+    if status == RunStatus::Queued {
+        run_finished(&state, run.id).await;
+    }
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -390,6 +426,14 @@ pub async fn delete_secret(
             other => other.into(),
         })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// After a run ends: tells webhooks and moves the merge queue along.
+pub async fn run_finished(state: &AppState, run_id: i64) {
+    if let Ok(run) = state.store.run_by_id(run_id).await {
+        super::events::emit_run(state, &run, "completed").await;
+        super::review::nudge(state, run.repo_id);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -546,6 +590,7 @@ pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
                         .store
                         .finish_run(run.id, RunStatus::Error, format!("{e:?}"))
                         .await;
+                    run_finished(&state, run.id).await;
                     Err(e)
                 }
             };
@@ -612,6 +657,12 @@ async fn build_job(
         env.insert("BYTEWHARF_BRANCH".into(), run.branch.clone());
         env.insert("BYTEWHARF_RUN".into(), run.number.to_string());
         env.insert("BYTEWHARF_EVENT".into(), run.event.clone());
+        if let Some(n) = run.pr_number {
+            env.insert("BYTEWHARF_PULL_REQUEST".into(), n.to_string());
+        }
+        if let Some(p) = &run.payload {
+            env.insert("BYTEWHARF_TRIGGER_PAYLOAD".into(), p.clone());
+        }
         steps.push(JobStep {
             name: s.name,
             image: s.image,
@@ -810,5 +861,6 @@ pub async fn job_finish(
             }
             other => other.into(),
         })?;
+    run_finished(&state, run.id).await;
     Ok(StatusCode::NO_CONTENT)
 }

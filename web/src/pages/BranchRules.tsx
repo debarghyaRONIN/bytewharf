@@ -15,6 +15,9 @@ const blank: BranchRuleSettings = {
   blockForcePush: true,
   blockDeletion: true,
   adminsBypass: false,
+  requireCodeOwnerReview: false,
+  requireSignedCommits: false,
+  requireMergeQueue: false,
 }
 
 /** What a rule asks for, as short labels. */
@@ -23,7 +26,10 @@ function summary(r: BranchRuleSettings) {
   if (r.requirePullRequest) out.push('pull requests only')
   if (r.requiredApprovals > 0)
     out.push(`${r.requiredApprovals} approval${r.requiredApprovals === 1 ? '' : 's'}${r.dismissStaleApprovals ? ' of latest commit' : ''}`)
+  if (r.requireCodeOwnerReview) out.push('code owner review')
   if (r.requirePipeline) out.push('passing pipeline')
+  if (r.requireMergeQueue) out.push('merge queue')
+  if (r.requireSignedCommits) out.push('signed commits')
   if (r.blockForcePush) out.push('no force push')
   if (r.blockDeletion) out.push('no deletion')
   if (r.adminsBypass) out.push('admins may bypass')
@@ -140,6 +146,9 @@ function RuleForm({ repo, initial, id, onDone }: { repo: Repo; initial: BranchRu
     blockForcePush: initial.blockForcePush,
     blockDeletion: initial.blockDeletion,
     adminsBypass: initial.adminsBypass,
+    requireCodeOwnerReview: initial.requireCodeOwnerReview,
+    requireSignedCommits: initial.requireSignedCommits,
+    requireMergeQueue: initial.requireMergeQueue,
   })
   const save = useMutation({
     mutationFn: () =>
@@ -194,7 +203,22 @@ function RuleForm({ repo, initial, id, onDone }: { repo: Repo; initial: BranchRu
             onChange={(v) => setR((cur) => ({ ...cur, requiredApprovals: typeof v === 'number' ? v : 0 }))}
           />
           {flag('dismissStaleApprovals', 'Only count approvals of the latest commit', 'A new push needs a fresh review.')}
+          {flag(
+            'requireCodeOwnerReview',
+            'Require code owner review',
+            'Each changed path needs an approval from an owner named in the target branch’s CODEOWNERS file.',
+          )}
           {flag('requirePipeline', 'Require a passing pipeline', 'The latest run on the pull request’s commit must succeed.')}
+          {flag(
+            'requireMergeQueue',
+            'Merge through the merge queue',
+            'Pull requests are queued, tested as merged, then landed one at a time.',
+          )}
+          {flag(
+            'requireSignedCommits',
+            'Require signed commits',
+            'Every commit a push adds must carry a signature from a key registered to its committer.',
+          )}
           {flag('blockForcePush', 'Block force pushes', 'Pushes must not rewrite the branch’s history.')}
           {flag('blockDeletion', 'Block deletion', 'The branch cannot be deleted by a push.')}
           {flag('adminsBypass', 'Let project admins bypass', 'Admins may push past the rule, and merge past it when they choose to.')}

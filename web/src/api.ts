@@ -103,6 +103,21 @@ export interface Commit {
   authorName: string
   authorEmail: string
   authoredAt: number
+  /** Present when the commit is signed. */
+  verification?: Verification
+}
+
+export interface Verification {
+  verified: boolean
+  signer: string | null
+  reason: string | null
+}
+
+export interface GpgKey {
+  id: number
+  fingerprint: string
+  emails: string[]
+  createdAt: number
 }
 
 export interface ApiToken {
@@ -124,6 +139,9 @@ export interface BranchRuleSettings {
   blockForcePush: boolean
   blockDeletion: boolean
   adminsBypass: boolean
+  requireCodeOwnerReview: boolean
+  requireSignedCommits: boolean
+  requireMergeQueue: boolean
 }
 
 export interface BranchRule extends BranchRuleSettings {
@@ -139,6 +157,85 @@ export interface Protection {
   requirePipeline: boolean
   blockers: string[]
   canBypass: boolean
+  requireCodeOwnerReview: boolean
+  requireSignedCommits: boolean
+  requireMergeQueue: boolean
+}
+
+export interface OwnerGroup {
+  owners: string[]
+  paths: string[]
+  approvedBy: string | null
+}
+
+export interface CodeOwnership {
+  file: string | null
+  groups: OwnerGroup[]
+  errors: string[]
+}
+
+export interface QueueEntry {
+  id: number
+  prNumber: number
+  prTitle: string
+  targetBranch: string
+  method: MergeMethod
+  enqueuedBy: string
+  status: 'waiting' | 'testing' | 'failed'
+  baseSha: string | null
+  headSha: string | null
+  mergeSha: string | null
+  runNumber: number | null
+  error: string | null
+  enqueuedAt: number
+}
+
+export const WEBHOOK_EVENTS = ['push', 'pull_request', 'pull_request_review', 'pull_request_comment', 'pipeline'] as const
+
+export interface Webhook {
+  id: number
+  repo: string | null
+  url: string
+  hasSecret: boolean
+  events: string[]
+  active: boolean
+  createdAt: number
+  updatedAt: number
+  lastStatus: 'delivered' | 'failed' | 'pending' | null
+}
+
+export interface WebhookInput {
+  url: string
+  repo?: string | null
+  events: string[]
+  active: boolean
+  /** Leave out to keep the current secret; '' removes it. */
+  secret?: string
+}
+
+export interface Delivery {
+  id: number
+  guid: string
+  event: string
+  payload: string
+  status: 'delivered' | 'failed' | 'pending'
+  attempts: number
+  nextAttemptAt: number | null
+  responseStatus: number | null
+  responseBody: string | null
+  error: string | null
+  durationMs: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PipelineTrigger {
+  id: number
+  name: string
+  branch: string
+  createdBy: string
+  createdAt: number
+  lastUsedAt: number | null
 }
 
 export interface PullRequest {
@@ -171,6 +268,8 @@ export interface PullRequestView extends PullRequest {
   changesRequestedBy: string[]
   check: Run | null
   protection: Protection | null
+  codeOwners: CodeOwnership | null
+  queue: QueueEntry | null
   permissions: { canComment: boolean; canReview: boolean; canMerge: boolean; canClose: boolean; canEdit: boolean }
 }
 
@@ -341,6 +440,9 @@ export const api = {
   sshKeys: () => request<SshKey[]>('GET', '/user/keys'),
   addSshKey: (k: { name: string; publicKey: string }) => request<SshKey>('POST', '/user/keys', k),
   deleteSshKey: (id: number) => request<void>('DELETE', `/user/keys/${id}`),
+  gpgKeys: () => request<GpgKey[]>('GET', '/user/gpg-keys'),
+  addGpgKey: (armoredKey: string) => request<GpgKey>('POST', '/user/gpg-keys', { armoredKey }),
+  deleteGpgKey: (id: number) => request<void>('DELETE', `/user/gpg-keys/${id}`),
 
   projects: () => request<Project[]>('GET', '/projects'),
   project: (slug: string) => request<ProjectWithRole>('GET', `/projects/${enc(slug)}`),
@@ -395,6 +497,27 @@ export const api = {
     request<BranchRule>('PUT', `${repoPath(project, repo)}/branch-rules/${id}`, r),
   deleteBranchRule: (project: string, repo: string, id: number) =>
     request<void>('DELETE', `${repoPath(project, repo)}/branch-rules/${id}`),
+  queue: (project: string, repo: string) => request<QueueEntry[]>('GET', `${repoPath(project, repo)}/queue`),
+  enqueuePull: (project: string, repo: string, n: number, method: MergeMethod) =>
+    request<QueueEntry>('POST', `${pullPath(project, repo, n)}/queue`, { method }),
+  dequeuePull: (project: string, repo: string, n: number) => request<void>('DELETE', `${pullPath(project, repo, n)}/queue`),
+
+  webhooks: (project: string) => request<Webhook[]>('GET', `/projects/${enc(project)}/webhooks`),
+  createWebhook: (project: string, w: WebhookInput) => request<Webhook>('POST', `/projects/${enc(project)}/webhooks`, w),
+  updateWebhook: (project: string, id: number, w: WebhookInput) =>
+    request<Webhook>('PUT', `/projects/${enc(project)}/webhooks/${id}`, w),
+  deleteWebhook: (project: string, id: number) => request<void>('DELETE', `/projects/${enc(project)}/webhooks/${id}`),
+  deliveries: (project: string, id: number) =>
+    request<Delivery[]>('GET', `/projects/${enc(project)}/webhooks/${id}/deliveries`),
+  redeliver: (project: string, id: number, delivery: number) =>
+    request<void>('POST', `/projects/${enc(project)}/webhooks/${id}/deliveries/${delivery}/redeliver`, {}),
+  pingWebhook: (project: string, id: number) => request<void>('POST', `/projects/${enc(project)}/webhooks/${id}/ping`, {}),
+  triggers: (project: string, repo: string) => request<PipelineTrigger[]>('GET', `${repoPath(project, repo)}/triggers`),
+  createTrigger: (project: string, repo: string, t: { name: string; branch: string }) =>
+    request<PipelineTrigger & { url: string }>('POST', `${repoPath(project, repo)}/triggers`, t),
+  deleteTrigger: (project: string, repo: string, id: number) =>
+    request<void>('DELETE', `${repoPath(project, repo)}/triggers/${id}`),
+
   closePull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/close`),
   reopenPull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/reopen`),
 

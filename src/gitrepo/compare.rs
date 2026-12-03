@@ -336,15 +336,25 @@ impl GitManager {
     /// to the branch in the meantime the merge fails rather than overwriting their work.
     /// Returns the branch's new commit.
     pub async fn merge(&self, repo_id: i64, req: MergeRequest<'_>) -> Result<String> {
+        let (branch, base_sha) = (req.branch, req.base_sha);
+        valid_ref(branch)?;
+        let new_sha = self.merge_commit(repo_id, req).await?;
+        self.move_branch(repo_id, branch, base_sha, &new_sha)
+            .await?;
+        Ok(new_sha)
+    }
+
+    /// The commit a merge would put on the branch, without moving it. For a fast-forward, the
+    /// head commit itself.
+    pub async fn merge_commit(&self, repo_id: i64, req: MergeRequest<'_>) -> Result<String> {
         let MergeRequest {
-            branch,
             base_sha,
             head_sha,
             method,
             message,
             who,
+            ..
         } = req;
-        valid_ref(branch)?;
         let check = self.merge_check(repo_id, base_sha, head_sha).await?;
         if check.up_to_date {
             return Err(GitError::Failed {
@@ -388,26 +398,71 @@ impl GitManager {
                     .await?
             }
         };
+        Ok(new_sha)
+    }
 
-        // Compare-and-swap: only move the branch if it still points where we expect.
+    /// Compare-and-swap: moves `branch` from `old` to `new`, or fails with [`GitError::Moved`] if
+    /// someone moved it meanwhile.
+    pub async fn move_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        old: &str,
+        new_sha: &str,
+    ) -> Result<()> {
+        valid_ref(branch)?;
         let target = format!("refs/heads/{branch}");
         let out = self
             .output(
                 repo_id,
-                &[
-                    "update-ref",
-                    "-m",
-                    "bytewharf merge",
-                    &target,
-                    &new_sha,
-                    base_sha,
-                ],
+                &["update-ref", "-m", "bytewharf merge", &target, new_sha, old],
             )
             .await?;
         if out.status != 0 {
             return Err(GitError::Moved);
         }
-        Ok(new_sha)
+        Ok(())
+    }
+
+    /// Points a ref Bytewharf keeps for itself (under `refs/bytewharf/`) at a commit, so it is
+    /// kept and fetchable by runners.
+    pub async fn set_internal_ref(&self, repo_id: i64, name: &str, sha: &str) -> Result<()> {
+        valid_ref(name)?;
+        self.run_in(
+            repo_id,
+            &["update-ref", &format!("refs/bytewharf/{name}"), sha],
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn delete_internal_ref(&self, repo_id: i64, name: &str) -> Result<()> {
+        valid_ref(name)?;
+        self.run_in(
+            repo_id,
+            &["update-ref", "-d", &format!("refs/bytewharf/{name}")],
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The paths a pull request changes: those differing between the merge base and `head`.
+    pub async fn changed_paths(&self, repo_id: i64, base: &str, head: &str) -> Result<Vec<String>> {
+        let from = self
+            .merge_base(repo_id, base, head)
+            .await?
+            .unwrap_or_else(|| EMPTY_TREE.to_string());
+        let out = self
+            .run_in(
+                repo_id,
+                &["diff", "--name-only", "--no-renames", "-z", &from, head],
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 }
 

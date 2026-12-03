@@ -2,8 +2,9 @@
 
 mod compare;
 mod remote;
+pub mod signing;
 pub use compare::*;
-pub use remote::{Credentials, check_url, is_public};
+pub use remote::{Credentials, check_url, is_public, resolve_url};
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -84,6 +85,23 @@ pub struct Commit {
     pub author_email: String,
     /// Milliseconds since the Unix epoch.
     pub authored_at: i64,
+    /// What git reports about the signature; the server works out `verification` from it.
+    #[serde(skip)]
+    pub raw_signature: signing::RawSignature,
+    /// Set by the server for signed commits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+}
+
+/// Whether a commit's signature checks out, as shown to people.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Verification {
+    pub verified: bool,
+    /// The account whose key made the signature, if it is registered.
+    pub signer: Option<String>,
+    /// Why the signature is not verified.
+    pub reason: Option<String>,
 }
 
 /// Rejects refs that git could read as options or that are malformed.
@@ -146,10 +164,30 @@ impl GitManager {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.git);
-        cmd.env("GIT_TERMINAL_PROMPT", "0")
+        // Signature checks use the registered keys (see signing.rs). `-c` reaches the git
+        // processes this one starts, such as receive-pack's hooks.
+        cmd.arg("-c")
+            .arg(format!(
+                "gpg.ssh.allowedSignersFile={}",
+                self.allowed_signers_file().display()
+            ))
+            .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
+            .env("GNUPGHOME", self.gpg_home_arg())
             .kill_on_drop(true);
         cmd
+    }
+
+    /// Environment the pre-receive hook needs, set on processes whose environment is cleared.
+    fn hook_env(&self, cmd: &mut Command, branch_rules: &str) {
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .env("GNUPGHOME", self.gpg_home_arg())
+            .env("BYTEWHARF_GPG_EMAILS", self.gpg_emails_file())
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", self.hooks_dir())
+            .env("BYTEWHARF_BRANCH_RULES", branch_rules);
     }
 
     async fn run(&self, dir: Option<PathBuf>, args: &[&str]) -> Result<Vec<u8>> {
@@ -389,7 +427,7 @@ impl GitManager {
             "--date-order",
             "-z",
             &max,
-            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at",
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at%x1f%G?%x1f%GF%x1f%GP%x1f%GS%x1f%ce",
             git_ref,
             "--",
         ];
@@ -401,21 +439,26 @@ impl GitManager {
             .split('\0')
             .filter_map(|rec| {
                 let f: Vec<&str> = rec.trim().split('\x1f').collect();
-                (f.len() == 6).then(|| Commit {
+                (f.len() == 11).then(|| Commit {
                     sha: f[0].into(),
                     short_sha: f[1].into(),
                     title: f[2].into(),
                     author_name: f[3].into(),
                     author_email: f[4].into(),
                     authored_at: f[5].parse::<i64>().unwrap_or(0) * 1000,
+                    raw_signature: signing::RawSignature {
+                        status: f[6].into(),
+                        key: f[7].into(),
+                        primary_key: f[8].into(),
+                        signer: f[9].into(),
+                        committer_email: f[10].into(),
+                    },
+                    verification: None,
                 })
             })
             .collect())
     }
 
-    /// Serves Git's smart HTTP protocol for one repository by running `git http-backend` as a
-    /// CGI program, streaming both bodies. Authentication and authorization must already have
-    /// been checked by the caller.
     /// The git process serving an SSH request: `upload-pack` (fetch) or `receive-pack` (push),
     /// with Bytewharf's hooks and the branch rules for this user. `protocol` is the client's
     /// GIT_PROTOCOL, if it sent one.
@@ -434,12 +477,7 @@ impl GitManager {
                 cmd.env(key, v);
             }
         }
-        cmd.env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_0", self.hooks_dir())
-            .env("BYTEWHARF_BRANCH_RULES", branch_rules);
+        self.hook_env(&mut cmd, branch_rules);
         if let Some(p) = protocol {
             cmd.env("GIT_PROTOCOL", p);
         }
@@ -452,6 +490,9 @@ impl GitManager {
         cmd
     }
 
+    /// Serves Git's smart HTTP protocol for one repository by running `git http-backend` as a
+    /// CGI program, streaming both bodies. Authentication and authorization must already have
+    /// been checked by the caller.
     pub async fn serve_http(
         &self,
         repo_id: i64,
@@ -478,12 +519,9 @@ impl GitManager {
             .env("REQUEST_METHOD", method.as_str())
             .env("QUERY_STRING", query)
             .env("REMOTE_USER", remote_user)
-            .env("REMOTE_ADDR", "127.0.0.1")
-            // Pushes run Bytewharf's hooks, which enforce these branch rules.
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_0", self.hooks_dir())
-            .env("BYTEWHARF_BRANCH_RULES", branch_rules);
+            .env("REMOTE_ADDR", "127.0.0.1");
+        // Pushes run Bytewharf's hooks, which enforce these branch rules.
+        self.hook_env(&mut cmd, branch_rules);
         if let Some(ct) = headers.get("content-type").and_then(|v| v.to_str().ok()) {
             cmd.env("CONTENT_TYPE", ct);
         }

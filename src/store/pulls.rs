@@ -184,6 +184,15 @@ impl Store {
         .await
     }
 
+    pub async fn pull_request_by_id(&self, id: i64) -> Result<PullRequest> {
+        self.call(move |conn| {
+            conn.query_row(&format!("{PR_SELECT} WHERE p.id = ?1"), [id], pr_row)
+                .optional()?
+                .ok_or(StoreError::NotFound)
+        })
+        .await
+    }
+
     pub async fn pull_request(&self, repo_id: i64, number: i64) -> Result<PullRequest> {
         self.call(move |conn| {
             conn.query_row(

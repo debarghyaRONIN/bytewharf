@@ -28,6 +28,16 @@ pub struct Credentials {
 /// Checks a remote URL before the server connects to it. With `allow_private`, addresses on
 /// local networks are allowed (for installs that mirror internal servers).
 pub async fn check_url(url: &str, allow_private: bool) -> std::result::Result<(), String> {
+    resolve_url(url, allow_private).await.map(|_| ())
+}
+
+/// Like [`check_url`], also returning the host and the addresses it was checked against, so a
+/// client can connect to exactly those (a second lookup could answer differently). `None` when
+/// private addresses are allowed and nothing was looked up.
+pub async fn resolve_url(
+    url: &str,
+    allow_private: bool,
+) -> std::result::Result<Option<(String, Vec<std::net::SocketAddr>)>, String> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or("the URL must start with https:// or http://")?;
@@ -64,7 +74,7 @@ pub async fn check_url(url: &str, allow_private: bool) -> std::result::Result<()
         return Err("the URL has no host".into());
     }
     if allow_private {
-        return Ok(());
+        return Ok(None);
     }
     let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), port))
         .await
@@ -78,7 +88,7 @@ pub async fn check_url(url: &str, allow_private: bool) -> std::result::Result<()
             "{host} is on a private or local network, which this server does not connect to"
         ));
     }
-    Ok(())
+    Ok(Some((host, addrs)))
 }
 
 /// Whether an address is on the public internet.

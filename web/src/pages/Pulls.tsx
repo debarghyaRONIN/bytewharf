@@ -26,6 +26,8 @@ import {
   IconGitPullRequest,
   IconGitPullRequestClosed,
   IconMessage,
+  IconStack2,
+  IconUsers,
   IconShieldCheck,
   IconShieldLock,
   IconX,
@@ -34,9 +36,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
-import { api, type MergeMethod, type PrEvent, type PrState, type PullRequest, type PullRequestView, type Repo } from '../api'
+import { api, type CodeOwnership, type MergeMethod, type PrEvent, type PrState, type PullRequest, type PullRequestView, type Repo } from '../api'
 import { DiffView } from '../components/DiffView'
 import { PageState } from '../components/PageState'
+import { SignatureBadge } from '../components/SignatureBadge'
 import { RunBadge } from './Pipelines'
 import { timeAgo } from './RepoPage'
 
@@ -287,9 +290,12 @@ function PullChanges({ repo, number, show }: { repo: Repo; number: number; show:
                     {c.authorName} committed {timeAgo(c.authoredAt)}
                   </Text>
                 </div>
-                <Badge variant="outline" color="gray" ff="monospace" tt="none">
-                  {c.shortSha}
-                </Badge>
+                <Group gap={6} wrap="nowrap">
+                  <SignatureBadge verification={c.verification} />
+                  <Badge variant="outline" color="gray" ff="monospace" tt="none">
+                    {c.shortSha}
+                  </Badge>
+                </Group>
               </div>
             ))}
           </Card>
@@ -464,6 +470,19 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
     },
     onError: (err: Error) => notifications.show({ color: 'red', message: err.message }),
   })
+  const enqueue = useMutation({
+    mutationFn: () => api.enqueuePull(repo.project, repo.slug, pr.number, method),
+    onSuccess: () => {
+      notifications.show({ message: `#${pr.number} joined the merge queue` })
+      onDone()
+    },
+    onError: (err: Error) => notifications.show({ color: 'red', message: err.message }),
+  })
+  const dequeue = useMutation({
+    mutationFn: () => api.dequeuePull(repo.project, repo.slug, pr.number),
+    onSuccess: onDone,
+    onError: (err: Error) => notifications.show({ color: 'red', message: err.message }),
+  })
 
   if (!check) {
     return (
@@ -474,6 +493,8 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
   }
   const protection = pr.protection
   const ruleBlocked = !!protection && protection.blockers.length > 0 && !bypass
+  const viaQueue = !!protection?.requireMergeQueue && !bypass
+  const queued = pr.queue && pr.queue.status !== 'failed' ? pr.queue : null
   const blocked = check.upToDate || !check.clean || (method === 'fast-forward' && !check.canFastForward) || ruleBlocked
 
   return (
@@ -536,6 +557,29 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
             )}
           </Stack>
         )}
+        {pr.codeOwners && <CodeOwners owners={pr.codeOwners} />}
+        {pr.queue && (
+          <Group gap="xs">
+            <IconStack2 size={16} />
+            <Text size="sm">
+              {pr.queue.status === 'testing'
+                ? 'Being tested in the merge queue'
+                : pr.queue.status === 'waiting'
+                  ? 'Waiting in the merge queue'
+                  : `Left the merge queue: ${pr.queue.error ?? 'its test failed'}`}
+              {pr.queue.runNumber !== null && (
+                <>
+                  {' '}
+                  (
+                  <Anchor component={Link} to={`/${repo.project}/${repo.slug}/pipelines/${pr.queue.runNumber}`}>
+                    run #{pr.queue.runNumber}
+                  </Anchor>
+                  )
+                </>
+              )}
+            </Text>
+          </Group>
+        )}
         {check.upToDate ? (
           <Text fw={600}>{pr.targetBranch} already contains these changes.</Text>
         ) : check.clean ? (
@@ -552,17 +596,23 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
             ))}
           </div>
         )}
-        {pr.permissions.canMerge ? (
+        {pr.permissions.canMerge && queued ? (
+          <Group>
+            <Button variant="default" onClick={() => dequeue.mutate()} loading={dequeue.isPending}>
+              Remove from queue
+            </Button>
+          </Group>
+        ) : pr.permissions.canMerge ? (
           <Group gap={0}>
             <Button
               color="violet"
-              leftSection={<IconGitMerge size={16} />}
-              onClick={() => merge.mutate()}
-              loading={merge.isPending}
+              leftSection={viaQueue ? <IconStack2 size={16} /> : <IconGitMerge size={16} />}
+              onClick={() => (viaQueue ? enqueue.mutate() : merge.mutate())}
+              loading={merge.isPending || enqueue.isPending}
               disabled={blocked}
               style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
             >
-              {methodLabel[method]}
+              {viaQueue ? `Queue: ${methodLabel[method].toLowerCase()}` : methodLabel[method]}
             </Button>
             <Menu position="bottom-end">
               <Menu.Target>
@@ -591,5 +641,40 @@ function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDon
         )}
       </Stack>
     </Card>
+  )
+}
+
+/** Which owners must approve which changed paths. */
+function CodeOwners({ owners }: { owners: CodeOwnership }) {
+  if (!owners.file && owners.errors.length === 0) return null
+  return (
+    <Stack gap={4}>
+      <Group gap={6}>
+        <IconUsers size={16} />
+        <Text size="sm" fw={600}>
+          Code owners
+        </Text>
+        {owners.file && (
+          <Text size="xs" c="dimmed" ff="monospace">
+            {owners.file}
+          </Text>
+        )}
+      </Group>
+      {owners.groups.map((g) => (
+        <Text key={g.owners.join(' ')} size="sm" c={g.approvedBy ? 'teal' : 'orange'}>
+          {g.approvedBy ? <IconCheck size={14} /> : <IconX size={14} />} {g.owners.map((o) => `@${o}`).join(', ')}
+          {' '}
+          <Text span size="xs" c="dimmed">
+            ({g.paths.length} file{g.paths.length === 1 ? '' : 's'}
+            {g.approvedBy ? `, approved by ${g.approvedBy}` : ''})
+          </Text>
+        </Text>
+      ))}
+      {owners.errors.map((e) => (
+        <Text key={e} size="xs" c="red">
+          {e}
+        </Text>
+      ))}
+    </Stack>
   )
 }
