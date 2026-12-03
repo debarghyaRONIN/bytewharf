@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 48 done, 3 partly done, 434 planned, of 485.
+Status: 53 done, 4 partly done, 428 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -22,7 +22,7 @@ against the real services needs accounts there.
 | 4 | Registry | 95, 96, 105, 106, 107 | done |
 | 5 | Workspaces | 145, 146, 147, 148, 150, 151, 152, 154, 155, 156, 157, 158, 159, 164, 165 | done |
 | 6 | Merge governance | 5, 8, 17 | done |
-| 7 | Git access and sources | 2, 3, 12, 13, 19, 212 | planned |
+| 7 | Git access and sources | 2, 3, 12, 13, 19, 212 | done |
 | 8 | Code review and events | 9, 11, 14, 16, 29, 445, 449 | planned |
 | 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | planned |
 | 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | planned |
@@ -60,8 +60,8 @@ against the real services needs accounts there.
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
 | 1 | Git repository hosting | 1 | done |
-| 2 | Git repository importing | 7 | planned |
-| 3 | Git repository mirroring | 7 | planned |
+| 2 | Git repository importing | 7 | done |
+| 3 | Git repository mirroring | 7 | done |
 | 4 | Branch management | 2 | done |
 | 5 | Branch protection rules | 6 | done |
 | 6 | Pull request management | 2 | done |
@@ -70,14 +70,14 @@ against the real services needs accounts there.
 | 9 | Merge queues | 8 | planned |
 | 10 | Commit history | 1 | done |
 | 11 | Commit signing and verification | 8 | planned |
-| 12 | Git LFS | 7 | planned |
-| 13 | SSH authentication | 7 | planned |
+| 12 | Git LFS | 7 | partial (LFS over HTTP and SSH (batch API, basic transfer); file locking not yet) |
+| 13 | SSH authentication | 7 | done |
 | 14 | Webhook management | 8 | planned |
 | 15 | Repository permissions | 1 | done |
 | 16 | Code owners | 8 | planned |
 | 17 | Required reviewers | 6 | done |
 | 18 | Repository backups | 14 | planned |
-| 19 | Git synchronization | 7 | planned |
+| 19 | Git synchronization | 7 | done |
 | 20 | Code review automation | 35 | planned |
 
 ### 2. Continuous integration
@@ -305,7 +305,7 @@ against the real services needs accounts there.
 | 209 | Secret access policies | 12 | planned |
 | 210 | Secret masking in logs | 3 | done |
 | 211 | API key management | 1 | done |
-| 212 | SSH key management | 7 | planned |
+| 212 | SSH key management | 7 | done |
 | 213 | Role-Based Access Control (RBAC) | 11 | planned (fixed roles (reader, writer, admin, site admin); custom roles in phase 11) |
 | 214 | Custom roles | 11 | planned |
 | 215 | Resource groups | 11 | planned |

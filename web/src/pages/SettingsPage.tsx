@@ -7,6 +7,7 @@ import { api } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
 import { RunnersPanel } from './CiSettings'
+import { SshKeys } from './Remotes'
 import { timeAgo } from './RepoPage'
 
 export function SettingsPage() {
@@ -99,6 +100,10 @@ export function SettingsPage() {
           )
         }
       </PageState>
+      <Title order={2} mt="lg">
+        SSH keys
+      </Title>
+      <SshKeys />
       {me.data?.isAdmin && <RunnersPanel />}
     </Stack>
   )

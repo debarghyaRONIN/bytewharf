@@ -1,12 +1,12 @@
-import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Select, Stack, Tabs, Text, Title } from '@mantine/core'
-import { IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock } from '@tabler/icons-react'
+import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Loader, Select, Stack, Tabs, Text, Title } from '@mantine/core'
+import { IconArrowsExchange, IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { api, type Repo } from '../api'
-import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
 import { BranchRules } from './BranchRules'
+import { CloneUrl, Remotes } from './Remotes'
 import { RunDetail, RunList } from './Pipelines'
 import { NewPull, PullDetail, PullList } from './Pulls'
 import { WorkspaceButton } from './Workspaces'
@@ -15,7 +15,12 @@ import { WorkspaceButton } from './Workspaces'
 export function RepoPage() {
   const { project = '', repo: repoSlug = '', '*': rest = '' } = useParams()
   const [params] = useSearchParams()
-  const repo = useQuery({ queryKey: ['repo', project, repoSlug], queryFn: () => api.repo(project, repoSlug) })
+  const repo = useQuery({
+    queryKey: ['repo', project, repoSlug],
+    queryFn: () => api.repo(project, repoSlug),
+    // Follow an import until it finishes.
+    refetchInterval: (q) => (q.state.data?.importStatus === 'importing' ? 2000 : false),
+  })
 
   const [view, ...pathParts] = rest.split('/')
   const path = pathParts.join('/')
@@ -37,12 +42,35 @@ export function RepoPage() {
             </Breadcrumbs>
             <Group justify="space-between" align="flex-start">
               <div>
-                <Title order={2}>{r.slug}</Title>
+                <Group gap="xs">
+                  <Title order={2}>{r.slug}</Title>
+                  {r.mirrorOf && (
+                    <Badge variant="light" color="blue" title={r.mirrorOf}>
+                      Mirror
+                    </Badge>
+                  )}
+                </Group>
                 {r.description && <Text c="dimmed">{r.description}</Text>}
+                {r.mirrorOf && (
+                  <Text size="sm" c="dimmed">
+                    Read-only mirror of {r.mirrorOf}
+                  </Text>
+                )}
               </div>
               <WorkspaceButton repo={r} branch={ref} />
             </Group>
-            {r.empty ? (
+            {r.importStatus === 'importing' ? (
+              <Alert icon={<Loader size="sm" />} title="Importing">
+                Copying branches and tags from the source repository. This page updates when it is done.
+              </Alert>
+            ) : r.importStatus === 'failed' ? (
+              <Alert color="red" title="The import failed">
+                {r.importError}
+                <Text size="sm" mt="xs">
+                  Delete this repository and import it again.
+                </Text>
+              </Alert>
+            ) : r.empty && view !== 'mirrors' ? (
               <EmptyRepo repo={r} />
             ) : (
               <RepoBody repo={r} view={view || 'tree'} path={path} gitRef={ref} />
@@ -63,7 +91,7 @@ function EmptyRepo({ repo }: { repo: Repo }) {
           Push an existing repository to it. Git asks for your username and a password or access token (create one under
           Access tokens).
         </Text>
-        <CopyField label="Clone URL" value={repo.cloneUrl} />
+        <CloneUrl repo={repo} />
         <Code block>
           {`git remote add bytewharf ${repo.cloneUrl}\ngit push bytewharf ${repo.defaultBranch}`}
         </Code>
@@ -81,10 +109,11 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const isPulls = view === 'pulls'
   const isPipelines = view === 'pipelines'
   const isRules = view === 'rules'
-  const tab = isPulls || isPipelines || isRules ? view : view === 'commits' ? 'commits' : 'code'
+  const isMirrors = view === 'mirrors'
+  const tab = isPulls || isPipelines || isRules || isMirrors ? view : view === 'commits' ? 'commits' : 'code'
   const goTab = (v: string | null) =>
     navigate(
-      v === 'pulls' || v === 'pipelines' || v === 'rules'
+      v === 'pulls' || v === 'pipelines' || v === 'rules' || v === 'mirrors'
         ? `${base}/${v}`
         : withRef(v === 'commits' ? `${base}/commits` : base),
     )
@@ -108,9 +137,12 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           <Tabs.Tab value="rules" leftSection={<IconShieldLock size={16} />}>
             Branch rules
           </Tabs.Tab>
+          <Tabs.Tab value="mirrors" leftSection={<IconArrowsExchange size={16} />}>
+            Mirrors
+          </Tabs.Tab>
         </Tabs.List>
       </Tabs>
-      {!isPulls && !isPipelines && !isRules && (
+      {!isPulls && !isPipelines && !isRules && !isMirrors && (
         <Group justify="space-between" align="flex-end">
           <Select
             w={240}
@@ -130,11 +162,13 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
             }
           />
           <div style={{ width: 420, maxWidth: '100%' }}>
-            <CopyField label="Clone URL" value={repo.cloneUrl} />
+            <CloneUrl repo={repo} />
           </div>
         </Group>
       )}
-      {isRules ? (
+      {isMirrors ? (
+        <Remotes repo={repo} />
+      ) : isRules ? (
         <BranchRules repo={repo} />
       ) : isPipelines ? (
         path === '' ? (

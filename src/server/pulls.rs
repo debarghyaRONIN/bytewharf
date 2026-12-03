@@ -569,6 +569,9 @@ pub async fn merge(
             "you need the writer role to merge",
         ));
     }
+    if let Some(reason) = repo.read_only_reason() {
+        return Err(ApiError::new(StatusCode::CONFLICT, reason));
+    }
     let gone = || {
         ApiError::new(
             StatusCode::CONFLICT,
@@ -654,6 +657,7 @@ pub async fn merge(
             ),
             other => other.into(),
         })?;
+    super::sources::repo_changed(&state, repo.id);
     Ok(Json(load_pr(&state, &repo, number).await?))
 }
 

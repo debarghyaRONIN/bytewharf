@@ -1,4 +1,5 @@
 import {
+  Checkbox,
   ActionIcon,
   Alert,
   Anchor,
@@ -24,10 +25,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 
-import { api, type ProjectWithRole, type Role } from '../api'
+import { api, type ProjectWithRole, type RemoteInput, type Role } from '../api'
 import { PageState } from '../components/PageState'
 import { SecretsPanel } from './CiSettings'
 import { ImagesPanel } from './Images'
+import { RemoteFields } from './Remotes'
 
 export function ProjectPage() {
   const { project: slug = '' } = useParams()
@@ -152,11 +154,13 @@ function CreateRepoForm({ project, onDone }: { project: string; onDone: () => vo
   const [slug, setSlug] = useState('')
   const [description, setDescription] = useState('')
   const [defaultBranch, setDefaultBranch] = useState('main')
+  const [importing, setImporting] = useState(false)
+  const [source, setSource] = useState<RemoteInput>({ url: '', mirror: false, intervalMinutes: 60 })
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
   const create = useMutation({
-    mutationFn: () => api.createRepo(project, { slug, description, defaultBranch }),
+    mutationFn: () => api.createRepo(project, { slug, description, defaultBranch, import: importing ? source : undefined }),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ['repos', project] })
       onDone()
@@ -175,10 +179,27 @@ function CreateRepoForm({ project, onDone }: { project: string; onDone: () => vo
         {create.error && <Alert color="red">{create.error.message}</Alert>}
         <TextInput label="Name" value={slug} onChange={(e) => setSlug(e.currentTarget.value.toLowerCase())} required data-autofocus />
         <Textarea label="Description" value={description} onChange={(e) => setDescription(e.currentTarget.value)} autosize minRows={2} />
-        <TextInput label="Default branch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.currentTarget.value)} required />
+        <Checkbox
+          label="Import from another server"
+          checked={importing}
+          onChange={(e) => setImporting(e.currentTarget.checked)}
+        />
+        {importing ? (
+          <>
+            <RemoteFields value={source} onChange={setSource} />
+            <Checkbox
+              label="Keep it as a read-only mirror"
+              description="Fetch changes from the source every hour; pushes here are refused."
+              checked={!!source.mirror}
+              onChange={(e) => setSource({ ...source, mirror: e.currentTarget.checked })}
+            />
+          </>
+        ) : (
+          <TextInput label="Default branch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.currentTarget.value)} required />
+        )}
         <Group justify="flex-end">
           <Button type="submit" loading={create.isPending}>
-            Create repository
+            {importing ? 'Import repository' : 'Create repository'}
           </Button>
         </Group>
       </Stack>

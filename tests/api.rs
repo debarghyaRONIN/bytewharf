@@ -4,13 +4,15 @@ use std::path::Path;
 use std::process::Command;
 
 use bytewharf::config::Config;
-use bytewharf::server::{AppState, router};
+use bytewharf::server::{AppState, router, serve_ssh};
 use bytewharf::store::Store;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
 struct Env {
     url: String,
+    /// Port of the Git-over-SSH server.
+    ssh_port: u16,
     _dir: tempfile::TempDir,
 }
 
@@ -22,12 +24,22 @@ async fn start_with(open_signup: bool, configure: impl FnOnce(&mut Config)) -> E
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let ssh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_port = ssh.local_addr().unwrap().port();
     let mut config = Config::for_tests(dir.path(), &url, open_signup);
+    config.ssh_public = Some(format!("127.0.0.1:{ssh_port}"));
     configure(&mut config);
     let store = Store::open(&config.database_path()).unwrap();
-    let app = router(AppState::new(config, store).unwrap());
+    let state = AppState::new(config, store).unwrap();
+    let ssh_state = state.clone();
+    tokio::spawn(async move { serve_ssh(ssh_state, ssh).await.unwrap() });
+    let app = router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Env { url, _dir: dir }
+    Env {
+        url,
+        ssh_port,
+        _dir: dir,
+    }
 }
 
 fn browser() -> Client {
@@ -281,6 +293,10 @@ async fn project_permissions() {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_env(dir, &[], args)
+}
+
+fn git_env(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<String, String> {
     // Never consult the developer's real credential helper: it may open a login prompt and
     // would store test tokens.
     let out = Command::new("git")
@@ -297,6 +313,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     let text = format!(
@@ -2513,4 +2530,733 @@ async fn branch_protection_and_rebase() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     git(w, &["checkout", "-q", "-B", "main", "FETCH_HEAD"]).unwrap();
     commit_and_push(w, &bob_remote, "main", &[("d.txt", "1\n")], "now allowed").await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Git access and sources: SSH, LFS, imports and mirrors
+
+/// Makes an SSH key pair in `dir`; returns the private key's path and the public key line.
+fn ssh_key(dir: &Path, name: &str) -> (String, String) {
+    let path = dir.join(name);
+    let out = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
+    (
+        path.to_string_lossy().replace('\\', "/"),
+        public.trim().to_string(),
+    )
+}
+
+/// GIT_SSH_COMMAND for signing in with `key`, ignoring host keys and the user's SSH config.
+fn ssh_command(env: &Env, key: &str) -> String {
+    format!(
+        "ssh -F /dev/null -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+         -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -p {}",
+        env.ssh_port
+    )
+}
+
+async fn git_ssh(dir: &Path, ssh: &str, args: &[&str]) -> Result<String, String> {
+    let (dir, ssh) = (dir.to_path_buf(), ssh.to_string());
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    tokio::task::spawn_blocking(move || {
+        git_env(
+            &dir,
+            &[("GIT_SSH_COMMAND", &ssh), ("GIT_SSH_VARIANT", "ssh")],
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// Runs a command over SSH directly; returns its exit code and output.
+async fn ssh_exec(env: &Env, key: &str, command: &str) -> (i32, String) {
+    let mut cmd = Command::new("ssh");
+    for arg in ssh_command(env, key).split_whitespace().skip(1) {
+        cmd.arg(arg);
+    }
+    cmd.arg("git@127.0.0.1").arg(command);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_git_access() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    let (_, repo) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos",
+            Some(json!({"slug": "app"})),
+        )
+        .await;
+    let url = format!("ssh://git@127.0.0.1:{}/proj/app.git", env.ssh_port);
+    assert_eq!(repo["sshCloneUrl"], url.as_str());
+
+    // Keys: checked, named after their comment, unique, and only the owner's.
+    let keys = tempfile::tempdir().unwrap();
+    let (alice_key, alice_pub) = ssh_key(keys.path(), "alice-laptop");
+    let (bob_key, bob_pub) = ssh_key(keys.path(), "bob");
+    let (status, body) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/keys",
+            Some(json!({"publicKey": "ssh-ed25519 not-a-key"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, key) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/keys",
+            Some(json!({"publicKey": alice_pub})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{key}");
+    assert_eq!(key["name"], "alice-laptop");
+    assert!(key["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+    assert!(!key["publicKey"].as_str().unwrap().contains("alice-laptop"));
+    let (status, _) = env
+        .call(
+            &bob,
+            "POST",
+            "/api/v1/user/keys",
+            Some(json!({"publicKey": alice_pub})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    env.call(
+        &bob,
+        "POST",
+        "/api/v1/user/keys",
+        Some(json!({"name": "work", "publicKey": bob_pub})),
+    )
+    .await;
+    let (_, bob_keys) = env.call(&bob, "GET", "/api/v1/user/keys", None).await;
+    assert_eq!(bob_keys.as_array().unwrap().len(), 1);
+    assert_eq!(bob_keys[0]["name"], "work");
+    let key_id = key["id"].as_i64().unwrap();
+    let (status, _) = env
+        .call(&bob, "DELETE", &format!("/api/v1/user/keys/{key_id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Push and clone over SSH.
+    let alice_ssh = ssh_command(&env, &alice_key);
+    let bob_ssh = ssh_command(&env, &bob_key);
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::write(w.join("a.txt"), "1\n").unwrap();
+    git(w, &["add", "."]).unwrap();
+    git(w, &["commit", "-q", "-m", "init"]).unwrap();
+    git_ssh(w, &alice_ssh, &["push", "-q", &url, "main"])
+        .await
+        .unwrap();
+    let clones = tempfile::tempdir().unwrap();
+    git_ssh(clones.path(), &alice_ssh, &["clone", "-q", &url, "a"])
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(clones.path().join("a/a.txt")).unwrap(),
+        "1\n"
+    );
+    let (_, keys_after) = env.call(&alice, "GET", "/api/v1/user/keys", None).await;
+    assert!(keys_after[0]["lastUsedAt"].is_i64());
+
+    // Bob is not a member: the repository looks missing. As a reader he can clone, not push.
+    let err = git_ssh(clones.path(), &bob_ssh, &["clone", "-q", &url, "b"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("repository not found"), "{err}");
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    git_ssh(clones.path(), &bob_ssh, &["clone", "-q", &url, "b"])
+        .await
+        .unwrap();
+    let b = clones.path().join("b");
+    std::fs::write(b.join("b.txt"), "b\n").unwrap();
+    git(&b, &["add", "."]).unwrap();
+    git(&b, &["commit", "-q", "-m", "b"]).unwrap();
+    let err = git_ssh(&b, &bob_ssh, &["push", "-q", "origin", "main"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("writer role"), "{err}");
+
+    // Branch rules apply over SSH too.
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "writer"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos/app/branch-rules",
+        Some(rule("main", json!({"blockDeletion": true}))),
+    )
+    .await;
+    git_ssh(&b, &bob_ssh, &["push", "-q", "origin", "main"])
+        .await
+        .unwrap();
+    let err = git_ssh(&b, &bob_ssh, &["push", "-q", "origin", ":main"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("main"), "{err}");
+    let (_, commits) = env
+        .call(
+            &alice,
+            "GET",
+            "/api/v1/projects/proj/repos/app/commits?ref=main",
+            None,
+        )
+        .await;
+    assert_eq!(commits.as_array().map(Vec::len), Some(2), "{commits}");
+
+    // No shell, and no other commands.
+    let (code, out) = ssh_exec(&env, &alice_key, "sh -c id").await;
+    assert_ne!(code, 0);
+    assert!(out.contains("not supported"), "{out}");
+    let (code, _) = ssh_exec(&env, &alice_key, "git-upload-pack '/proj/../etc.git'").await;
+    assert_ne!(code, 0);
+
+    // A deleted key no longer signs in.
+    let (status, _) = env
+        .call(
+            &alice,
+            "DELETE",
+            &format!("/api/v1/user/keys/{key_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let err = git_ssh(clones.path(), &alice_ssh, &["clone", "-q", &url, "c"])
+        .await
+        .unwrap_err();
+    assert!(err.to_lowercase().contains("permission denied"), "{err}");
+}
+
+fn git_lfs_available() -> bool {
+    Command::new("git")
+        .args(["lfs", "version"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_lfs() {
+    if !git_lfs_available() {
+        eprintln!("git-lfs is not installed; skipping");
+        return;
+    }
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    for slug in ["app", "other"] {
+        env.call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos",
+            Some(json!({"slug": slug})),
+        )
+        .await;
+    }
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    let host = env.url.trim_start_matches("http://").to_string();
+    let token = user_token(&env, &alice).await;
+    let remote = format!("http://alice:{token}@{host}/git/proj/app.git");
+
+    // Push a tracked file over HTTP.
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    git(w, &["lfs", "install", "--local"]).unwrap();
+    git(w, &["lfs", "track", "*.bin"]).unwrap();
+    let big: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(w.join("big.bin"), &big).unwrap();
+    git(w, &["add", "."]).unwrap();
+    git(w, &["commit", "-q", "-m", "lfs"]).unwrap();
+    git_in(w, &["push", "-q", &remote, "main"]).await.unwrap();
+
+    // The repository holds a pointer; a fresh clone gets the content back.
+    let (_, file) = env
+        .call(
+            &alice,
+            "GET",
+            "/api/v1/projects/proj/repos/app/file?ref=main&path=big.bin",
+            None,
+        )
+        .await;
+    assert!(file.to_string().contains("git-lfs"), "{file}");
+    let clones = tempfile::tempdir().unwrap();
+    let c = clones.path();
+    git_in(c, &["clone", "-q", &remote, "http"]).await.unwrap();
+    let h = c.join("http");
+    git(&h, &["lfs", "install", "--local"]).unwrap();
+    git_in(&h, &["lfs", "pull"]).await.unwrap();
+    assert_eq!(std::fs::read(h.join("big.bin")).unwrap(), big);
+
+    // Over SSH, git-lfs-authenticate hands out the HTTP endpoint and a token.
+    let keys = tempfile::tempdir().unwrap();
+    let (key, public) = ssh_key(keys.path(), "alice");
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/user/keys",
+        Some(json!({"publicKey": public})),
+    )
+    .await;
+    let (code, out) = ssh_exec(&env, &key, "git-lfs-authenticate proj/app.git download").await;
+    assert_eq!(code, 0, "{out}");
+    let auth: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        auth["href"],
+        format!("{}/git/proj/app.git/info/lfs", env.url).as_str()
+    );
+    let ssh = ssh_command(&env, &key);
+    let url = format!("ssh://git@127.0.0.1:{}/proj/app.git", env.ssh_port);
+    git_ssh(c, &ssh, &["clone", "-q", &url, "ssh"])
+        .await
+        .unwrap();
+    let s = c.join("ssh");
+    git(&s, &["lfs", "install", "--local"]).unwrap();
+    git_ssh(&s, &ssh, &["lfs", "pull"]).await.unwrap();
+    assert_eq!(std::fs::read(s.join("big.bin")).unwrap(), big);
+    std::fs::write(s.join("second.bin"), b"second object").unwrap();
+    git(&s, &["add", "."]).unwrap();
+    git(&s, &["commit", "-q", "-m", "second"]).unwrap();
+    git_ssh(&s, &ssh, &["push", "-q", "origin", "main"])
+        .await
+        .unwrap();
+    git_in(&h, &["pull", "-q", "origin", "main"]).await.unwrap();
+    assert_eq!(
+        std::fs::read(h.join("second.bin")).unwrap(),
+        b"second object"
+    );
+
+    // The batch API directly: uploads must match their ID, objects belong to one repository,
+    // and readers cannot upload.
+    let http = Client::new();
+    let batch = |repo: &str, who: &str, secret: &str, op: &str, oid: &str, size: usize| {
+        http.post(format!(
+            "{}/git/proj/{repo}.git/info/lfs/objects/batch",
+            env.url
+        ))
+        .basic_auth(who, Some(secret))
+        .header("Accept", "application/vnd.git-lfs+json")
+        .json(&json!({"operation": op, "objects": [{"oid": oid, "size": size}]}))
+        .send()
+    };
+    let content = b"hello lfs";
+    let oid = sha256(content).trim_start_matches("sha256:").to_string();
+    let res = batch("app", "alice", &token, "upload", &oid, content.len())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = res.json().await.unwrap();
+    let upload = &body["objects"][0]["actions"]["upload"];
+    let href = upload["href"].as_str().unwrap().to_string();
+    let auth = upload["header"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(auth.starts_with("Bearer bwl_"));
+    let put = |data: &'static [u8]| {
+        http.put(&href)
+            .header("Authorization", &auth)
+            .body(data)
+            .send()
+    };
+    assert_eq!(
+        put(b"hello lfz").await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(put(b"hello lfs").await.unwrap().status(), StatusCode::OK);
+    let body: Value = batch("app", "alice", &token, "download", &oid, content.len())
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let download = &body["objects"][0]["actions"]["download"];
+    let got = http
+        .get(download["href"].as_str().unwrap())
+        .header(
+            "Authorization",
+            download["header"]["Authorization"].as_str().unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(&got[..], content);
+    // The token is for this repository only.
+    let res = http
+        .get(format!(
+            "{}/git/proj/other.git/info/lfs/objects/{oid}",
+            env.url
+        ))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let body: Value = batch("other", "alice", &token, "download", &oid, content.len())
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["objects"][0]["error"]["code"], 404, "{body}");
+    let bob_token = user_token(&env, &bob).await;
+    let res = batch("app", "bob", &bob_token, "upload", &oid, content.len())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = batch("app", "bob", &bob_token, "download", &oid, content.len())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    // A download token cannot upload.
+    let body: Value = res.json().await.unwrap();
+    let read_auth = body["objects"][0]["actions"]["download"]["header"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = sha256(b"x").trim_start_matches("sha256:").to_string();
+    let res = http
+        .put(format!(
+            "{}/git/proj/app.git/info/lfs/objects/{other}",
+            env.url
+        ))
+        .header("Authorization", &read_auth)
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+async fn branch_names(env: &Env, c: &Client, repo: &str) -> Vec<String> {
+    let (_, branches) = env
+        .call(
+            c,
+            "GET",
+            &format!("/api/v1/projects/proj/repos/{repo}/branches"),
+            None,
+        )
+        .await;
+    let mut names: Vec<String> = branches
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn import_and_mirrors() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "writer"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "src", "defaultBranch": "trunk"})),
+    )
+    .await;
+    let host = env.url.trim_start_matches("http://").to_string();
+    let token = user_token(&env, &alice).await;
+    let bob_token = user_token(&env, &bob).await;
+    let src_url = format!("{}/git/proj/src.git", env.url);
+    let src = format!("http://alice:{token}@{host}/git/proj/src.git");
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "trunk"]).unwrap();
+    commit_and_push(w, &src, "trunk", &[("a.txt", "1\n")], "one").await;
+    commit_and_push(w, &src, "dev", &[("b.txt", "2\n")], "two").await;
+    git(w, &["tag", "v1"]).unwrap();
+    git_in(w, &["push", "-q", &src, "v1"]).await.unwrap();
+
+    // Bad sources are refused up front.
+    for bad in ["file:///etc", "ssh://host/x.git", "http://u:p@host/x.git"] {
+        let (status, body) = env
+            .call(
+                &alice,
+                "POST",
+                "/api/v1/projects/proj/repos",
+                Some(json!({"slug": "bad", "import": {"url": bad}})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+
+    // A one-off import copies branches and tags and follows the source's default branch.
+    let (status, copy) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos",
+            Some(json!({"slug": "copy", "import": {"url": src_url, "username": "alice", "password": token}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+    assert_eq!(copy["importStatus"], "importing");
+    let copy = wait_for(&env, &alice, "/api/v1/projects/proj/repos/copy", |r| {
+        r["importStatus"].is_null()
+    })
+    .await;
+    assert_eq!(copy["defaultBranch"], "trunk", "{copy}");
+    assert!(copy["mirrorOf"].is_null());
+    assert_eq!(branch_names(&env, &alice, "copy").await, ["dev", "trunk"]);
+    let tags = git_in(
+        w,
+        &[
+            "ls-remote",
+            "--tags",
+            &format!("http://alice:{token}@{host}/git/proj/copy.git"),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(tags.contains("refs/tags/v1"), "{tags}");
+    // An imported repository is an ordinary one: writers push to it.
+    commit_and_push(
+        w,
+        &format!("http://bob:{bob_token}@{host}/git/proj/copy.git"),
+        "trunk",
+        &[("c.txt", "3\n")],
+        "three",
+    )
+    .await;
+
+    // Wrong credentials: the import fails and says why.
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "denied", "import": {"url": src_url, "username": "alice", "password": "wrong"}})),
+    )
+    .await;
+    let denied = wait_for(&env, &alice, "/api/v1/projects/proj/repos/denied", |r| {
+        r["importStatus"] == "failed"
+    })
+    .await;
+    assert!(denied["importError"].is_string(), "{denied}");
+    let err = git_in(
+        w,
+        &[
+            "push",
+            "-q",
+            &format!("http://alice:{token}@{host}/git/proj/denied.git"),
+            "trunk",
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("import failed"), "{err}");
+
+    // A pull mirror stays read-only and follows the source.
+    let (status, mirror) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos",
+            Some(
+                json!({"slug": "mirror", "import": {"url": src_url, "username": "alice",
+                "password": token, "mirror": true, "intervalMinutes": 5}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{mirror}");
+    let mirror = wait_for(&env, &alice, "/api/v1/projects/proj/repos/mirror", |r| {
+        r["importStatus"].is_null()
+    })
+    .await;
+    assert_eq!(mirror["mirrorOf"], src_url.as_str());
+    let mirror_url = format!("http://bob:{bob_token}@{host}/git/proj/mirror.git");
+    let err = git_in(w, &["push", "-q", &mirror_url, "trunk:other"])
+        .await
+        .unwrap_err();
+    assert!(err.contains("mirror"), "{err}");
+    let (status, remotes) = env
+        .call(
+            &alice,
+            "GET",
+            "/api/v1/projects/proj/repos/mirror/remotes",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(remotes[0]["direction"], "pull");
+    assert_eq!(remotes[0]["hasCredentials"], true);
+    assert!(!remotes.to_string().contains(&token), "{remotes}");
+    let (status, _) = env
+        .call(
+            &bob,
+            "GET",
+            "/api/v1/projects/proj/repos/mirror/remotes",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Changes at the source arrive on the next sync, deletions included.
+    commit_and_push(w, &src, "feature", &[("f.txt", "f\n")], "feature").await;
+    git_in(w, &["push", "-q", &src, ":dev"]).await.unwrap();
+    let remote_id = remotes[0]["id"].as_i64().unwrap();
+    let (status, _) = env
+        .call(
+            &bob,
+            "POST",
+            &format!("/api/v1/projects/proj/repos/mirror/remotes/{remote_id}/sync"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    for _ in 0..100 {
+        if branch_names(&env, &alice, "mirror").await == ["feature", "trunk"] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        branch_names(&env, &alice, "mirror").await,
+        ["feature", "trunk"]
+    );
+    // Removing the remote makes it an ordinary repository.
+    let (status, _) = env
+        .call(
+            &alice,
+            "DELETE",
+            &format!("/api/v1/projects/proj/repos/mirror/remotes/{remote_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    git_in(w, &["push", "-q", &mirror_url, "trunk:other"])
+        .await
+        .unwrap();
+
+    // A push mirror receives the repository now and after every push.
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "target"})),
+    )
+    .await;
+    let (status, push) = env
+        .call(
+            &bob,
+            "POST",
+            "/api/v1/projects/proj/repos/src/remotes",
+            Some(json!({"url": format!("{}/git/proj/target.git", env.url)})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{push}");
+    let (status, push) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos/src/remotes",
+            Some(json!({"url": format!("{}/git/proj/target.git", env.url),
+                "username": "alice", "password": token})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{push}");
+    assert_eq!(push["direction"], "push");
+    for _ in 0..100 {
+        if branch_names(&env, &alice, "target").await == ["feature", "trunk"] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        branch_names(&env, &alice, "target").await,
+        ["feature", "trunk"]
+    );
+    commit_and_push(w, &src, "later", &[("l.txt", "l\n")], "later").await;
+    for _ in 0..100 {
+        if branch_names(&env, &alice, "target").await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        branch_names(&env, &alice, "target").await,
+        ["feature", "later", "trunk"]
+    );
+    let remotes = wait_for(
+        &env,
+        &alice,
+        "/api/v1/projects/proj/repos/src/remotes",
+        |r| r[0]["syncedAt"].is_i64(),
+    )
+    .await;
+    assert!(remotes[0]["syncError"].is_null(), "{remotes}");
 }

@@ -39,6 +39,12 @@ pub struct Config {
     /// Optional `--memory` and `--cpus` limits for workspace containers.
     pub workspace_memory: Option<String>,
     pub workspace_cpus: Option<String>,
+    /// Address the SSH server listens on for Git; `None` turns SSH off.
+    pub ssh_addr: Option<String>,
+    /// `host:port` people reach the SSH server at, used in SSH clone URLs.
+    pub ssh_public: Option<String>,
+    /// Lets imports and mirrors reach servers on loopback and private networks.
+    pub remotes_allow_private: bool,
 }
 
 /// `scheme://*.domain[:port]`: where workspaces are served.
@@ -152,18 +158,24 @@ impl Config {
         let base_url = env("BYTEWHARF_BASE_URL").unwrap_or_else(|| format!("http://{addr}"));
         let data_dir = PathBuf::from(env("BYTEWHARF_DATA_DIR").unwrap_or_else(|| "data".into()));
         let data_dir = std::path::absolute(&data_dir).context("resolve data dir")?;
-        let open_signup = match env("BYTEWHARF_OPEN_SIGNUP").as_deref() {
-            None => false,
-            Some("1" | "true" | "TRUE" | "True") => true,
-            Some("0" | "false" | "FALSE" | "False") => false,
-            Some(other) => bail!("BYTEWHARF_OPEN_SIGNUP: {other:?} is not a boolean"),
-        };
+        let open_signup = parse_bool("BYTEWHARF_OPEN_SIGNUP")?;
         let base_url = base_url.trim_end_matches('/').to_string();
         let workspace_url = match env("BYTEWHARF_WORKSPACE_URL").as_deref() {
             None => default_workspace_url(&base_url),
             Some("off") => None,
             Some(u) => Some(WorkspaceUrl::parse(u).context("BYTEWHARF_WORKSPACE_URL")?),
         };
+        let ssh_addr = match env("BYTEWHARF_SSH_ADDR").as_deref() {
+            None => Some("127.0.0.1:2222".to_string()),
+            Some("off") => None,
+            Some(a) => Some(a.to_string()),
+        };
+        let ssh_public = env("BYTEWHARF_SSH_PUBLIC").or_else(|| {
+            let port = ssh_addr.as_ref()?.rsplit_once(':')?.1.to_string();
+            let host = split_url(&base_url)?.1.to_string();
+            Some(format!("{host}:{port}"))
+        });
+        let remotes_allow_private = parse_bool("BYTEWHARF_REMOTES_ALLOW_PRIVATE")?;
         let workspace_idle_minutes = match env("BYTEWHARF_WORKSPACE_IDLE_MINUTES") {
             None => 30,
             Some(v) => v
@@ -190,11 +202,30 @@ impl Config {
             workspace_idle_minutes,
             workspace_memory: env("BYTEWHARF_WORKSPACE_MEMORY"),
             workspace_cpus: env("BYTEWHARF_WORKSPACE_CPUS"),
+            ssh_addr,
+            ssh_public,
+            remotes_allow_private,
         })
     }
 
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("bytewharf.db")
+    }
+
+    /// Git LFS object contents.
+    pub fn lfs_dir(&self) -> PathBuf {
+        self.data_dir.join("lfs")
+    }
+
+    pub fn ssh_host_key_file(&self) -> PathBuf {
+        self.data_dir.join("ssh_host_ed25519_key")
+    }
+
+    /// The SSH clone URL of a repository, when SSH is on.
+    pub fn ssh_clone_url(&self, project: &str, repo: &str) -> Option<String> {
+        self.ssh_public
+            .as_ref()
+            .map(|hp| format!("ssh://git@{hp}/{project}/{repo}.git"))
     }
 
     /// Pipeline step logs, one file per step.
@@ -227,8 +258,22 @@ impl Config {
             workspace_idle_minutes: 30,
             workspace_memory: None,
             workspace_cpus: None,
+            ssh_addr: None,
+            ssh_public: None,
+            // Tests mirror between servers on loopback.
+            remotes_allow_private: true,
         }
     }
+}
+
+/// A boolean variable, false when unset.
+fn parse_bool(key: &str) -> anyhow::Result<bool> {
+    Ok(match env(key).as_deref() {
+        None => false,
+        Some("1" | "true" | "TRUE" | "True") => true,
+        Some("0" | "false" | "FALSE" | "False") => false,
+        Some(other) => bail!("{key}: {other:?} is not a boolean"),
+    })
 }
 
 fn env(key: &str) -> Option<String> {

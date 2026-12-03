@@ -11,11 +11,13 @@ mod branch_rules;
 mod ci;
 mod pulls;
 mod registry;
+mod sources;
 mod workspaces;
 pub use branch_rules::*;
 pub use ci::*;
 pub use pulls::*;
 pub use registry::*;
+pub use sources::*;
 pub use workspaces::*;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
@@ -85,6 +87,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0006_branch_rules",
         include_str!("../migrations/0006_branch_rules.sql"),
+    ),
+    (
+        "0007_git_sources",
+        include_str!("../migrations/0007_git_sources.sql"),
     ),
 ];
 
@@ -592,9 +598,32 @@ pub struct Repo {
     pub description: String,
     pub default_branch: String,
     pub created_at: i64,
+    /// `importing` or `failed` while a repository is being imported; `None` once ready.
+    pub import_status: Option<String>,
+    pub import_error: Option<String>,
+    /// The URL this repository mirrors, if it is a read-only pull mirror.
+    pub mirror_of: Option<String>,
 }
 
-const REPO_COLUMNS: &str = "id, project_id, slug, description, default_branch, created_at";
+impl Repo {
+    /// Pushes and merges are refused while importing, and always for a pull mirror.
+    pub fn read_only_reason(&self) -> Option<String> {
+        if let Some(url) = &self.mirror_of {
+            return Some(format!(
+                "this repository is a mirror of {url}; change it there instead"
+            ));
+        }
+        match self.import_status.as_deref() {
+            Some("importing") => Some("this repository is still being imported".into()),
+            Some(_) => Some("this repository's import failed; delete it and import again".into()),
+            None => None,
+        }
+    }
+}
+
+const REPO_COLUMNS: &str = "id, project_id, slug, description, default_branch, created_at,
+    import_status, import_error,
+    (SELECT url FROM repo_remotes rr WHERE rr.repo_id = repos.id AND rr.direction = 'pull')";
 
 fn repo_row(r: &Row) -> rusqlite::Result<Repo> {
     Ok(Repo {
@@ -604,6 +633,9 @@ fn repo_row(r: &Row) -> rusqlite::Result<Repo> {
         description: r.get(3)?,
         default_branch: r.get(4)?,
         created_at: r.get(5)?,
+        import_status: r.get(6)?,
+        import_error: r.get(7)?,
+        mirror_of: r.get(8)?,
     })
 }
 
@@ -616,14 +648,87 @@ impl Store {
         description: String,
         default_branch: String,
     ) -> Result<Repo> {
+        self.create_repo_with(project_id, slug, description, default_branch, false)
+            .await
+    }
+
+    /// Records a new repository, marked as importing if `importing`.
+    pub async fn create_repo_with(
+        &self,
+        project_id: i64,
+        slug: String,
+        description: String,
+        default_branch: String,
+        importing: bool,
+    ) -> Result<Repo> {
         self.call(move |conn| {
             let now = now_millis();
+            let import_status = importing.then(|| "importing".to_string());
             conn.execute(
-                "INSERT INTO repos (project_id, slug, description, default_branch, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![project_id, slug, description, default_branch, now],
+                "INSERT INTO repos (project_id, slug, description, default_branch, created_at, import_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![project_id, slug, description, default_branch, now, import_status],
             )
             .map_err(conflict)?;
-            Ok(Repo { id: conn.last_insert_rowid(), project_id, slug, description, default_branch, created_at: now })
+            Ok(Repo {
+                id: conn.last_insert_rowid(),
+                project_id,
+                slug,
+                description,
+                default_branch,
+                created_at: now,
+                import_status,
+                import_error: None,
+                mirror_of: None,
+            })
+        })
+        .await
+    }
+
+    pub async fn repo(&self, id: i64) -> Result<Repo> {
+        self.call(move |conn| {
+            conn.query_row(
+                &format!("SELECT {REPO_COLUMNS} FROM repos WHERE id = ?1"),
+                [id],
+                repo_row,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)
+        })
+        .await
+    }
+
+    /// Records how an import ended, and the branch the source's HEAD named.
+    pub async fn finish_import(
+        &self,
+        id: i64,
+        error: Option<String>,
+        default_branch: Option<String>,
+    ) -> Result<()> {
+        self.call(move |conn| {
+            match error {
+                Some(e) => conn.execute(
+                    "UPDATE repos SET import_status = 'failed', import_error = ?2 WHERE id = ?1",
+                    params![id, e],
+                )?,
+                None => conn.execute(
+                    "UPDATE repos SET import_status = NULL, import_error = NULL,
+                        default_branch = COALESCE(?2, default_branch) WHERE id = ?1",
+                    params![id, default_branch],
+                )?,
+            };
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_default_branch(&self, id: i64, branch: String) -> Result<()> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE repos SET default_branch = ?2 WHERE id = ?1",
+                params![id, branch],
+            )?;
+            Ok(())
         })
         .await
     }

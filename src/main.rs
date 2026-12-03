@@ -3,7 +3,8 @@ use std::time::Duration;
 use anyhow::Context;
 use bytewharf::config::Config;
 use bytewharf::server::{
-    AppState, RUNNER_SILENCE_LIMIT_MS, registry_maintenance, router, workspace_maintenance,
+    AppState, RUNNER_SILENCE_LIMIT_MS, registry_maintenance, remote_maintenance, router, serve_ssh,
+    workspace_maintenance,
 };
 use bytewharf::store::{Store, now_millis};
 use tracing_subscriber::EnvFilter;
@@ -36,6 +37,19 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(config.clone(), store).context("load the secret encryption key")?;
     tokio::spawn(registry_maintenance(state.clone()));
     tokio::spawn(workspace_maintenance(state.clone()));
+    tokio::spawn(remote_maintenance(state.clone()));
+    if let Some(addr) = &config.ssh_addr {
+        let ssh = tokio::net::TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("listen for SSH on {addr}"))?;
+        tracing::info!(%addr, "git over ssh listening");
+        let ssh_state = state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = serve_ssh(ssh_state, ssh).await {
+                tracing::error!("ssh server stopped: {e:#}");
+            }
+        });
+    }
 
     let listener = tokio::net::TcpListener::bind(&config.addr)
         .await

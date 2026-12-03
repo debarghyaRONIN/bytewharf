@@ -36,7 +36,43 @@ export interface Repo {
   description: string
   defaultBranch: string
   cloneUrl: string
+  /** Present when the server accepts Git over SSH. */
+  sshCloneUrl: string | null
   empty: boolean
+  createdAt: number
+  /** 'importing' or 'failed' while being imported; null once ready. */
+  importStatus: 'importing' | 'failed' | null
+  importError: string | null
+  /** The URL this repository is a read-only mirror of. */
+  mirrorOf: string | null
+}
+
+export interface SshKey {
+  id: number
+  name: string
+  publicKey: string
+  fingerprint: string
+  createdAt: number
+  lastUsedAt: number | null
+}
+
+/** Another server to import from or mirror to. */
+export interface RemoteInput {
+  url: string
+  username?: string
+  password?: string
+  mirror?: boolean
+  intervalMinutes?: number
+}
+
+export interface Remote {
+  id: number
+  direction: 'pull' | 'push'
+  url: string
+  hasCredentials: boolean
+  intervalMinutes: number
+  syncedAt: number | null
+  syncError: string | null
   createdAt: number
 }
 
@@ -302,6 +338,9 @@ export const api = {
   tokens: () => request<ApiToken[]>('GET', '/user/tokens'),
   createToken: (name: string) => request<ApiToken & { token: string }>('POST', '/user/tokens', { name }),
   deleteToken: (id: number) => request<void>('DELETE', `/user/tokens/${id}`),
+  sshKeys: () => request<SshKey[]>('GET', '/user/keys'),
+  addSshKey: (k: { name: string; publicKey: string }) => request<SshKey>('POST', '/user/keys', k),
+  deleteSshKey: (id: number) => request<void>('DELETE', `/user/keys/${id}`),
 
   projects: () => request<Project[]>('GET', '/projects'),
   project: (slug: string) => request<ProjectWithRole>('GET', `/projects/${enc(slug)}`),
@@ -314,10 +353,16 @@ export const api = {
     request<void>('DELETE', `/projects/${enc(slug)}/members/${enc(username)}`),
 
   repos: (project: string) => request<Repo[]>('GET', `/projects/${enc(project)}/repos`),
-  createRepo: (project: string, r: { slug: string; description: string; defaultBranch: string }) =>
+  createRepo: (project: string, r: { slug: string; description: string; defaultBranch: string; import?: RemoteInput }) =>
     request<Repo>('POST', `/projects/${enc(project)}/repos`, r),
   repo: (project: string, repo: string) => request<Repo>('GET', repoPath(project, repo)),
   deleteRepo: (project: string, repo: string) => request<void>('DELETE', repoPath(project, repo)),
+  remotes: (project: string, repo: string) => request<Remote[]>('GET', `${repoPath(project, repo)}/remotes`),
+  addRemote: (project: string, repo: string, r: RemoteInput) => request<Remote>('POST', `${repoPath(project, repo)}/remotes`, r),
+  deleteRemote: (project: string, repo: string, id: number) =>
+    request<void>('DELETE', `${repoPath(project, repo)}/remotes/${id}`),
+  syncRemote: (project: string, repo: string, id: number) =>
+    request<void>('POST', `${repoPath(project, repo)}/remotes/${id}/sync`, {}),
   branches: (project: string, repo: string) => request<Branch[]>('GET', `${repoPath(project, repo)}/branches`),
   tree: (project: string, repo: string, ref: string, path: string) =>
     request<TreeEntry[]>('GET', `${repoPath(project, repo)}/tree${query({ ref, path })}`),

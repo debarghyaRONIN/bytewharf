@@ -411,6 +411,7 @@ pub struct RepoView {
     repo: Repo,
     project: String,
     clone_url: String,
+    ssh_clone_url: Option<String>,
     empty: bool,
 }
 
@@ -421,6 +422,7 @@ async fn view_repo(state: &AppState, project: &Project, repo: Repo) -> ApiResult
         state.config.base_url, project.slug, repo.slug
     );
     Ok(RepoView {
+        ssh_clone_url: state.config.ssh_clone_url(&project.slug, &repo.slug),
         repo,
         project: project.slug.clone(),
         clone_url,
@@ -449,6 +451,9 @@ pub struct RepoInput {
     description: String,
     #[serde(default)]
     default_branch: String,
+    /// Fill the repository from another server instead of starting empty.
+    #[serde(default)]
+    import: Option<super::sources::RemoteInput>,
 }
 
 pub async fn create_repo(
@@ -475,10 +480,19 @@ pub async fn create_repo(
     if char_len(&input.description) > 1000 {
         return Err(ApiError::bad_request("description is too long"));
     }
+    if let Some(import) = &input.import {
+        import.validate(&state).await?;
+    }
 
     let repo = state
         .store
-        .create_repo(project.id, repo_slug, input.description, branch)
+        .create_repo_with(
+            project.id,
+            repo_slug,
+            input.description,
+            branch,
+            input.import.is_some(),
+        )
         .await
         .map_err(|e| match e {
             StoreError::Conflict => ApiError::new(
@@ -491,6 +505,13 @@ pub async fn create_repo(
         let _ = state.store.delete_repo(repo.id).await;
         let _ = state.git.delete(repo.id).await;
         return Err(e.into());
+    }
+    if let Some(import) = input.import
+        && let Err(e) = super::sources::start_import(&state, repo.clone(), import).await
+    {
+        let _ = state.store.delete_repo(repo.id).await;
+        let _ = state.git.delete(repo.id).await;
+        return Err(e);
     }
     Ok((
         StatusCode::CREATED,

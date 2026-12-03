@@ -1,7 +1,9 @@
 //! Bare Git repositories on disk, managed by running the git binary.
 
 mod compare;
+mod remote;
 pub use compare::*;
+pub use remote::{Credentials, check_url, is_public};
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -414,6 +416,42 @@ impl GitManager {
     /// Serves Git's smart HTTP protocol for one repository by running `git http-backend` as a
     /// CGI program, streaming both bodies. Authentication and authorization must already have
     /// been checked by the caller.
+    /// The git process serving an SSH request: `upload-pack` (fetch) or `receive-pack` (push),
+    /// with Bytewharf's hooks and the branch rules for this user. `protocol` is the client's
+    /// GIT_PROTOCOL, if it sent one.
+    pub fn ssh_service(
+        &self,
+        repo_id: i64,
+        push: bool,
+        branch_rules: &str,
+        protocol: Option<&str>,
+    ) -> Command {
+        let repo = self.path(repo_id);
+        let mut cmd = self.command();
+        cmd.env_clear();
+        for key in ["PATH", "SYSTEMROOT", "HOME", "USERPROFILE", "TEMP", "TMP"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", self.hooks_dir())
+            .env("BYTEWHARF_BRANCH_RULES", branch_rules);
+        if let Some(p) = protocol {
+            cmd.env("GIT_PROTOCOL", p);
+        }
+        cmd.arg(if push { "receive-pack" } else { "upload-pack" })
+            .arg(&repo)
+            .current_dir(&repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
     pub async fn serve_http(
         &self,
         repo_id: i64,

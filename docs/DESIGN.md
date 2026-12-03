@@ -45,8 +45,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 4. Registry | OCI registry with token auth tied to Bytewharf users, image list and tags in the UI, pipeline push | CI pushes an image that `docker pull` can fetch |
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
 | 6. Merge governance | Branch protection (required approvals, required passing pipeline, no force-push or deletion, pull-request-only branches), rebase merges | A protected branch refuses a direct push and merges only an approved, green pull request |
+| 7. Git access and sources | SSH keys, Git over SSH, Git LFS, repository import, pull and push mirrors | A repository is cloned over SSH, imported from another server, and mirrored both ways |
 
-Phases 1-6 are done. Phases 7-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-7 are done. Phases 8-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -184,3 +185,35 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   `git merge-tree --write-tree --merge-base` (git 2.40+) and `commit-tree`, keeping author, date
   and message and making the merger the committer. No worktree is used; a conflict or a merge
   commit in the branch refuses the rebase.
+
+## Git access and sources (phase 7)
+
+- **SSH** is served in-process with [russh](https://github.com/Eugeny/russh) on
+  `BYTEWHARF_SSH_ADDR`. The host key (Ed25519) is created on first start at
+  `<data>/ssh_host_ed25519_key`. A connection signs in with a public key stored on an account
+  (matched by SHA-256 fingerprint); the SSH username is ignored. Exec requests are parsed, not run by
+  a shell: only `git-upload-pack`, `git-receive-pack` and `git-lfs-authenticate` with a
+  `/<project>/<repo>.git` path. Authorization is shared with HTTP (`server::git::authorize`), and
+  pushes run `git receive-pack` with the same hooks path and branch rules, then the same post-push
+  work (pipelines, push mirrors). `GIT_PROTOCOL` from the client is passed through, so protocol v2
+  works. Shell requests get a message and exit status 1.
+- **Keys** are stored as `<algorithm> <base64>` without their comment; Ed25519, ECDSA, security-key
+  types and RSA of 2048 bits or more are accepted. A key belongs to one account.
+- **LFS**: the batch API lives at `/git/<project>/<repo>.git/info/lfs/objects/batch` and answers
+  with `basic` transfer actions pointing back at the server. Each batch response (and
+  `git-lfs-authenticate`) issues a one-hour `bwl_` token, bound to one repository and to download or
+  upload, so transfers work however the client signed in. Objects are stored once by SHA-256 under
+  `<data>/lfs/objects`; uploads are hashed while streamed to a temporary file and kept only when
+  the hash matches. A repository serves only objects linked to it (`lfs_objects`), so knowing an
+  object ID from elsewhere does not reveal it. Locks are not implemented yet (`locks/verify`
+  answers with no locks so pushes proceed).
+- **Imports and mirrors** run `git fetch` / `git push` with `+refs/heads/*` and `+refs/tags/*`
+  refspecs and `--prune`. The server only connects over http(s), never follows redirects, and
+  refuses hosts that resolve to loopback, private, link-local or other non-public addresses unless
+  `BYTEWHARF_REMOTES_ALLOW_PRIVATE` is set. The check is repeated before every sync. Credentials
+  are sealed with the server's secret key (bound to the remote's id) and given to git as an
+  `http.extraHeader` through `GIT_CONFIG_*` variables, never on the command line or in the
+  repository's config. A repository being imported, or one with a pull remote, refuses pushes
+  and merges. Each remote syncs one run at a time; a change during a run queues one more.
+- **Not yet:** importing LFS objects with a repository, SSH certificates, deploy keys, and garbage
+  collection of unreferenced LFS objects.

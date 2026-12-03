@@ -3,7 +3,8 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-6 done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
+**Status:** phases 1-7 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
+import and mirroring, code browsing,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
 a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines),
@@ -52,6 +53,24 @@ over HTTP, including from workspaces and pipelines.
 Pull requests merge with a merge commit, a squash, a fast-forward, or a rebase, which replays each
 commit on the target branch keeping its author and message. A rebase refuses branches that contain
 merge commits or whose commits do not apply cleanly.
+
+## Git over SSH, LFS, imports and mirrors
+
+Add a public key under **Settings → SSH keys**, then clone with the SSH URL a repository page shows
+(`ssh://git@<host>:2222/<project>/<repo>.git`). Git LFS works over HTTP and SSH with no set-up:
+`git lfs track`, commit and push as usual.
+
+To import a repository, tick **Import from another server** when creating one and give its http(s)
+URL, plus a username and password or token for a private one. Tick **Keep it as a read-only
+mirror** to keep fetching changes (every hour, or on demand from the **Mirrors** tab); pushes to a
+mirror are refused until its pull remote is removed. Under **Mirrors**, project admins can also add
+push mirrors: servers that receive every branch and tag after each change.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BYTEWHARF_SSH_ADDR` | `127.0.0.1:2222` | Address for Git over SSH; `off` turns SSH off |
+| `BYTEWHARF_SSH_PUBLIC` | base URL's host with the SSH port | `host:port` shown in SSH clone URLs |
+| `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports and mirrors reach loopback and private-network servers |
 
 ## Pipelines
 
@@ -155,5 +174,6 @@ cargo test
 GitHub Actions runs the same checks on every push and pull request (`.github/workflows/ci.yml`):
 the web build, `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test`.
 
+The SSH tests need `ssh` and `ssh-keygen`; the LFS test runs only when `git lfs` is installed.
 The workspace test runs only when Docker is available. It builds a small stand-in image
 (`bytewharf-test-workspace:1`, from `alpine:3`) the first time.

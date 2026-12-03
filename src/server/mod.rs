@@ -4,13 +4,18 @@ mod api;
 mod branch_rules;
 mod ci;
 mod git;
+mod lfs;
 mod pulls;
 mod registry;
+mod sources;
+mod ssh;
 mod ui;
 mod workspaces;
 
 pub use ci::RUNNER_SILENCE_LIMIT_MS;
 pub use registry::maintenance as registry_maintenance;
+pub use sources::maintenance as remote_maintenance;
+pub use ssh::serve_ssh;
 pub use workspaces::maintenance as workspace_maintenance;
 
 use std::sync::{Arc, LazyLock};
@@ -50,6 +55,8 @@ pub struct AppState {
     /// Runs workspace containers.
     pub docker: Docker,
     pub activity: workspaces::Activity,
+    /// Remote syncs in progress.
+    pub syncs: sources::Syncs,
 }
 
 impl AppState {
@@ -70,6 +77,7 @@ impl AppState {
         Ok(Self {
             docker,
             activity: Default::default(),
+            syncs: Default::default(),
             auth: Auth {
                 store: store.clone(),
             },
@@ -101,6 +109,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/user/tokens/{id}",
             axum::routing::delete(api::delete_token),
+        )
+        .route("/user/keys", get(sources::list_keys).post(sources::add_key))
+        .route(
+            "/user/keys/{id}",
+            axum::routing::delete(sources::delete_key),
         )
         .route(
             "/projects",
@@ -137,6 +150,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/repos/{repo}/branch-rules/{id}",
             put(branch_rules::update).delete(branch_rules::delete),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/remotes",
+            get(sources::list_remotes).post(sources::add_remote),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/remotes/{id}",
+            axum::routing::delete(sources::delete_remote),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/remotes/{id}/sync",
+            post(sources::sync_remote),
         )
         .route(
             "/projects/{project}/repos/{repo}/compare",
@@ -285,6 +310,32 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
             )
                 .into_response(),
             Err(e) => ApiError::internal(e).into_response(),
+        };
+    }
+    // Git LFS transfers carry a short-lived token for one repository.
+    if path.starts_with("/git/")
+        && path.contains("/info/lfs/")
+        && let Some(token) = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .filter(|t| t.starts_with(lfs::LFS_TOKEN_PREFIX))
+            .map(str::to_string)
+    {
+        return match lfs::token_grant(&state, &token).await {
+            Some((user, repo_id, write)) => {
+                req.extensions_mut().insert(CurrentUser(Some(user)));
+                req.extensions_mut().insert(workspaces::RepoScope(repo_id));
+                req.extensions_mut().insert(lfs::LfsWrite(write));
+                next.run(req).await
+            }
+            None => (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, r#"Basic realm="Bytewharf""#)],
+                "invalid or expired token",
+            )
+                .into_response(),
         };
     }
     match state.auth.authenticate(req.headers()).await {
