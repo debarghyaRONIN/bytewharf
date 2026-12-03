@@ -5,7 +5,7 @@ use std::process::Command;
 
 use bytewharf::config::Config;
 use bytewharf::server::{
-    AppState, merge_queue_maintenance, router, serve_ssh, webhook_maintenance,
+    AppState, merge_queue_maintenance, pipeline_maintenance, router, serve_ssh, webhook_maintenance,
 };
 use bytewharf::store::Store;
 use reqwest::{Client, StatusCode};
@@ -37,6 +37,7 @@ async fn start_with(open_signup: bool, configure: impl FnOnce(&mut Config)) -> E
     tokio::spawn(async move { serve_ssh(ssh_state, ssh).await.unwrap() });
     tokio::spawn(webhook_maintenance(state.clone()));
     tokio::spawn(merge_queue_maintenance(state.clone()));
+    tokio::spawn(pipeline_maintenance(state.clone()));
     let app = router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Env {
@@ -4204,4 +4205,426 @@ async fn merge_queue() {
     );
     let (_, q) = env.call(&bob, "GET", queue, None).await;
     assert_eq!(q, json!([]));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pipeline model: jobs, needs, matrices, templates, conditions, retries, approvals, chaining,
+// generated jobs and schedules
+
+/// Claims the next job as a runner; panics if none is queued.
+async fn claim_job(env: &Env, runner: &str) -> Value {
+    let (s, job) = runner_call(env, runner, "/claim", None).await;
+    assert_eq!(s, StatusCode::OK, "expected a job to claim: {job}");
+    job
+}
+
+/// Runs every step of a claimed job with `status` and finishes it.
+async fn complete(env: &Env, job: &Value, status: &str) {
+    let token = job["jobToken"].as_str().unwrap();
+    let steps = job["steps"].as_array().unwrap().len();
+    for i in 0..steps {
+        runner_call(env, token, &format!("/job/steps/{i}/start"), None).await;
+        let code = if status == "success" { 0 } else { 1 };
+        let (s, body) = runner_call(
+            env,
+            token,
+            &format!("/job/steps/{i}/finish"),
+            Some(json!({"status": status, "exitCode": code})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        if status != "success" {
+            break;
+        }
+    }
+    let (s, body) = runner_call(env, token, "/job/finish", Some(json!({"status": status}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Claims `n` jobs and returns them by name.
+async fn claim_n(env: &Env, runner: &str, n: usize) -> std::collections::BTreeMap<String, Value> {
+    let mut out = std::collections::BTreeMap::new();
+    for _ in 0..n {
+        let job = claim_job(env, runner).await;
+        out.insert(job["jobName"].as_str().unwrap().to_string(), job);
+    }
+    out
+}
+
+fn job_named<'a>(run: &'a Value, name: &str) -> &'a Value {
+    run["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["name"] == name)
+        .unwrap_or_else(|| panic!("no job {name}: {run}"))
+}
+
+const APP_PIPELINE: &str = r#"
+image: alpine:3
+include: ["shared:ci/common.yaml"]
+jobs:
+  build:
+    steps: [{name: build, run: make}]
+    generate: more.yaml
+  test:
+    needs: [build]
+    matrix: {v: ["1", "2"]}
+    retries: 1
+    steps: [{name: test, run: "test ${{ matrix.v }}"}]
+  lint:
+    uses: "shared:ci/lint.yaml"
+    with: {cmd: run-lint}
+  only-dev:
+    if: branch == 'dev'
+    steps: [{name: x, run: x}]
+  gate:
+    needs: [test, lint]
+    approval: {approvers: [bob], message: Ship it?}
+  deploy:
+    needs: [gate]
+    trigger: {repo: infra}
+  cleanup:
+    needs: [deploy]
+    if: failure()
+    steps: [{name: clean, run: clean}]
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pipeline_model() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    for slug in ["app", "infra", "shared"] {
+        env.call(
+            &alice,
+            "POST",
+            "/api/v1/projects/proj/repos",
+            Some(json!({"slug": slug})),
+        )
+        .await;
+    }
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/bob",
+        Some(json!({"role": "writer"})),
+    )
+    .await;
+    let (_, runner) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r"})),
+        )
+        .await;
+    let runner = runner["token"].as_str().unwrap().to_string();
+    let host = env.url.trim_start_matches("http://").to_string();
+    let token = user_token(&env, &alice).await;
+    let remote = |repo: &str| format!("http://alice:{token}@{host}/git/proj/{repo}.git");
+
+    // Templates in another repository, and a downstream pipeline that only runs when chained.
+    for (repo, files) in [
+        (
+            "shared",
+            vec![
+                (
+                    "ci/common.yaml",
+                    "jobs:\n  audit:\n    image: busybox:1\n    steps: [{name: audit, run: audit}]\n",
+                ),
+                (
+                    "ci/lint.yaml",
+                    "inputs: {cmd: null}\nsteps: [{name: lint, run: \"${{ inputs.cmd }} src\"}]\n",
+                ),
+            ],
+        ),
+        (
+            "infra",
+            vec![(
+                ".bytewharf/pipeline.yaml",
+                "image: alpine:3\ntriggers: [pipeline]\nsteps: [{name: deploy, run: deploy}]\n",
+            )],
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]).unwrap();
+        for (path, _) in &files {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                std::fs::create_dir_all(dir.path().join(parent)).unwrap();
+            }
+        }
+        commit_and_push(dir.path(), &remote(repo), "main", &files, "init").await;
+    }
+    let runs_path = "/api/v1/projects/proj/repos/infra/runs";
+    let (_, infra_runs) = env.call(&alice, "GET", runs_path, None).await;
+    assert_eq!(
+        infra_runs,
+        json!([]),
+        "pushes do not run the infra pipeline"
+    );
+
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::create_dir_all(w.join(".bytewharf")).unwrap();
+    commit_and_push(
+        w,
+        &remote("app"),
+        "main",
+        &[(".bytewharf/pipeline.yaml", APP_PIPELINE)],
+        "pipeline",
+    )
+    .await;
+    let run_path = "/api/v1/projects/proj/repos/app/runs/1";
+    let run = wait_for(&env, &alice, run_path, |r| r["jobs"].is_array()).await;
+    let names: Vec<&str> = run["jobs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{run}"))
+        .iter()
+        .map(|j| j["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "audit", "build", "test (1)", "test (2)", "lint", "only-dev", "gate", "deploy",
+            "cleanup"
+        ],
+        "{run}"
+    );
+    assert_eq!(job_named(&run, "only-dev")["status"], "skipped");
+    assert_eq!(job_named(&run, "test (1)")["needs"], json!(["build"]));
+
+    // Jobs without needs run in parallel: three are claimable at once.
+    let jobs = claim_n(&env, &runner, 3).await;
+    assert_eq!(
+        jobs.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["audit", "build", "lint"]
+    );
+    assert_eq!(jobs["audit"]["steps"][0]["image"], "busybox:1");
+    assert_eq!(jobs["lint"]["steps"][0]["run"], "run-lint src");
+    assert_eq!(jobs["build"]["generate"], "more.yaml");
+    complete(&env, &jobs["audit"], "success").await;
+    complete(&env, &jobs["lint"], "success").await;
+    // The build job generates one more job, then finishes; its dependents are queued.
+    let build_token = jobs["build"]["jobToken"].as_str().unwrap();
+    let res = Client::new()
+        .post(format!("{}/api/v1/runner/job/generated", env.url))
+        .bearer_auth(build_token)
+        .header("X-Bytewharf-Request", "1")
+        .body("jobs:\n  extra: {image: alpine:3, steps: [{name: e, run: echo extra}]}\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = Client::new()
+        .post(format!("{}/api/v1/runner/job/generated", env.url))
+        .bearer_auth(build_token)
+        .header("X-Bytewharf-Request", "1")
+        .body("jobs:\n  audit: {image: a, steps: [{name: e, run: e}]}\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "names must be new");
+    complete(&env, &jobs["build"], "success").await;
+
+    let jobs = claim_n(&env, &runner, 3).await;
+    assert_eq!(
+        jobs.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["extra", "test (1)", "test (2)"]
+    );
+    let t1 = &jobs["test (1)"];
+    assert_eq!(t1["steps"][0]["run"], "test 1");
+    assert_eq!(t1["steps"][0]["env"]["BYTEWHARF_MATRIX_V"], "1");
+    assert_eq!(t1["steps"][0]["env"]["BYTEWHARF_JOB"], "test (1)");
+    // A failed attempt is retried once.
+    complete(&env, t1, "failure").await;
+    let retry = claim_job(&env, &runner).await;
+    assert_eq!(
+        (retry["jobName"].as_str(), retry["attempt"].as_i64()),
+        (Some("test (1)"), Some(2))
+    );
+    complete(&env, &retry, "success").await;
+    complete(&env, &jobs["test (2)"], "success").await;
+    complete(&env, &jobs["extra"], "success").await;
+
+    // The gate waits for one of its approvers.
+    let run = env.call(&alice, "GET", run_path, None).await.1;
+    let gate = job_named(&run, "gate");
+    assert_eq!(gate["status"], "waiting", "{run}");
+    assert_eq!(gate["approval"]["message"], "Ship it?");
+    assert_eq!(
+        gate["approval"]["canApprove"], false,
+        "alice is not an approver"
+    );
+    let approve = format!("{run_path}/jobs/{}/approve", gate["id"]);
+    let (s, _) = env
+        .call(&alice, "POST", &approve, Some(json!({"approve": true})))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let bob_view = env.call(&bob, "GET", run_path, None).await.1;
+    assert_eq!(job_named(&bob_view, "gate")["approval"]["canApprove"], true);
+    let (s, body) = env
+        .call(
+            &bob,
+            "POST",
+            &approve,
+            Some(json!({"approve": true, "comment": "go"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+
+    // Approved, the deploy job starts the infra pipeline and waits for it.
+    let run = env.call(&alice, "GET", run_path, None).await.1;
+    let deploy = job_named(&run, "deploy");
+    assert_eq!(deploy["status"], "waiting", "{run}");
+    assert_eq!(deploy["downstream"]["repo"], "proj/infra");
+    assert_eq!(deploy["downstream"]["number"], 1);
+    let infra = env
+        .call(&alice, "GET", &format!("{runs_path}/1"), None)
+        .await
+        .1;
+    assert_eq!(infra["event"], "pipeline");
+    assert_eq!(infra["upstream"]["repo"], "proj/app");
+    let infra_job = claim_job(&env, &runner).await;
+    assert_eq!(infra_job["repo"], "proj/infra");
+    complete(&env, &infra_job, "failure").await;
+    // The downstream failure fails the deploy job, so the failure() cleanup runs.
+    let cleanup = claim_job(&env, &runner).await;
+    assert_eq!(cleanup["jobName"], "cleanup");
+    complete(&env, &cleanup, "success").await;
+    let run = env.call(&alice, "GET", run_path, None).await.1;
+    assert_eq!(run["status"], "failure", "{run}");
+    assert!(run["error"].as_str().unwrap().contains("deploy"), "{run}");
+
+    // Retrying the run starts again only what did not succeed.
+    let (s, _) = env
+        .call(&bob, "POST", &format!("{run_path}/retry"), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let infra_job = claim_job(&env, &runner).await;
+    assert_eq!(infra_job["runNumber"], 2, "a fresh downstream run");
+    complete(&env, &infra_job, "success").await;
+    let run = wait_for(&env, &alice, run_path, |r| r["status"] == "success").await;
+    assert_eq!(job_named(&run, "deploy")["status"], "success");
+    assert_eq!(job_named(&run, "deploy")["attempt"], 2);
+    assert_eq!(
+        job_named(&run, "audit")["attempt"],
+        1,
+        "successful jobs did not run again"
+    );
+    let (s, _) = env
+        .call(&bob, "POST", &format!("{run_path}/retry"), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Cancelling a run cancels its queued jobs; nothing is left to claim.
+    let (s, manual) = env
+        .call(
+            &bob,
+            "POST",
+            "/api/v1/projects/proj/repos/app/runs",
+            Some(json!({"branch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{manual}");
+    let manual_path = format!("/api/v1/projects/proj/repos/app/runs/{}", manual["number"]);
+    env.call(
+        &bob,
+        "POST",
+        &format!("{manual_path}/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    let cancelled = env.call(&bob, "GET", &manual_path, None).await.1;
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+
+    // Schedules.
+    let schedules = "/api/v1/projects/proj/repos/app/schedules";
+    let (s, _) = env
+        .call(
+            &alice,
+            "POST",
+            schedules,
+            Some(json!({"name": "nightly", "cron": "0 25 * * *", "branch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = env
+        .call(
+            &bob,
+            "POST",
+            schedules,
+            Some(json!({"name": "nightly", "cron": "0 3 * * *", "branch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "admins manage schedules");
+    let (s, sched) = env
+        .call(
+            &alice,
+            "POST",
+            schedules,
+            Some(json!({"name": "nightly", "cron": "0 3 * * *", "branch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{sched}");
+    assert!(sched["nextRunAt"].is_i64());
+    let (s, scheduled) = env
+        .call(
+            &bob,
+            "POST",
+            &format!("{schedules}/{}/run", sched["id"]),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{scheduled}");
+    assert_eq!(scheduled["event"], "schedule");
+    let (_, list) = env.call(&bob, "GET", schedules, None).await;
+    assert_eq!(list[0]["lastRun"], scheduled["number"]);
+    let (s, paused) = env
+        .call(
+            &alice,
+            "PUT",
+            &format!("{schedules}/{}", sched["id"]),
+            Some(json!({"name": "nightly", "cron": "@daily", "branch": "main", "active": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{paused}");
+    assert!(paused["nextRunAt"].is_null());
+
+    // A broken pipeline makes a failed run that says why.
+    commit_and_push(
+        w,
+        &remote("app"),
+        "broken",
+        &[(
+            ".bytewharf/pipeline.yaml",
+            "image: alpine:3\njobs:\n  a: {needs: [b], steps: [{name: a, run: a}]}\n  b: {needs: [a], steps: [{name: b, run: b}]}\n",
+        )],
+        "cycle",
+    )
+    .await;
+    let runs = wait_for(&env, &alice, "/api/v1/projects/proj/repos/app/runs", |r| {
+        r.as_array()
+            .is_some_and(|a| a.iter().any(|r| r["branch"] == "broken"))
+    })
+    .await;
+    let broken = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["branch"] == "broken")
+        .unwrap();
+    assert_eq!(broken["status"], "error");
+    assert!(
+        broken["error"].as_str().unwrap().contains("cycle"),
+        "{broken}"
+    );
 }

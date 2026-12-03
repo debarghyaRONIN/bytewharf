@@ -3,9 +3,10 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-8 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
+**Status:** phases 1-9 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
 import and mirroring, code browsing, verified commit signatures, code owners, a merge queue,
-webhooks and URL-triggered pipelines,
+webhooks and URL-triggered pipelines, pipelines of parallel jobs (needs, matrices, conditions,
+retries, approvals, templates, chained and generated pipelines, schedules),
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
 a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines),
@@ -71,6 +72,7 @@ push mirrors: servers that receive every branch and tag after each change.
 | --- | --- | --- |
 | `BYTEWHARF_SSH_ADDR` | `127.0.0.1:2222` | Address for Git over SSH; `off` turns SSH off |
 | `BYTEWHARF_SSH_PUBLIC` | base URL's host with the SSH port | `host:port` shown in SSH clone URLs |
+| `BYTEWHARF_RUNNER_CONCURRENCY` | `1` | (runner) How many jobs a runner runs at once |
 | `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports, mirrors and webhooks reach loopback and private-network servers |
 
 ## Code review and events
@@ -83,11 +85,11 @@ push mirrors: servers that receive every branch and tag after each change.
   approval from one of its owners.
 - **Merge queue**: with the *Merge through the merge queue* rule, the merge button queues the pull
   request instead. Each entry is tested as merged on the branch's latest commit (a run with event
-  `merge_queue`) and lands only if it passes. The repository's **Queue & triggers** tab shows the
+  `merge_queue`) and lands only if it passes. The repository's **Automation** tab shows the
   queue.
 - **Webhooks** (project **Webhooks** tab) post signed JSON for pushes, pull request activity and
   pipeline runs, with a delivery log and redelivery.
-- **Pipeline triggers** (**Queue & triggers** tab) are secret URLs: `curl -X POST -d @payload.json
+- **Pipeline triggers** (**Automation** tab) are secret URLs: `curl -X POST -d @payload.json
   <url>` starts the pipeline, which reads the body from `$BYTEWHARF_TRIGGER_PAYLOAD`.
 
 ## Pipelines
@@ -111,7 +113,37 @@ steps:
 ```
 
 Steps run in order in a shared `/workspace` holding the commit's files; the first failure stops the run.
-Runs start on push, when a pull request opens, or from the Pipelines tab.
+Runs start on push, when a pull request opens, from the Pipelines tab, on a schedule (Automation tab),
+from a trigger URL, or from another repository's pipeline.
+
+Larger pipelines are made of jobs, which run in parallel unless one `needs` another:
+
+```yaml
+image: alpine:3
+include: ["shared:ci/common.yaml"]        # jobs from a file in another repository of the project
+jobs:
+  build:
+    steps: [{name: build, run: make}]
+  test:
+    needs: [build]
+    matrix: {os: [debian, alpine]}        # one job per value: "test (debian)", "test (alpine)"
+    image: "${{ matrix.os }}:latest"
+    retries: 2                            # try again on failure
+    steps: [{name: test, run: make test}]
+  lint:
+    uses: .bytewharf/templates/lint.yaml  # a job template with inputs
+    with: {path: src}
+  approve:
+    needs: [test, lint]
+    if: branch == 'main'                  # also failure(), always(), startsWith(branch, 'release/') …
+    approval: {approvers: [alice], message: Deploy to production?}
+  deploy:
+    needs: [approve]
+    trigger: {repo: infra, branch: main}  # runs infra's pipeline (it must list `pipeline` in triggers)
+```
+
+A job with `generate: path.yaml` adds the jobs in that file (written by its steps) to the run.
+Failed jobs can be retried from the run page, which also shows the jobs as stages.
 
 Pipelines need a runner on a machine with Docker. A site admin registers one under Settings → Runners,
 then starts it with the token:

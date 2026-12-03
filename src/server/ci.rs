@@ -1,12 +1,15 @@
-//! Pipelines: triggering runs, the API people use to follow them, and the API runners use to
-//! execute them.
+//! Pipelines: triggering runs, moving their jobs along, the API people use to follow and steer
+//! them, and the API runners use to execute jobs.
 //!
-//! Runners authenticate with a runner token (`bwr_…`) to claim work. Each claimed run gets its
-//! own job token (`bwj_…`), valid only for that run and only while it is running, which the
-//! runner uses to fetch the source and report progress.
+//! A run is a set of jobs (see [`crate::pipeline`]). [`advance`] decides what happens next
+//! whenever something changes: jobs whose needs have finished are queued, skipped, put up for
+//! approval or used to start another repository's run; when every job has finished, so has the
+//! run. Runners authenticate with a runner token (`bwr_…`) to claim one job at a time; each
+//! claimed job gets its own job token (`bwj_…`), valid only while that job runs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
@@ -20,9 +23,14 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use super::api::{ApiResult, load_project, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
 use crate::auth::{hash_token, new_token};
+use crate::cron::Schedule;
 use crate::gitrepo::GitError;
-use crate::pipeline::{self, PIPELINE_PATH, Pipeline};
-use crate::store::{NewRun, PrState, Repo, Role, Run, RunStatus, RunStep, StoreError};
+use crate::pipeline::expr::{self, Value};
+use crate::pipeline::{self, Job, JobKind, Loader, PIPELINE_PATH};
+use crate::store::{
+    JobApproval, JobStatus, NewJob, NewRun, PipelineSchedule, PrState, Repo, Role, Run, RunJob,
+    RunStatus, RunStep, ScheduleFields, StoreError, now_millis,
+};
 
 pub const RUNNER_TOKEN_PREFIX: &str = "bwr_";
 pub const JOB_TOKEN_PREFIX: &str = "bwj_";
@@ -30,8 +38,17 @@ pub const JOB_TOKEN_PREFIX: &str = "bwj_";
 const CLAIM_WAIT: Duration = Duration::from_secs(25);
 /// Each step's log is cut off past this size.
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
-/// A running run whose runner has been silent this long is failed.
+/// A running job whose runner has been silent this long fails.
 pub const RUNNER_SILENCE_LIMIT_MS: i64 = 2 * 60 * 1000;
+/// How many runs deep trigger jobs may chain.
+const MAX_CHAIN: usize = 5;
+/// The most files a pipeline may read through `include` and `uses`.
+const MAX_FILES: usize = 20;
+const MAX_JOBS: usize = 64;
+
+/// Serialises [`advance`], so two finishing jobs never both decide what comes next.
+#[derive(Clone, Default)]
+pub struct RunLock(Arc<tokio::sync::Mutex<()>>);
 
 // ---------------------------------------------------------------------------------------------
 // Triggering
@@ -46,6 +63,10 @@ pub enum Trigger {
     MergeQueue(i64),
     /// An inbound trigger was called, with this request body.
     Webhook(String),
+    /// A pipeline schedule came due.
+    Schedule,
+    /// Another run's trigger job, by its id.
+    Upstream(i64),
 }
 
 impl Trigger {
@@ -56,14 +77,87 @@ impl Trigger {
             Trigger::Manual => "manual",
             Trigger::MergeQueue(_) => "merge_queue",
             Trigger::Webhook(_) => "webhook",
+            Trigger::Schedule => "schedule",
+            Trigger::Upstream(_) => "pipeline",
         }
     }
 }
 
-/// Reads the pipeline file at `sha` and queues a run for it. Returns Ok(None) when the commit has
-/// no pipeline file, or when a push trigger does not match the pipeline's branch filter. An
-/// invalid file creates a run that is already failed, so the mistake is visible.
-pub async fn trigger(
+/// Reads the files a pipeline refers to: a path at the run's commit, or `repo:path[@ref]` in
+/// another repository of the same project.
+struct RepoLoader<'a> {
+    state: &'a AppState,
+    repo: &'a Repo,
+    sha: &'a str,
+    loaded: usize,
+}
+
+fn valid_path(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 255
+        && !p.starts_with('/')
+        && !p.split('/').any(|c| c == ".." || c.is_empty())
+}
+
+impl Loader for RepoLoader<'_> {
+    async fn load(&mut self, reference: &str) -> Result<String, String> {
+        self.loaded += 1;
+        if self.loaded > MAX_FILES {
+            return Err(format!(
+                "a pipeline may read at most {MAX_FILES} other files"
+            ));
+        }
+        let (repo, git_ref, path) = match reference.split_once(':') {
+            Some((slug, rest)) if super::valid_slug(slug) => {
+                let (path, git_ref) = match rest.rsplit_once('@') {
+                    Some((p, r)) => (p, Some(r)),
+                    None => (rest, None),
+                };
+                let other = self
+                    .state
+                    .store
+                    .repo_by_slug(self.repo.project_id, slug.to_string())
+                    .await
+                    .map_err(|_| format!("{reference}: no repository {slug:?} in this project"))?;
+                let git_ref = git_ref.map_or_else(|| other.default_branch.clone(), str::to_string);
+                (other.id, git_ref, path)
+            }
+            _ => (self.repo.id, self.sha.to_string(), reference),
+        };
+        if !valid_path(path) || git_ref.starts_with('-') {
+            return Err(format!("{reference}: not a valid file reference"));
+        }
+        match self.state.git.file(repo, &git_ref, path).await {
+            Ok(f) if f.binary || f.truncated => {
+                Err(format!("{reference}: not a readable text file"))
+            }
+            Ok(f) => Ok(f.content),
+            Err(GitError::NotFound) => Err(format!("{reference}: file not found")),
+            Err(e) => Err(format!("{reference}: {e}")),
+        }
+    }
+}
+
+fn new_jobs(jobs: &[Job]) -> Vec<NewJob> {
+    jobs.iter()
+        .map(|j| NewJob {
+            name: j.name.clone(),
+            group: j.group.clone(),
+            kind: j.kind_name(),
+            spec: serde_json::to_string(j).expect("jobs serialise"),
+            steps: j
+                .steps()
+                .iter()
+                .map(|s| (s.name.clone(), s.image.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
+/// Reads the pipeline file at `sha` and creates a run for it, without starting any job.
+/// Returns Ok(None) when the commit has no pipeline file, or the pipeline does not run for this
+/// trigger. An invalid file creates a run that is already failed, so the mistake is visible.
+async fn create_run(
     state: &AppState,
     repo: &Repo,
     sha: &str,
@@ -79,7 +173,13 @@ pub async fn trigger(
     let parsed = if file.binary || file.truncated {
         Err("the pipeline file is not readable text".to_string())
     } else {
-        pipeline::parse(&file.content)
+        let mut loader = RepoLoader {
+            state,
+            repo,
+            sha,
+            loaded: 0,
+        };
+        pipeline::parse_with(&file.content, &mut loader).await
     };
     if let Ok(p) = &parsed {
         let runs = match &trigger {
@@ -91,21 +191,18 @@ pub async fn trigger(
         }
     }
     let config = parsed.map(|p| {
-        let steps = p
-            .steps
-            .iter()
-            .map(|s| (s.name.clone(), s.image.clone()))
-            .collect();
+        let jobs = new_jobs(&p.jobs);
         (
             serde_json::to_string(&p).expect("pipeline serialises"),
-            steps,
+            jobs,
         )
     });
     let event = trigger.event();
-    let (pr_number, payload) = match trigger {
-        Trigger::PullRequest(n) | Trigger::MergeQueue(n) => (Some(n), None),
-        Trigger::Webhook(body) => (None, Some(body)),
-        Trigger::Push | Trigger::Manual => (None, None),
+    let (pr_number, payload, parent_job_id) = match trigger {
+        Trigger::PullRequest(n) | Trigger::MergeQueue(n) => (Some(n), None, None),
+        Trigger::Webhook(body) => (None, Some(body), None),
+        Trigger::Upstream(job) => (None, None, Some(job)),
+        Trigger::Push | Trigger::Manual | Trigger::Schedule => (None, None, None),
     };
     let Some(run) = state
         .store
@@ -118,14 +215,12 @@ pub async fn trigger(
             triggered_by: user,
             config,
             payload,
+            parent_job_id,
         })
         .await?
     else {
         return Ok(None);
     };
-    if run.status == RunStatus::Queued {
-        state.run_queued.notify_waiters();
-    }
     super::events::emit_run(
         state,
         &run,
@@ -137,6 +232,23 @@ pub async fn trigger(
     )
     .await;
     Ok(Some(run))
+}
+
+/// Creates a run for `sha` (see [`create_run`]) and starts its first jobs.
+pub async fn trigger(
+    state: &AppState,
+    repo: &Repo,
+    sha: &str,
+    branch: &str,
+    trigger: Trigger,
+    user: Option<i64>,
+) -> ApiResult<Option<Run>> {
+    let run = create_run(state, repo, sha, branch, trigger, user).await?;
+    if let Some(r) = &run {
+        advance(state, r.id).await;
+        return Ok(Some(state.store.run_by_id(r.id).await?));
+    }
+    Ok(run)
 }
 
 /// Called after a push has updated branches. A push to a branch the pipeline covers runs as a
@@ -190,7 +302,388 @@ pub async fn on_push(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Following runs
+// Moving runs along
+
+fn spec(job: &RunJob) -> Option<Job> {
+    serde_json::from_str(&job.spec).ok()
+}
+
+/// Decides what happens next in a run, and in any run that depends on it. Safe to call at any
+/// time; does nothing when nothing can move.
+pub async fn advance(state: &AppState, run_id: i64) {
+    let _guard = state.run_lock.0.lock().await;
+    let mut todo = VecDeque::from([run_id]);
+    let mut seen = 0;
+    while let Some(id) = todo.pop_front() {
+        seen += 1;
+        if seen > 100 {
+            break;
+        }
+        if let Err(e) = advance_one(state, id, &mut todo).await {
+            tracing::error!(run_id = id, "could not advance run: {e:?}");
+        }
+    }
+}
+
+async fn advance_one(state: &AppState, run_id: i64, todo: &mut VecDeque<i64>) -> ApiResult<()> {
+    let run = state.store.run_by_id(run_id).await?;
+    if run.status.is_finished() {
+        return Ok(());
+    }
+    let repo = state.store.repo(run.repo_id).await?;
+    let label = state.store.repo_label(repo.id).await?;
+    let mut queued_any = false;
+    // Each pass may finish jobs (skips, failed triggers) that unblock others.
+    for _ in 0..MAX_JOBS + 1 {
+        let jobs = state.store.run_jobs(run.id).await?;
+        let by_group = groups(&jobs);
+        let mut changed = false;
+        for job in jobs.iter().filter(|j| j.status == JobStatus::Pending) {
+            let Some(spec) = spec(job) else {
+                state
+                    .store
+                    .move_job(
+                        job.id,
+                        &[JobStatus::Pending],
+                        JobStatus::Error,
+                        "the job could not be read".into(),
+                    )
+                    .await?;
+                changed = true;
+                continue;
+            };
+            let needed: Vec<&RunJob> = spec
+                .needs
+                .iter()
+                .flat_map(|g| by_group.get(g.as_str()).into_iter().flatten().copied())
+                .collect();
+            if needed.iter().any(|n| !n.status.is_finished()) {
+                continue;
+            }
+            let cx = condition_context(&run, &label, &spec, &jobs, &by_group);
+            let go = match &spec.condition {
+                Some(c) => expr::parse(c).map(|c| c.eval(&cx)).unwrap_or(false),
+                None => cx.needs_succeeded && !cx.cancelled,
+            };
+            changed = true;
+            if !go {
+                state
+                    .store
+                    .move_job(
+                        job.id,
+                        &[JobStatus::Pending],
+                        JobStatus::Skipped,
+                        String::new(),
+                    )
+                    .await?;
+                continue;
+            }
+            match &spec.kind {
+                JobKind::Steps { .. } => {
+                    state
+                        .store
+                        .move_job(
+                            job.id,
+                            &[JobStatus::Pending],
+                            JobStatus::Queued,
+                            String::new(),
+                        )
+                        .await?;
+                    queued_any = true;
+                }
+                JobKind::Approval { .. } => {
+                    state
+                        .store
+                        .move_job(
+                            job.id,
+                            &[JobStatus::Pending],
+                            JobStatus::Waiting,
+                            String::new(),
+                        )
+                        .await?;
+                }
+                JobKind::Trigger {
+                    repo: target,
+                    branch,
+                    wait,
+                } => {
+                    let outcome =
+                        start_downstream(state, &run, &repo, job, target, branch.as_deref()).await;
+                    match outcome {
+                        Ok(child) => {
+                            state.store.set_child_run(job.id, child.id).await?;
+                            let to = if *wait {
+                                JobStatus::Waiting
+                            } else {
+                                JobStatus::Success
+                            };
+                            state
+                                .store
+                                .move_job(job.id, &[JobStatus::Pending], to, String::new())
+                                .await?;
+                            todo.push_back(child.id);
+                        }
+                        Err(msg) => {
+                            state
+                                .store
+                                .move_job(job.id, &[JobStatus::Pending], JobStatus::Failure, msg)
+                                .await?;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if queued_any {
+        state.run_queued.notify_waiters();
+    }
+
+    let jobs = state.store.run_jobs(run.id).await?;
+    if jobs
+        .iter()
+        .any(|j| !matches!(j.status, JobStatus::Pending | JobStatus::Queued))
+    {
+        state.store.mark_run_started(run.id).await?;
+    }
+    if !jobs.iter().all(|j| j.status.is_finished()) {
+        return Ok(());
+    }
+    let run = state.store.run_by_id(run.id).await?;
+    let status = if run.cancel_requested {
+        RunStatus::Cancelled
+    } else if jobs.iter().any(|j| j.status == JobStatus::Failure) {
+        RunStatus::Failure
+    } else if jobs.iter().any(|j| j.status == JobStatus::Error) {
+        RunStatus::Error
+    } else if jobs.iter().any(|j| j.status == JobStatus::Cancelled) {
+        RunStatus::Cancelled
+    } else {
+        RunStatus::Success
+    };
+    let error = jobs
+        .iter()
+        .find(|j| !j.error.is_empty() && matches!(j.status, JobStatus::Failure | JobStatus::Error))
+        .map(|j| format!("{}: {}", j.name, j.error))
+        .unwrap_or_default();
+    match state.store.finish_run(run.id, status, error).await {
+        Ok(()) => {}
+        Err(StoreError::Conflict) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    run_finished(state, run.id).await;
+    // A run started by another run's trigger job settles that job.
+    if let Some(parent) = run.parent_job_id {
+        let to = if status == RunStatus::Success {
+            JobStatus::Success
+        } else {
+            JobStatus::Failure
+        };
+        let msg = if to == JobStatus::Success {
+            String::new()
+        } else {
+            format!("{label} run #{} ended with {}", run.number, status.as_str())
+        };
+        if let Ok(parent) = state.store.run_job(parent).await
+            && state
+                .store
+                .move_job(parent.id, &[JobStatus::Waiting], to, msg)
+                .await?
+        {
+            todo.push_back(parent.run_id);
+        }
+    }
+    Ok(())
+}
+
+fn groups(jobs: &[RunJob]) -> HashMap<&str, Vec<&RunJob>> {
+    let mut out: HashMap<&str, Vec<&RunJob>> = HashMap::new();
+    for j in jobs {
+        out.entry(j.group.as_str()).or_default().push(j);
+    }
+    out
+}
+
+fn condition_context(
+    run: &Run,
+    label: &str,
+    spec: &Job,
+    jobs: &[RunJob],
+    by_group: &HashMap<&str, Vec<&RunJob>>,
+) -> expr::Context {
+    let needs_of: HashMap<&str, Vec<String>> = jobs
+        .iter()
+        .filter_map(|j| spec_needs(j).map(|n| (j.group.as_str(), n)))
+        .collect();
+    // Every group this one depends on, directly or not.
+    let mut ancestors: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = spec.needs.iter().map(String::as_str).collect();
+    while let Some(g) = stack.pop() {
+        if ancestors.insert(g)
+            && let Some(n) = needs_of.get(g)
+        {
+            stack.extend(n.iter().map(String::as_str));
+        }
+    }
+    let upstream_failed = ancestors.iter().any(|g| {
+        by_group
+            .get(g)
+            .into_iter()
+            .flatten()
+            .any(|j| matches!(j.status, JobStatus::Failure | JobStatus::Error))
+    });
+    let needs_succeeded = spec.needs.iter().all(|g| {
+        by_group
+            .get(g.as_str())
+            .into_iter()
+            .flatten()
+            .all(|j| j.status == JobStatus::Success)
+    });
+    let mut vars = HashMap::new();
+    vars.insert("branch", Value::Str(run.branch.clone()));
+    vars.insert("event", Value::Str(run.event.clone()));
+    vars.insert("commit", Value::Str(run.commit_sha.clone()));
+    vars.insert("repo", Value::Str(label.to_string()));
+    vars.insert("run", Value::Str(run.number.to_string()));
+    vars.insert(
+        "pull_request",
+        run.pr_number
+            .map_or(Value::Null, |n| Value::Str(n.to_string())),
+    );
+    expr::Context {
+        vars,
+        needs_succeeded,
+        upstream_failed,
+        cancelled: run.cancel_requested,
+    }
+}
+
+fn spec_needs(job: &RunJob) -> Option<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Needs {
+        needs: Vec<String>,
+    }
+    serde_json::from_str::<Needs>(&job.spec)
+        .ok()
+        .map(|n| n.needs)
+}
+
+/// Starts another repository's pipeline for a trigger job. Err is why it could not.
+async fn start_downstream(
+    state: &AppState,
+    run: &Run,
+    repo: &Repo,
+    job: &RunJob,
+    target: &str,
+    branch: Option<&str>,
+) -> Result<Run, String> {
+    // Refuse chains that loop or grow without end.
+    let mut depth = 0;
+    let mut parent = run.parent_job_id;
+    while let Some(job_id) = parent {
+        depth += 1;
+        if depth >= MAX_CHAIN {
+            return Err(format!("runs may chain at most {MAX_CHAIN} deep"));
+        }
+        parent = match state.store.run_job(job_id).await {
+            Ok(j) => state
+                .store
+                .run_by_id(j.run_id)
+                .await
+                .ok()
+                .and_then(|r| r.parent_job_id),
+            Err(_) => None,
+        };
+    }
+    let other = state
+        .store
+        .repo_by_slug(repo.project_id, target.to_string())
+        .await
+        .map_err(|_| format!("no repository {target:?} in this project"))?;
+    let branch = branch.map_or_else(|| other.default_branch.clone(), str::to_string);
+    if !valid_branch(&branch) {
+        return Err(format!("{branch:?} is not a valid branch name"));
+    }
+    let sha = match state.git.branch_sha(other.id, &branch).await {
+        Ok(s) => s,
+        Err(GitError::NotFound) => return Err(format!("{target} has no branch {branch:?}")),
+        Err(e) => return Err(e.to_string()),
+    };
+    match create_run(
+        state,
+        &other,
+        &sha,
+        &branch,
+        Trigger::Upstream(job.id),
+        run.triggered_by_id,
+    )
+    .await
+    {
+        Ok(Some(child)) => Ok(child),
+        Ok(None) => Err(format!(
+            "{target} has no pipeline on {branch} that runs for upstream pipelines"
+        )),
+        Err(e) => Err(e.message().to_string()),
+    }
+}
+
+/// After a run ends: tells webhooks and moves the merge queue along.
+pub async fn run_finished(state: &AppState, run_id: i64) {
+    if let Ok(run) = state.store.run_by_id(run_id).await {
+        super::events::emit_run(state, &run, "completed").await;
+        super::review::nudge(state, run.repo_id);
+    }
+}
+
+/// Settles a job its runner stopped working on: retries it if it may, otherwise finishes it.
+async fn job_ended(
+    state: &AppState,
+    run: &Run,
+    job: &RunJob,
+    status: JobStatus,
+    error: String,
+) -> ApiResult<()> {
+    let retries = spec(job).map_or(0, |s| s.retries);
+    let retry = matches!(status, JobStatus::Failure | JobStatus::Error)
+        && job.attempt <= i64::from(retries)
+        && !state.store.heartbeat(job.id).await?;
+    if retry {
+        // Close the attempt first, so its token stops working, then queue it again.
+        state
+            .store
+            .move_job(job.id, &[JobStatus::Running], status, error)
+            .await?;
+        state.store.retry_job(job.id).await?;
+        let note = format!(
+            "\n[bytewharf] attempt {} failed; retrying (attempt {} of {})\n",
+            job.attempt,
+            job.attempt + 1,
+            retries + 1
+        );
+        for step in state
+            .store
+            .run_steps(run.id)
+            .await?
+            .iter()
+            .filter(|s| s.job_id == job.id)
+        {
+            append_log(state, run.id, step.idx, note.as_bytes()).await?;
+        }
+        state.run_queued.notify_waiters();
+        return Ok(());
+    }
+    state
+        .store
+        .move_job(job.id, &[JobStatus::Running], status, error)
+        .await?;
+    advance(state, run.id).await;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Following and steering runs
 
 type RepoPath = Path<(String, String)>;
 type RunPath = Path<(String, String, i64)>;
@@ -218,19 +711,7 @@ pub async fn start_run(
 ) -> ApiResult<(StatusCode, Json<Run>)> {
     let starter = require_user(&user)?.clone();
     let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
-    if !valid_branch(&input.branch) {
-        return Err(ApiError::bad_request("invalid branch name"));
-    }
-    let sha = match state.git.branch_sha(repo.id, &input.branch).await {
-        Ok(sha) => sha,
-        Err(GitError::NotFound) => {
-            return Err(ApiError::bad_request(format!(
-                "branch {:?} does not exist",
-                input.branch
-            )));
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let sha = branch_sha(&state, &repo, &input.branch).await?;
     match trigger(
         &state,
         &repo,
@@ -249,11 +730,92 @@ pub async fn start_run(
     }
 }
 
+async fn branch_sha(state: &AppState, repo: &Repo, branch: &str) -> ApiResult<String> {
+    if !valid_branch(branch) {
+        return Err(ApiError::bad_request("invalid branch name"));
+    }
+    match state.git.branch_sha(repo.id, branch).await {
+        Ok(sha) => Ok(sha),
+        Err(GitError::NotFound) => Err(ApiError::bad_request(format!(
+            "branch {branch:?} does not exist"
+        ))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Another run, as a link.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRef {
+    repo: String,
+    number: i64,
+    status: RunStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalView {
+    approvers: Vec<String>,
+    min_approvals: u32,
+    message: String,
+    approvals: Vec<JobApproval>,
+    /// Whether the person asking may approve now.
+    can_approve: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    #[serde(flatten)]
+    job: RunJob,
+    needs: Vec<String>,
+    #[serde(rename = "if")]
+    condition: Option<String>,
+    matrix: BTreeMap<String, String>,
+    retries: u32,
+    approval: Option<ApprovalView>,
+    downstream: Option<RunRef>,
+    steps: Vec<RunStep>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RunView {
     #[serde(flatten)]
     run: Run,
+    jobs: Vec<JobView>,
+    /// Every step, in run order.
     steps: Vec<RunStep>,
+    /// The run whose trigger job started this one.
+    upstream: Option<RunRef>,
+}
+
+async fn run_ref(state: &AppState, run_id: i64) -> Option<RunRef> {
+    let run = state.store.run_by_id(run_id).await.ok()?;
+    Some(RunRef {
+        repo: state.store.repo_label(run.repo_id).await.ok()?,
+        number: run.number,
+        status: run.status,
+    })
+}
+
+/// A repository and the role the user has in its project.
+async fn load_repo_role(
+    state: &AppState,
+    user: &CurrentUser,
+    project: &str,
+    repo: &str,
+) -> ApiResult<(Role, Repo)> {
+    let (project, role) = load_project(state, user, project, Role::Reader).await?;
+    let repo = state
+        .store
+        .repo_by_slug(project.id, repo.to_string())
+        .await
+        .map_err(|e| match e {
+            StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "repository not found"),
+            other => other.into(),
+        })?;
+    Ok((role, repo))
 }
 
 async fn load_run(state: &AppState, repo: &Repo, number: i64) -> ApiResult<Run> {
@@ -263,15 +825,84 @@ async fn load_run(state: &AppState, repo: &Repo, number: i64) -> ApiResult<Run> 
     })
 }
 
+/// Whether `user` may approve `job` now, and the reason if not.
+fn may_approve(job: &RunJob, spec: &Job, user: &str, role: Role) -> Result<(), &'static str> {
+    if job.status != JobStatus::Waiting {
+        return Err("this job is not waiting for approval");
+    }
+    let JobKind::Approval { approvers, .. } = &spec.kind else {
+        return Err("this job does not take approvals");
+    };
+    if role < Role::Writer {
+        return Err("only writers can approve");
+    }
+    if !approvers.is_empty() && !approvers.iter().any(|a| a == user) {
+        return Err("you are not one of this job's approvers");
+    }
+    Ok(())
+}
+
 pub async fn get_run(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): RunPath,
 ) -> ApiResult<Json<RunView>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (role, repo) = load_repo_role(&state, &user, &project, &repo).await?;
     let run = load_run(&state, &repo, number).await?;
     let steps = state.store.run_steps(run.id).await?;
-    Ok(Json(RunView { run, steps }))
+    let me = user.0.as_ref().map(|u| u.username.clone());
+    let mut jobs = Vec::new();
+    for job in state.store.run_jobs(run.id).await? {
+        let spec = spec(&job);
+        let approval = match spec.as_ref().map(|s| &s.kind) {
+            Some(JobKind::Approval {
+                approvers,
+                min_approvals,
+                message,
+            }) => Some(ApprovalView {
+                approvers: approvers.clone(),
+                min_approvals: *min_approvals,
+                message: message.clone(),
+                approvals: state.store.approvals(job.id).await?,
+                can_approve: me.as_deref().is_some_and(|u| {
+                    may_approve(&job, spec.as_ref().expect("set"), u, role).is_ok()
+                }),
+            }),
+            _ => None,
+        };
+        let downstream = match job.child_run_id {
+            Some(id) => run_ref(&state, id).await,
+            None => None,
+        };
+        let job_steps = steps
+            .iter()
+            .filter(|s| s.job_id == job.id)
+            .cloned()
+            .collect();
+        jobs.push(JobView {
+            needs: spec.as_ref().map(|s| s.needs.clone()).unwrap_or_default(),
+            condition: spec.as_ref().and_then(|s| s.condition.clone()),
+            matrix: spec.as_ref().map(|s| s.matrix.clone()).unwrap_or_default(),
+            retries: spec.as_ref().map_or(0, |s| s.retries),
+            approval,
+            downstream,
+            steps: job_steps,
+            job,
+        });
+    }
+    let upstream = match run.parent_job_id {
+        Some(job) => match state.store.run_job(job).await {
+            Ok(j) => run_ref(&state, j.run_id).await,
+            Err(_) => None,
+        },
+        None => None,
+    };
+    Ok(Json(RunView {
+        run,
+        jobs,
+        steps,
+        upstream,
+    }))
 }
 
 pub async fn cancel_run(
@@ -281,17 +912,104 @@ pub async fn cancel_run(
 ) -> ApiResult<StatusCode> {
     let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
     let run = load_run(&state, &repo, number).await?;
-    let status = state.store.cancel_run(run.id).await.map_err(|e| match e {
+    state.store.cancel_run(run.id).await.map_err(|e| match e {
         StoreError::Conflict => {
             ApiError::new(StatusCode::CONFLICT, "this run has already finished")
         }
         other => other.into(),
     })?;
-    // A queued run is cancelled at once; a running one ends when its runner reports back.
-    if status == RunStatus::Queued {
-        run_finished(&state, run.id).await;
-    }
+    // Jobs that were not running are cancelled already; running ones stop through their runner.
+    advance(&state, run.id).await;
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Runs again the jobs of a finished run that did not succeed.
+pub async fn retry_run(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo, number)): RunPath,
+) -> ApiResult<StatusCode> {
+    let who = require_user(&user)?.id;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let run = load_run(&state, &repo, number).await?;
+    state
+        .store
+        .rerun_unsuccessful(run.id, who)
+        .await
+        .map_err(|e| match e {
+            StoreError::Conflict => ApiError::new(
+                StatusCode::CONFLICT,
+                "only a finished run with unsuccessful jobs can be retried",
+            ),
+            other => other.into(),
+        })?;
+    if let Ok(r) = state.store.run_by_id(run.id).await {
+        super::events::emit_run(&state, &r, "queued").await;
+    }
+    advance(&state, run.id).await;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalInput {
+    approve: bool,
+    #[serde(default)]
+    comment: String,
+}
+
+pub async fn approve_job(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo, number, job_id)): Path<(String, String, i64, i64)>,
+    JsonBody(input): JsonBody<ApprovalInput>,
+) -> ApiResult<StatusCode> {
+    let me = require_user(&user)?.clone();
+    let (role, repo) = load_repo_role(&state, &user, &project, &repo).await?;
+    let run = load_run(&state, &repo, number).await?;
+    let job = state
+        .store
+        .run_job(job_id)
+        .await
+        .ok()
+        .filter(|j| j.run_id == run.id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "job not found"))?;
+    let spec = spec(&job).ok_or_else(|| ApiError::bad_request("the job could not be read"))?;
+    may_approve(&job, &spec, &me.username, role)
+        .map_err(|why| ApiError::new(StatusCode::FORBIDDEN, why))?;
+    if input.comment.len() > 2000 {
+        return Err(ApiError::bad_request(
+            "comments are at most 2000 characters",
+        ));
+    }
+    state
+        .store
+        .add_approval(
+            job.id,
+            me.id,
+            input.approve,
+            input.comment.trim().to_string(),
+        )
+        .await?;
+    let JobKind::Approval { min_approvals, .. } = spec.kind else {
+        unreachable!("checked by may_approve")
+    };
+    let approvals = state.store.approvals(job.id).await?;
+    let decided = if let Some(no) = approvals.iter().find(|a| !a.approved) {
+        Some((JobStatus::Failure, format!("rejected by {}", no.username)))
+    } else if approvals.len() >= min_approvals as usize {
+        Some((JobStatus::Success, String::new()))
+    } else {
+        None
+    };
+    if let Some((to, msg)) = decided {
+        state
+            .store
+            .move_job(job.id, &[JobStatus::Waiting], to, msg)
+            .await?;
+        advance(&state, run.id).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn log_path(state: &AppState, run_id: i64, idx: i64) -> PathBuf {
@@ -300,6 +1018,36 @@ fn log_path(state: &AppState, run_id: i64, idx: i64) -> PathBuf {
         .logs_dir()
         .join(run_id.to_string())
         .join(format!("{idx}.log"))
+}
+
+async fn append_log(state: &AppState, run_id: i64, idx: i64, body: &[u8]) -> ApiResult<()> {
+    let path = log_path(state, run_id, idx);
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    let mut f = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await
+        .map_err(ApiError::internal)?;
+    let size = f.metadata().await.map_err(ApiError::internal)?.len();
+    if size < MAX_LOG_BYTES {
+        let room = (MAX_LOG_BYTES - size) as usize;
+        if body.len() <= room {
+            f.write_all(body).await.map_err(ApiError::internal)?;
+        } else {
+            f.write_all(&body[..room])
+                .await
+                .map_err(ApiError::internal)?;
+            f.write_all(b"\n[log truncated: the 10 MiB limit for a step was reached]\n")
+                .await
+                .map_err(ApiError::internal)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -359,6 +1107,223 @@ pub async fn step_log(
         next_offset,
         complete,
     }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Schedules
+
+pub async fn list_schedules(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo)): RepoPath,
+) -> ApiResult<Json<Vec<PipelineSchedule>>> {
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    Ok(Json(state.store.schedules(repo.id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleInput {
+    name: String,
+    cron: String,
+    branch: String,
+    #[serde(default = "yes")]
+    active: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn schedule_fields(input: ScheduleInput) -> ApiResult<ScheduleFields> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() || name.len() > 60 {
+        return Err(ApiError::bad_request("name must be 1-60 characters"));
+    }
+    let schedule = Schedule::parse(&input.cron).map_err(ApiError::bad_request)?;
+    if !valid_branch(&input.branch) {
+        return Err(ApiError::bad_request("invalid branch name"));
+    }
+    let next_run_at = if input.active {
+        Some(
+            schedule
+                .next_after(now_millis())
+                .ok_or_else(|| ApiError::bad_request("that schedule never comes due"))?,
+        )
+    } else {
+        None
+    };
+    Ok(ScheduleFields {
+        name,
+        cron: input.cron.trim().to_string(),
+        branch: input.branch,
+        active: input.active,
+        next_run_at,
+    })
+}
+
+fn schedule_error(e: StoreError) -> ApiError {
+    match e {
+        StoreError::Conflict => {
+            ApiError::new(StatusCode::CONFLICT, "a schedule with that name exists")
+        }
+        StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "schedule not found"),
+        other => other.into(),
+    }
+}
+
+pub async fn create_schedule(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo)): RepoPath,
+    JsonBody(input): JsonBody<ScheduleInput>,
+) -> ApiResult<(StatusCode, Json<PipelineSchedule>)> {
+    let me = require_user(&user)?.id;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let fields = schedule_fields(input)?;
+    let s = state
+        .store
+        .create_schedule(repo.id, fields, me)
+        .await
+        .map_err(schedule_error)?;
+    Ok((StatusCode::CREATED, Json(s)))
+}
+
+pub async fn update_schedule(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo, id)): Path<(String, String, i64)>,
+    JsonBody(input): JsonBody<ScheduleInput>,
+) -> ApiResult<Json<PipelineSchedule>> {
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let fields = schedule_fields(input)?;
+    Ok(Json(
+        state
+            .store
+            .update_schedule(repo.id, id, fields)
+            .await
+            .map_err(schedule_error)?,
+    ))
+}
+
+pub async fn delete_schedule(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo, id)): Path<(String, String, i64)>,
+) -> ApiResult<StatusCode> {
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    state
+        .store
+        .delete_schedule(repo.id, id)
+        .await
+        .map_err(schedule_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Runs a schedule now, without changing when it runs next.
+pub async fn run_schedule(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((project, repo, id)): Path<(String, String, i64)>,
+) -> ApiResult<(StatusCode, Json<Run>)> {
+    let me = require_user(&user)?.id;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let schedule = state
+        .store
+        .schedule(repo.id, id)
+        .await
+        .map_err(schedule_error)?;
+    let sha = branch_sha(&state, &repo, &schedule.branch).await?;
+    let run = trigger(
+        &state,
+        &repo,
+        &sha,
+        &schedule.branch,
+        Trigger::Schedule,
+        Some(me),
+    )
+    .await?
+    .ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "{} has no pipeline that runs on a schedule",
+            schedule.branch
+        ))
+    })?;
+    state
+        .store
+        .record_schedule_run(schedule.id, Some(run.id), None, schedule.next_run_at)
+        .await?;
+    Ok((StatusCode::CREATED, Json(run)))
+}
+
+async fn run_due_schedules(state: &AppState) -> ApiResult<()> {
+    for s in state.store.due_schedules(now_millis()).await? {
+        let next = Schedule::parse(&s.cron)
+            .ok()
+            .and_then(|c| c.next_after(now_millis()));
+        let repo = state.store.repo(s.repo_id).await?;
+        let outcome = match state.git.branch_sha(repo.id, &s.branch).await {
+            Ok(sha) => {
+                match trigger(state, &repo, &sha, &s.branch, Trigger::Schedule, None).await {
+                    Ok(Some(run)) => Ok(run.id),
+                    Ok(None) => Err(format!(
+                        "{} has no pipeline that runs on a schedule",
+                        s.branch
+                    )),
+                    Err(e) => Err(e.message().to_string()),
+                }
+            }
+            Err(GitError::NotFound) => Err(format!("branch {:?} does not exist", s.branch)),
+            Err(e) => Err(e.to_string()),
+        };
+        let (run, error) = match outcome {
+            Ok(id) => (Some(id), None),
+            Err(e) => (None, Some(e)),
+        };
+        state
+            .store
+            .record_schedule_run(s.id, run, error, next)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Background work: fails jobs whose runner went quiet, and starts scheduled runs.
+pub async fn maintenance(state: AppState) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    loop {
+        tick.tick().await;
+        match state
+            .store
+            .expire_stale_jobs(now_millis() - RUNNER_SILENCE_LIMIT_MS)
+            .await
+        {
+            Ok(ids) => {
+                for id in ids {
+                    if let Ok(job) = state.store.run_job(id).await
+                        && let Ok(run) = state.store.run_by_id(job.run_id).await
+                    {
+                        tracing::warn!(run_id = run.id, job = %job.name, "runner stopped responding");
+                        if let Err(e) = job_ended(
+                            &state,
+                            &run,
+                            &job,
+                            JobStatus::Error,
+                            "the runner stopped responding".into(),
+                        )
+                        .await
+                        {
+                            tracing::error!("expire job: {e:?}");
+                        }
+                    }
+                }
+            }
+            Err(e) => tracing::error!("expire stale jobs: {e}"),
+        }
+        if let Err(e) = run_due_schedules(&state).await {
+            tracing::error!("scheduled runs: {e:?}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -426,14 +1391,6 @@ pub async fn delete_secret(
             other => other.into(),
         })?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// After a run ends: tells webhooks and moves the merge queue along.
-pub async fn run_finished(state: &AppState, run_id: i64) {
-    if let Ok(run) = state.store.run_by_id(run_id).await {
-        super::events::emit_run(state, &run, "completed").await;
-        super::review::nudge(state, run.repo_id);
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -521,12 +1478,12 @@ fn unauthorized() -> ApiError {
     ApiError::new(StatusCode::UNAUTHORIZED, "invalid runner credentials")
 }
 
-/// The run a job token belongs to, while that run is still running.
-async fn job_run(state: &AppState, headers: &HeaderMap) -> ApiResult<Run> {
+/// The job a job token belongs to, while it is running, and its run.
+async fn job_run(state: &AppState, headers: &HeaderMap) -> ApiResult<(Run, RunJob)> {
     let token = bearer(headers, JOB_TOKEN_PREFIX).ok_or_else(unauthorized)?;
     state
         .store
-        .run_by_job_token(hash_token(&token))
+        .job_by_token(hash_token(&token))
         .await
         .map_err(|e| match e {
             StoreError::NotFound => unauthorized(),
@@ -536,13 +1493,17 @@ async fn job_run(state: &AppState, headers: &HeaderMap) -> ApiResult<Run> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Job {
+pub struct ClaimedJob {
     job_token: String,
     run_number: i64,
+    job_name: String,
+    attempt: i64,
     repo: String,
     commit_sha: String,
     branch: String,
     timeout_minutes: u32,
+    /// A file the job writes whose jobs join the run; send it to `/job/generated`.
+    generate: Option<String>,
     steps: Vec<JobStep>,
 }
 
@@ -557,7 +1518,7 @@ pub struct JobStep {
     secrets: BTreeMap<String, String>,
 }
 
-/// Gives a runner the next queued run, waiting up to 25 seconds for one to appear.
+/// Gives a runner the next queued job, waiting up to 25 seconds for one to appear.
 pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let token = bearer(&headers, RUNNER_TOKEN_PREFIX).ok_or_else(unauthorized)?;
     let runner = state
@@ -571,26 +1532,31 @@ pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 
     let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
     loop {
-        // Register interest before checking, so a run queued in between is not missed.
+        // Register interest before checking, so a job queued in between is not missed.
         let notified = state.run_queued.notified();
         let (job_token, job_hash) = new_token(JOB_TOKEN_PREFIX);
-        if let Some(run) = state.store.claim_run(runner.id, job_hash).await? {
-            // A registry password for this run only, so steps can push images to the project.
+        if let Some((run, job)) = state.store.claim_job(runner.id, job_hash).await? {
+            // A registry password for this job only, so steps can push images to the project.
             let (registry_token, registry_hash) = new_token(super::registry::REGISTRY_TOKEN_PREFIX);
             state
                 .store
-                .set_registry_token(run.id, registry_hash)
+                .set_registry_token(job.id, registry_hash)
                 .await?;
-            return match build_job(&state, &run, job_token, registry_token).await {
-                Ok(job) => Ok(Json(job).into_response()),
+            return match build_job(&state, &run, &job, job_token, registry_token).await {
+                Ok(claimed) => Ok(Json(claimed).into_response()),
                 Err(e) => {
-                    // The run cannot be executed (e.g. a secret no longer decrypts): fail it
+                    // The job cannot be executed (e.g. a secret no longer decrypts): fail it
                     // rather than leaving it stuck.
                     let _ = state
                         .store
-                        .finish_run(run.id, RunStatus::Error, format!("{e:?}"))
+                        .move_job(
+                            job.id,
+                            &[JobStatus::Running],
+                            JobStatus::Error,
+                            e.message().to_string(),
+                        )
                         .await;
-                    run_finished(&state, run.id).await;
+                    advance(&state, run.id).await;
                     Err(e)
                 }
             };
@@ -604,16 +1570,16 @@ pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 async fn build_job(
     state: &AppState,
     run: &Run,
+    job: &RunJob,
     job_token: String,
     registry_token: String,
-) -> ApiResult<Job> {
-    let pipeline: Pipeline = serde_json::from_str(&run.config).map_err(ApiError::internal)?;
+) -> ApiResult<ClaimedJob> {
+    let spec = spec(job).ok_or_else(|| ApiError::bad_request("the job could not be read"))?;
+    let JobKind::Steps { steps, generate } = spec.kind else {
+        return Err(ApiError::bad_request("this job has no steps to run"));
+    };
     let project_id = state.store.repo_project_id(run.repo_id).await?;
-    let wanted: Vec<String> = pipeline
-        .steps
-        .iter()
-        .flat_map(|s| s.secrets.clone())
-        .collect();
+    let wanted: Vec<String> = steps.iter().flat_map(|s| s.secrets.clone()).collect();
     let mut values: HashMap<String, String> = HashMap::new();
     for (name, sealed) in state.store.secret_values(project_id, wanted).await? {
         let plain = state
@@ -622,10 +1588,10 @@ async fn build_job(
             .map_err(ApiError::internal)?;
         values.insert(name, String::from_utf8_lossy(&plain).into_owned());
     }
-    let repo_label = repo_label(state, run.repo_id).await?;
+    let repo_label = state.store.repo_label(run.repo_id).await?;
 
-    let mut steps = Vec::new();
-    for s in pipeline.steps {
+    let mut out = Vec::new();
+    for s in steps {
         let mut secrets = BTreeMap::new();
         for name in &s.secrets {
             let value = values.get(name).ok_or_else(|| {
@@ -657,13 +1623,21 @@ async fn build_job(
         env.insert("BYTEWHARF_BRANCH".into(), run.branch.clone());
         env.insert("BYTEWHARF_RUN".into(), run.number.to_string());
         env.insert("BYTEWHARF_EVENT".into(), run.event.clone());
+        env.insert("BYTEWHARF_JOB".into(), job.name.clone());
+        env.insert("BYTEWHARF_JOB_ATTEMPT".into(), job.attempt.to_string());
+        for (k, v) in &spec.matrix {
+            env.insert(
+                format!("BYTEWHARF_MATRIX_{}", k.to_ascii_uppercase()),
+                v.clone(),
+            );
+        }
         if let Some(n) = run.pr_number {
             env.insert("BYTEWHARF_PULL_REQUEST".into(), n.to_string());
         }
         if let Some(p) = &run.payload {
             env.insert("BYTEWHARF_TRIGGER_PAYLOAD".into(), p.clone());
         }
-        steps.push(JobStep {
+        out.push(JobStep {
             name: s.name,
             image: s.image,
             run: s.run,
@@ -671,24 +1645,23 @@ async fn build_job(
             secrets,
         });
     }
-    Ok(Job {
+    Ok(ClaimedJob {
         job_token,
         run_number: run.number,
+        job_name: job.name.clone(),
+        attempt: job.attempt,
         repo: repo_label,
         commit_sha: run.commit_sha.clone(),
         branch: run.branch.clone(),
-        timeout_minutes: pipeline.timeout_minutes,
-        steps,
+        timeout_minutes: spec.timeout_minutes,
+        generate,
+        steps: out,
     })
-}
-
-async fn repo_label(state: &AppState, repo_id: i64) -> ApiResult<String> {
-    state.store.repo_label(repo_id).await.map_err(Into::into)
 }
 
 /// The commit's files, as a tar archive.
 pub async fn job_source(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
-    let run = job_run(&state, &headers).await?;
+    let (run, _) = job_run(&state, &headers).await?;
     let body: Body = state.git.archive(run.repo_id, &run.commit_sha)?;
     Ok(([(header::CONTENT_TYPE, "application/x-tar")], body).into_response())
 }
@@ -703,18 +1676,31 @@ pub async fn job_heartbeat(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> ApiResult<Json<Control>> {
-    let run = job_run(&state, &headers).await?;
+    let (_, job) = job_run(&state, &headers).await?;
     Ok(Json(Control {
-        cancel: state.store.heartbeat(run.id).await?,
+        cancel: state.store.heartbeat(job.id).await?,
     }))
+}
+
+/// The run-wide index of the job's `local`-th step.
+async fn step_idx(state: &AppState, job: &RunJob, local: i64) -> ApiResult<i64> {
+    state
+        .store
+        .step_index(job.id, local)
+        .await
+        .map_err(|e| match e {
+            StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "no such step"),
+            other => other.into(),
+        })
 }
 
 pub async fn job_step_start(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(idx): Path<i64>,
+    Path(local): Path<i64>,
 ) -> ApiResult<Json<Control>> {
-    let run = job_run(&state, &headers).await?;
+    let (run, job) = job_run(&state, &headers).await?;
+    let idx = step_idx(&state, &job, local).await?;
     state
         .store
         .start_step(run.id, idx)
@@ -726,7 +1712,7 @@ pub async fn job_step_start(
             other => other.into(),
         })?;
     Ok(Json(Control {
-        cancel: state.store.heartbeat(run.id).await?,
+        cancel: state.store.heartbeat(job.id).await?,
     }))
 }
 
@@ -734,16 +1720,17 @@ pub async fn job_step_start(
 pub async fn job_step_log(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(idx): Path<i64>,
+    Path(local): Path<i64>,
     body: Bytes,
 ) -> ApiResult<Json<Control>> {
-    let run = job_run(&state, &headers).await?;
+    let (run, job) = job_run(&state, &headers).await?;
     if body.len() > 1 << 20 {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "send logs in pieces of at most 1 MiB",
         ));
     }
+    let idx = step_idx(&state, &job, local).await?;
     let steps = state.store.run_steps(run.id).await?;
     if !steps.iter().any(|s| s.idx == idx && s.status == "running") {
         return Err(ApiError::new(
@@ -751,34 +1738,9 @@ pub async fn job_step_log(
             "that step is not running",
         ));
     }
-    let path = log_path(&state, run.id, idx);
-    if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(ApiError::internal)?;
-    }
-    let mut f = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .await
-        .map_err(ApiError::internal)?;
-    let size = f.metadata().await.map_err(ApiError::internal)?.len();
-    if size < MAX_LOG_BYTES {
-        let room = (MAX_LOG_BYTES - size) as usize;
-        if body.len() <= room {
-            f.write_all(&body).await.map_err(ApiError::internal)?;
-        } else {
-            f.write_all(&body[..room])
-                .await
-                .map_err(ApiError::internal)?;
-            f.write_all(b"\n[log truncated: the 10 MiB limit for a step was reached]\n")
-                .await
-                .map_err(ApiError::internal)?;
-        }
-    }
+    append_log(&state, run.id, idx, &body).await?;
     Ok(Json(Control {
-        cancel: state.store.heartbeat(run.id).await?,
+        cancel: state.store.heartbeat(job.id).await?,
     }))
 }
 
@@ -793,10 +1755,10 @@ pub struct StepResult {
 pub async fn job_step_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(idx): Path<i64>,
+    Path(local): Path<i64>,
     JsonBody(input): JsonBody<StepResult>,
 ) -> ApiResult<Json<Control>> {
-    let run = job_run(&state, &headers).await?;
+    let (run, job) = job_run(&state, &headers).await?;
     let status = match input.status.as_str() {
         "success" => "success",
         "failure" => "failure",
@@ -807,6 +1769,7 @@ pub async fn job_step_finish(
             ));
         }
     };
+    let idx = step_idx(&state, &job, local).await?;
     state
         .store
         .finish_step(run.id, idx, status, input.exit_code)
@@ -818,8 +1781,94 @@ pub async fn job_step_finish(
             other => other.into(),
         })?;
     Ok(Json(Control {
-        cancel: state.store.heartbeat(run.id).await?,
+        cancel: state.store.heartbeat(job.id).await?,
     }))
+}
+
+/// Adds the jobs of the file a job generated to its run.
+pub async fn job_generated(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let (run, job) = job_run(&state, &headers).await?;
+    let spec = spec(&job).ok_or_else(|| ApiError::bad_request("the job could not be read"))?;
+    if !matches!(
+        spec.kind,
+        JobKind::Steps {
+            generate: Some(_),
+            ..
+        }
+    ) {
+        return Err(ApiError::bad_request("this job does not generate jobs"));
+    }
+    if body.len() > 64 * 1024 {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a generated pipeline is at most 64 KiB",
+        ));
+    }
+    let text = std::str::from_utf8(&body)
+        .map_err(|_| ApiError::bad_request("the generated pipeline is not UTF-8 text"))?;
+    let existing_jobs = state.store.run_jobs(run.id).await?;
+    let existing: BTreeSet<String> = existing_jobs.iter().map(|j| j.group.clone()).collect();
+    let repo = state.store.repo(run.repo_id).await?;
+    let mut loader = RepoLoader {
+        state: &state,
+        repo: &repo,
+        sha: &run.commit_sha,
+        loaded: 0,
+    };
+    let mut jobs =
+        match pipeline::parse_fragment(text, spec.timeout_minutes, &existing, &mut loader).await {
+            Ok(j) => j,
+            // A retried generator sends the same file again: its jobs are already there.
+            Err(e) if e.contains("defined twice") => {
+                let names: Option<Vec<String>> =
+                    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("jobs")?.as_mapping().map(|m| {
+                                m.keys()
+                                    .filter_map(|k| k.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                        });
+                let ours = |name: &String| {
+                    existing_jobs.iter().any(|j| {
+                        &j.group == name && spec_needs(j).is_some_and(|n| n.contains(&job.group))
+                    })
+                };
+                if names.is_some_and(|n| !n.is_empty() && n.iter().all(ours)) {
+                    return Ok(StatusCode::NO_CONTENT);
+                }
+                return Err(ApiError::bad_request(e));
+            }
+            Err(e) => return Err(ApiError::bad_request(e)),
+        };
+    if existing_jobs.len() + jobs.len() > MAX_JOBS {
+        return Err(ApiError::bad_request(format!(
+            "a run has at most {MAX_JOBS} jobs"
+        )));
+    }
+    // Generated jobs start after the job that generated them.
+    for j in &mut jobs {
+        if !j.needs.contains(&job.group) {
+            j.needs.push(job.group.clone());
+        }
+    }
+    state
+        .store
+        .add_jobs(run.id, new_jobs(&jobs))
+        .await
+        .map_err(|e| match e {
+            StoreError::Conflict => ApiError::new(
+                StatusCode::CONFLICT,
+                "the run has finished or a job name is taken",
+            ),
+            other => other.into(),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -836,9 +1885,12 @@ pub async fn job_finish(
     headers: HeaderMap,
     JsonBody(input): JsonBody<RunResult>,
 ) -> ApiResult<StatusCode> {
-    let run = job_run(&state, &headers).await?;
-    let mut status = match RunStatus::parse(&input.status) {
-        Some(s) if s.is_finished() => s,
+    let (run, job) = job_run(&state, &headers).await?;
+    let mut status = match input.status.as_str() {
+        "success" => JobStatus::Success,
+        "failure" => JobStatus::Failure,
+        "cancelled" => JobStatus::Cancelled,
+        "error" => JobStatus::Error,
         _ => {
             return Err(ApiError::bad_request(
                 "status must be success, failure, cancelled or error",
@@ -847,20 +1899,14 @@ pub async fn job_finish(
     };
     // Do not trust a runner's "success" over its own step reports.
     let steps = state.store.run_steps(run.id).await?;
-    if status == RunStatus::Success && steps.iter().any(|s| s.status != "success") {
-        status = RunStatus::Failure;
+    if status == JobStatus::Success
+        && steps
+            .iter()
+            .any(|s| s.job_id == job.id && s.status != "success")
+    {
+        status = JobStatus::Failure;
     }
     let error: String = input.error.chars().take(2000).collect();
-    state
-        .store
-        .finish_run(run.id, status, error)
-        .await
-        .map_err(|e| match e {
-            StoreError::Conflict => {
-                ApiError::new(StatusCode::CONFLICT, "this run has already finished")
-            }
-            other => other.into(),
-        })?;
-    run_finished(&state, run.id).await;
+    job_ended(&state, &run, &job, status, error).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Card, Code, Group, Loader, Select, Stack, Text, Title, UnstyledButton } from '@mantine/core'
+import { Alert, Anchor, Badge, Button, Card, Code, Group, Loader, ScrollArea, Select, Stack, Text, TextInput, Title, UnstyledButton } from '@mantine/core'
 import {
   IconAlertTriangle,
   IconBan,
@@ -6,14 +6,17 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCircleDashed,
+  IconClock,
+  IconHandStop,
   IconPlayerPlay,
+  IconRefresh,
   IconX,
 } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
-import { api, ApiError, type Repo, type Run, type RunStatus, type RunStep } from '../api'
+import { api, ApiError, type JobStatus, type Repo, type Run, type RunJob, type RunRef, type RunStatus, type RunStep, type RunView } from '../api'
 import { PageState } from '../components/PageState'
 import { timeAgo } from './RepoPage'
 
@@ -63,8 +66,22 @@ function duration(from: number | null, to: number | null) {
 }
 
 function eventLabel(r: Run) {
-  if (r.event === 'pull_request') return `pull request #${r.prNumber}`
-  return r.event === 'manual' ? `started by ${r.triggeredBy ?? 'someone'}` : `push by ${r.triggeredBy ?? 'someone'}`
+  switch (r.event) {
+    case 'pull_request':
+      return `pull request #${r.prNumber}`
+    case 'manual':
+      return `started by ${r.triggeredBy ?? 'someone'}`
+    case 'merge_queue':
+      return `merge queue for #${r.prNumber}`
+    case 'webhook':
+      return 'trigger URL'
+    case 'schedule':
+      return 'schedule'
+    case 'pipeline':
+      return 'upstream pipeline'
+    default:
+      return `push by ${r.triggeredBy ?? 'someone'}`
+  }
 }
 
 function useCanWrite(project: string) {
@@ -183,70 +200,267 @@ export function RunDetail({ repo, number }: { repo: Repo; number: number }) {
     refetchInterval: (q) => (q.state.data && !active(q.state.data.status) ? false : 1500),
   })
   const canWrite = useCanWrite(repo.project)
-  const cancel = useMutation({
-    mutationFn: () => api.cancelRun(repo.project, repo.slug, number),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['run', repo.project, repo.slug, number] }),
-  })
+  const refresh = () => qc.invalidateQueries({ queryKey: ['run', repo.project, repo.slug, number] })
+  const cancel = useMutation({ mutationFn: () => api.cancelRun(repo.project, repo.slug, number), onSuccess: refresh })
+  const retry = useMutation({ mutationFn: () => api.retryRun(repo.project, repo.slug, number), onSuccess: refresh })
+  const [selected, setSelected] = useState<number | null>(null)
 
   return (
     <PageState query={run}>
-      {(r) => (
-        <Stack>
-          <Group justify="space-between" align="flex-start">
-            <div>
-              <Group gap="sm">
-                <Title order={3}>
-                  Run #{r.number}
-                </Title>
-                <RunBadge status={r.status} />
-              </Group>
-              <Text size="sm" c="dimmed" mt={4}>
-                <Code>{r.commitSha.slice(0, 10)}</Code> on <b>{r.branch}</b> · {eventLabel(r)} · {timeAgo(r.createdAt)}
-                {r.runner && ` · runner ${r.runner}`}
-                {r.startedAt && ` · ${duration(r.startedAt, r.finishedAt)}`}
-              </Text>
-              {r.prNumber && (
-                <Text size="sm" mt={4}>
-                  <Anchor component={Link} to={`${base}/pulls/${r.prNumber}`}>
-                    View pull request #{r.prNumber}
-                  </Anchor>
+      {(r) => {
+        const job = r.jobs.find((j) => j.id === selected) ?? pickJob(r.jobs)
+        return (
+          <Stack>
+            <Group justify="space-between" align="flex-start">
+              <div>
+                <Group gap="sm">
+                  <Title order={3}>Run #{r.number}</Title>
+                  <RunBadge status={r.status} />
+                </Group>
+                <Text size="sm" c="dimmed" mt={4}>
+                  <Code>{r.commitSha.slice(0, 10)}</Code> on <b>{r.branch}</b> · {eventLabel(r)} · {timeAgo(r.createdAt)}
+                  {r.startedAt && ` · ${duration(r.startedAt, r.finishedAt)}`}
                 </Text>
+                {r.prNumber && (
+                  <Text size="sm" mt={4}>
+                    <Anchor component={Link} to={`${base}/pulls/${r.prNumber}`}>
+                      View pull request #{r.prNumber}
+                    </Anchor>
+                  </Text>
+                )}
+                {r.upstream && (
+                  <Text size="sm" mt={4}>
+                    Started by <RunLink run={r.upstream} />
+                  </Text>
+                )}
+              </div>
+              {canWrite && (
+                <Group gap="xs">
+                  {active(r.status) && (
+                    <Button
+                      variant="default"
+                      color="red"
+                      leftSection={<IconBan size={16} />}
+                      loading={cancel.isPending}
+                      disabled={r.cancelRequested}
+                      onClick={() => cancel.mutate()}
+                    >
+                      {r.cancelRequested ? 'Cancelling…' : 'Cancel run'}
+                    </Button>
+                  )}
+                  {!active(r.status) && r.status !== 'success' && r.jobs.length > 0 && (
+                    <Button variant="default" leftSection={<IconRefresh size={16} />} loading={retry.isPending} onClick={() => retry.mutate()}>
+                      Retry failed jobs
+                    </Button>
+                  )}
+                </Group>
               )}
-            </div>
-            {canWrite && active(r.status) && (
-              <Button
-                variant="default"
-                color="red"
-                leftSection={<IconBan size={16} />}
-                loading={cancel.isPending}
-                disabled={r.cancelRequested}
-                onClick={() => cancel.mutate()}
-              >
-                {r.cancelRequested ? 'Cancelling…' : 'Cancel run'}
-              </Button>
+            </Group>
+            {(cancel.error || retry.error) && <Alert color="red">{(cancel.error ?? retry.error)?.message}</Alert>}
+            {r.error && (
+              <Alert color="orange" icon={<IconAlertTriangle />} title="The run could not complete">
+                <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>
+                  {r.error}
+                </Text>
+              </Alert>
             )}
-          </Group>
-          {cancel.error && <Alert color="red">{cancel.error.message}</Alert>}
-          {r.error && (
-            <Alert color="orange" icon={<IconAlertTriangle />} title="The run could not complete">
-              <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>
-                {r.error}
-              </Text>
-            </Alert>
-          )}
-          {r.status === 'queued' && (
-            <Text size="sm" c="dimmed">
-              Waiting for a runner to pick this up.
+            {r.jobs.length > 1 && <JobGraph jobs={r.jobs} selected={job?.id ?? null} onSelect={setSelected} />}
+            {job && <JobPanel repo={repo} run={r} job={job} onChange={refresh} />}
+          </Stack>
+        )
+      }}
+    </PageState>
+  )
+}
+
+/** The job to show first: one that needs attention, else the first. */
+function pickJob(jobs: RunJob[]) {
+  return (
+    jobs.find((j) => j.status === 'waiting' && j.approval?.canApprove) ??
+    jobs.find((j) => j.status === 'failure' || j.status === 'error') ??
+    jobs.find((j) => j.status === 'running') ??
+    jobs[0]
+  )
+}
+
+function RunLink({ run }: { run: RunRef }) {
+  return (
+    <Anchor component={Link} to={`/${run.repo}/pipelines/${run.number}`}>
+      {run.repo} #{run.number}
+    </Anchor>
+  )
+}
+
+/** Jobs in columns: each column holds the jobs whose needs are all in earlier columns. */
+function JobGraph({ jobs, selected, onSelect }: { jobs: RunJob[]; selected: number | null; onSelect: (id: number) => void }) {
+  const depth = new Map<string, number>()
+  const groupNeeds = new Map(jobs.map((j) => [j.group, j.needs]))
+  const depthOf = (g: string, seen: Set<string> = new Set()): number => {
+    if (depth.has(g)) return depth.get(g)!
+    if (seen.has(g)) return 0
+    seen.add(g)
+    const d = Math.max(-1, ...(groupNeeds.get(g) ?? []).map((n) => depthOf(n, seen))) + 1
+    depth.set(g, d)
+    return d
+  }
+  const columns: RunJob[][] = []
+  for (const j of jobs) {
+    const d = depthOf(j.group)
+    ;(columns[d] ??= []).push(j)
+  }
+  return (
+    <ScrollArea type="auto">
+      <Group align="flex-start" wrap="nowrap" gap="lg" pb="xs">
+        {columns.map((col, i) => (
+          <Stack key={i} gap={6} miw={190}>
+            <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
+              {i === 0 ? 'Start' : `Stage ${i + 1}`}
             </Text>
-          )}
-          <Stack gap="xs">
-            {r.steps.map((s) => (
-              <StepPanel key={s.idx} repo={repo} run={number} step={s} />
+            {col.map((j) => (
+              <UnstyledButton
+                key={j.id}
+                onClick={() => onSelect(j.id)}
+                className="job-node"
+                data-selected={j.id === selected || undefined}
+                aria-label={`Job ${j.name}`}
+              >
+                <Group gap={8} wrap="nowrap">
+                  <JobIcon job={j} />
+                  <div style={{ minWidth: 0 }}>
+                    <Text size="sm" fw={600} truncate>
+                      {j.name}
+                    </Text>
+                    <Text size="xs" c="dimmed" truncate>
+                      {JOB_LABEL[j.status]}
+                      {j.attempt > 1 && ` · attempt ${j.attempt}`}
+                      {j.startedAt && j.kind === 'steps' && ` · ${duration(j.startedAt, j.finishedAt)}`}
+                    </Text>
+                  </div>
+                </Group>
+              </UnstyledButton>
             ))}
           </Stack>
-        </Stack>
+        ))}
+      </Group>
+    </ScrollArea>
+  )
+}
+
+const JOB_LABEL: Record<JobStatus, string> = {
+  pending: 'Waiting for needs',
+  queued: 'Queued',
+  running: 'Running',
+  waiting: 'Waiting',
+  success: 'Passed',
+  failure: 'Failed',
+  cancelled: 'Cancelled',
+  skipped: 'Skipped',
+  error: 'Error',
+}
+
+function JobIcon({ job }: { job: RunJob }) {
+  if (job.status === 'waiting') {
+    return job.kind === 'approval' ? (
+      <IconHandStop size={16} color="var(--mantine-color-yellow-7)" />
+    ) : (
+      <Loader size={14} color="violet" />
+    )
+  }
+  if (job.status === 'queued') return <IconClock size={16} color="var(--mantine-color-gray-6)" />
+  if (job.status === 'pending') return <IconCircleDashed size={16} color="var(--mantine-color-gray-5)" />
+  return <StatusIcon status={job.status as RunStep['status']} />
+}
+
+function JobPanel({ repo, run, job, onChange }: { repo: Repo; run: RunView; job: RunJob; onChange: () => void }) {
+  const [comment, setComment] = useState('')
+  const decide = useMutation({
+    mutationFn: (approve: boolean) => api.approveJob(repo.project, repo.slug, run.number, job.id, approve, comment),
+    onSuccess: () => {
+      setComment('')
+      onChange()
+    },
+  })
+  const facts = [
+    job.needs.length > 0 && `needs ${job.needs.join(', ')}`,
+    job.if && `if ${job.if}`,
+    job.retries > 0 && `retries up to ${job.retries}×`,
+    job.runner && `runner ${job.runner}`,
+  ].filter(Boolean)
+  return (
+    <Stack gap="xs">
+      <Group gap="sm">
+        <JobIcon job={job} />
+        <Title order={4}>{job.name}</Title>
+        <Badge variant="light" color="gray">
+          {JOB_LABEL[job.status]}
+        </Badge>
+        {job.attempt > 1 && <Badge variant="outline">attempt {job.attempt}</Badge>}
+      </Group>
+      {facts.length > 0 && (
+        <Text size="xs" c="dimmed">
+          {facts.join(' · ')}
+        </Text>
       )}
-    </PageState>
+      {job.error && (
+        <Text size="sm" c="red">
+          {job.error}
+        </Text>
+      )}
+      {job.approval && (
+        <Card withBorder>
+          <Stack gap="xs">
+            <Text fw={600}>{job.approval.message || 'This job needs approval to continue.'}</Text>
+            <Text size="sm" c="dimmed">
+              {job.approval.minApprovals} approval{job.approval.minApprovals === 1 ? '' : 's'} needed
+              {job.approval.approvers.length > 0 ? ` from ${job.approval.approvers.join(', ')}` : ' from project writers'}.
+            </Text>
+            {job.approval.approvals.map((a) => (
+              <Text key={a.username} size="sm" c={a.approved ? 'teal' : 'red'}>
+                {a.approved ? <IconCheck size={14} /> : <IconX size={14} />} {a.username} {a.approved ? 'approved' : 'rejected'}{' '}
+                {timeAgo(a.createdAt)}
+                {a.comment && `: ${a.comment}`}
+              </Text>
+            ))}
+            {job.approval.canApprove && (
+              <Group align="flex-end">
+                <TextInput
+                  placeholder="Comment (optional)"
+                  value={comment}
+                  onChange={(e) => setComment(e.currentTarget.value)}
+                  style={{ flex: 1 }}
+                />
+                <Button color="teal" loading={decide.isPending && decide.variables} onClick={() => decide.mutate(true)}>
+                  Approve
+                </Button>
+                <Button color="red" variant="light" loading={decide.isPending && !decide.variables} onClick={() => decide.mutate(false)}>
+                  Reject
+                </Button>
+              </Group>
+            )}
+            {decide.error && (
+              <Text size="sm" c="red">
+                {decide.error.message}
+              </Text>
+            )}
+          </Stack>
+        </Card>
+      )}
+      {job.downstream && (
+        <Text size="sm">
+          Started <RunLink run={job.downstream} /> <RunBadge status={job.downstream.status} />
+        </Text>
+      )}
+      {job.kind === 'steps' && job.status === 'queued' && (
+        <Text size="sm" c="dimmed">
+          Waiting for a runner to pick this up.
+        </Text>
+      )}
+      <Stack gap="xs">
+        {job.steps.map((s) => (
+          <StepPanel key={`${s.idx}-${job.attempt}`} repo={repo} run={run.number} step={s} />
+        ))}
+      </Stack>
+    </Stack>
   )
 }
 

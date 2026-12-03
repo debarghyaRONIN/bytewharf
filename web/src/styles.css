@@ -147,3 +147,18 @@ pre,
     opacity: 0;
   }
 }
+
+.job-node {
+  display: block;
+  padding: 8px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-body);
+}
+.job-node:hover {
+  border-color: var(--mantine-color-blue-4);
+}
+.job-node[data-selected] {
+  border-color: var(--mantine-color-blue-6);
+  box-shadow: 0 0 0 1px var(--mantine-color-blue-6);
+}

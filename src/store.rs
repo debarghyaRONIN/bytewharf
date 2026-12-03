@@ -100,6 +100,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0008_review_and_events",
         include_str!("../migrations/0008_review_and_events.sql"),
     ),
+    (
+        "0009_pipeline_model",
+        include_str!("../migrations/0009_pipeline_model.sql"),
+    ),
 ];
 
 #[derive(Clone)]

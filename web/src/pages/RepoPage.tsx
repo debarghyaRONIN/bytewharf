@@ -144,7 +144,7 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
             Mirrors
           </Tabs.Tab>
           <Tabs.Tab value="automation" leftSection={<IconStack2 size={16} />}>
-            Queue &amp; triggers
+            Automation
           </Tabs.Tab>
         </Tabs.List>
       </Tabs>

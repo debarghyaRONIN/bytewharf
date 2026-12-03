@@ -1,7 +1,7 @@
-//! `bytewharf-runner`: claims pipeline runs from a Bytewharf server and executes their steps in
-//! Docker containers.
+//! `bytewharf-runner`: claims pipeline jobs from a Bytewharf server and executes their steps in
+//! Docker containers, several at once when `BYTEWHARF_RUNNER_CONCURRENCY` allows.
 //!
-//! Each run gets a fresh Docker volume as its workspace, filled with the commit's files through
+//! Each job gets a fresh Docker volume as its workspace, filled with the commit's files through
 //! `docker cp`, so nothing on the host is shared with the build. Steps run unprivileged with
 //! `no-new-privileges`, never with the Docker socket. Secret values reach the container through
 //! the Docker CLI's environment (not its command line) and are masked in uploaded logs.
@@ -33,6 +33,8 @@ pub struct RunnerConfig {
     pub memory: Option<String>,
     /// Optional `--cpus` limit for step containers, e.g. "2".
     pub cpus: Option<String>,
+    /// How many jobs to run at the same time.
+    pub concurrency: usize,
 }
 
 impl RunnerConfig {
@@ -52,6 +54,14 @@ impl RunnerConfig {
             docker: env("BYTEWHARF_DOCKER").unwrap_or_else(|| "docker".into()),
             memory: env("BYTEWHARF_RUNNER_MEMORY"),
             cpus: env("BYTEWHARF_RUNNER_CPUS"),
+            concurrency: match env("BYTEWHARF_RUNNER_CONCURRENCY") {
+                None => 1,
+                Some(v) => v
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=32).contains(n))
+                    .context("BYTEWHARF_RUNNER_CONCURRENCY must be a number from 1 to 32")?,
+            },
         })
     }
 }
@@ -61,9 +71,14 @@ impl RunnerConfig {
 pub struct Job {
     pub job_token: String,
     pub run_number: i64,
+    #[serde(default)]
+    pub job_name: String,
     pub repo: String,
     pub commit_sha: String,
     pub timeout_minutes: u32,
+    /// A file in the workspace to send back as more jobs for the run.
+    #[serde(default)]
+    pub generate: Option<String>,
     pub steps: Vec<JobStep>,
 }
 
@@ -85,13 +100,25 @@ struct Control {
 pub async fn run_forever(cfg: RunnerConfig) -> anyhow::Result<()> {
     check_docker(&cfg).await?;
     let client = Client::builder().timeout(Duration::from_secs(60)).build()?;
-    tracing::info!(server = %cfg.server, "runner started; waiting for work");
+    tracing::info!(server = %cfg.server, slots = cfg.concurrency, "runner started; waiting for work");
+    let mut slots = Vec::new();
+    for _ in 0..cfg.concurrency {
+        slots.push(tokio::spawn(work(client.clone(), cfg.clone())));
+    }
+    for s in slots {
+        s.await??;
+    }
+    Ok(())
+}
+
+/// One slot: claims and runs one job at a time.
+async fn work(client: Client, cfg: RunnerConfig) -> anyhow::Result<()> {
     let mut backoff = Duration::from_secs(1);
     loop {
         match claim(&client, &cfg).await {
             Ok(Some(job)) => {
                 backoff = Duration::from_secs(1);
-                let label = format!("{} #{}", job.repo, job.run_number);
+                let label = format!("{} #{} {}", job.repo, job.run_number, job.job_name);
                 tracing::info!(run = %label, commit = %job.commit_sha, "starting run");
                 let outcome = execute(&client, &cfg, job).await;
                 tracing::info!(run = %label, "run finished: {outcome}");
@@ -226,15 +253,22 @@ async fn execute(client: &Client, cfg: &RunnerConfig, job: Job) -> &'static str 
 
     let result = run_steps(cfg, &api, &job, &tag, &volume).await;
     heartbeat.abort();
-    let _ = Command::new(&cfg.docker)
-        .args(["volume", "rm", "-f", &volume])
-        .output()
-        .await;
 
     let (status, error) = match result {
         Ok(status) => (status, String::new()),
         Err(e) => ("error", format!("{e:#}")),
     };
+    let (status, error) = match (&job.generate, status) {
+        (Some(path), "success") => match send_generated(cfg, &api, &job, &volume, path).await {
+            Ok(()) => (status, error),
+            Err(e) => ("failure", format!("generated pipeline: {e:#}")),
+        },
+        _ => (status, error),
+    };
+    let _ = Command::new(&cfg.docker)
+        .args(["volume", "rm", "-f", &volume])
+        .output()
+        .await;
     if let Err(e) = api
         .post("/finish", Some(json!({ "status": status, "error": error })))
         .await
@@ -308,6 +342,54 @@ async fn run_steps(
         }
     }
     Ok("success")
+}
+
+/// Reads the file a job generated out of its workspace and sends it to the server.
+async fn send_generated(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    job: &Job,
+    volume: &str,
+    path: &str,
+) -> anyhow::Result<()> {
+    let image = &job.steps.last().context("the job has no steps")?.image;
+    let out = Command::new(&cfg.docker)
+        .args([
+            "run",
+            "--rm",
+            "--label",
+            "bytewharf=step",
+            "--network",
+            "none",
+        ])
+        .args(["--security-opt", "no-new-privileges"])
+        .args(["-v", &format!("{volume}:/workspace:ro"), "-w", "/workspace"])
+        .args(["--entrypoint", "cat", image, "--", path])
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    if !out.status.success() {
+        bail!(
+            "could not read {path}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    if out.stdout.len() > 64 * 1024 {
+        bail!("{path} is larger than 64 KiB");
+    }
+    let res = api
+        .client
+        .post(format!("{}/api/v1/runner/job/generated", api.base))
+        .bearer_auth(&api.token)
+        .header("X-Bytewharf-Request", "1")
+        .header("Content-Type", "text/yaml; charset=utf-8")
+        .body(out.stdout)
+        .send()
+        .await?;
+    if !res.status().is_success() {
+        bail!("{}", res.text().await.unwrap_or_default());
+    }
+    Ok(())
 }
 
 /// Creates the workspace volume and copies the commit's files into it.

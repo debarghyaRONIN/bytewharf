@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 60 done, 4 partly done, 421 planned, of 485.
+Status: 70 done, 4 partly done, 411 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -24,7 +24,7 @@ against the real services needs accounts there.
 | 6 | Merge governance | 5, 8, 17 | done |
 | 7 | Git access and sources | 2, 3, 12, 13, 19, 212 | done |
 | 8 | Code review and events | 9, 11, 14, 16, 29, 445, 449 | done |
-| 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | planned |
+| 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | done |
 | 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | planned |
 | 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | planned |
 | 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | planned |
@@ -87,18 +87,18 @@ against the real services needs accounts there.
 | 21 | Pipeline creation | 3 | done |
 | 22 | Visual pipeline editor | 10 | planned |
 | 23 | YAML pipeline configuration | 3 | done |
-| 24 | Pipeline templates | 9 | planned |
-| 25 | Reusable pipeline stages | 9 | planned |
-| 26 | Pipeline chaining | 9 | planned |
+| 24 | Pipeline templates | 9 | done |
+| 25 | Reusable pipeline stages | 9 | done |
+| 26 | Pipeline chaining | 9 | done |
 | 27 | Pipeline triggers | 3 | done |
 | 28 | Git-based triggers | 3 | done |
 | 29 | Webhook-based triggers | 8 | done |
-| 30 | Scheduled triggers | 9 | planned |
+| 30 | Scheduled triggers | 9 | done |
 | 31 | Manual triggers | 3 | done |
-| 32 | Conditional execution | 9 | planned |
-| 33 | Parallel execution | 9 | planned |
-| 34 | Matrix execution | 9 | planned |
-| 35 | Dynamic pipelines | 9 | planned |
+| 32 | Conditional execution | 9 | done |
+| 33 | Parallel execution | 9 | done |
+| 34 | Matrix execution | 9 | done |
+| 35 | Dynamic pipelines | 9 | done |
 | 36 | Build runners | 3 | partial (Docker runner only; more runner kinds in phase 10) |
 | 37 | Self-hosted runners | 3 | done |
 | 38 | Distributed runners | 10 | planned |
@@ -114,10 +114,10 @@ against the real services needs accounts there.
 | 48 | Build debugging | 10 | planned |
 | 49 | Test execution | 10 | planned |
 | 50 | Test result reporting | 10 | planned |
-| 51 | Build retries | 9 | planned |
+| 51 | Build retries | 9 | done |
 | 52 | Pipeline cancellation | 3 | done |
 | 53 | Pipeline timeouts | 3 | done |
-| 54 | Pipeline approvals | 9 | planned |
+| 54 | Pipeline approvals | 9 | done |
 | 55 | Build notifications | 10 | planned |
 | 56 | Build analytics | 31 | planned |
 | 57 | Build history | 3 | done |

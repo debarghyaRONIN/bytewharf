@@ -14,7 +14,7 @@ mod ssh;
 mod ui;
 mod workspaces;
 
-pub use ci::RUNNER_SILENCE_LIMIT_MS;
+pub use ci::maintenance as pipeline_maintenance;
 pub use events::maintenance as webhook_maintenance;
 pub use registry::maintenance as registry_maintenance;
 pub use review::init_signing;
@@ -65,6 +65,7 @@ pub struct AppState {
     /// Wakes the webhook delivery worker.
     pub deliveries: events::Deliveries,
     pub queue_lock: review::QueueLock,
+    pub run_lock: ci::RunLock,
 }
 
 impl AppState {
@@ -89,6 +90,7 @@ impl AppState {
             syncs: Default::default(),
             deliveries: Default::default(),
             queue_lock: Default::default(),
+            run_lock: Default::default(),
             auth: Auth {
                 store: store.clone(),
             },
@@ -268,6 +270,26 @@ pub fn router(state: AppState) -> Router {
             post(ci::cancel_run),
         )
         .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/retry",
+            post(ci::retry_run),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/jobs/{job}/approve",
+            post(ci::approve_job),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/schedules",
+            get(ci::list_schedules).post(ci::create_schedule),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/schedules/{id}",
+            put(ci::update_schedule).delete(ci::delete_schedule),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/schedules/{id}/run",
+            post(ci::run_schedule),
+        )
+        .route(
             "/projects/{project}/repos/{repo}/runs/{number}/steps/{idx}/log",
             get(ci::step_log),
         )
@@ -311,6 +333,7 @@ pub fn router(state: AppState) -> Router {
         .route("/runner/job/steps/{idx}/log", post(ci::job_step_log))
         .route("/runner/job/steps/{idx}/finish", post(ci::job_step_finish))
         .route("/runner/job/finish", post(ci::job_finish))
+        .route("/runner/job/generated", post(ci::job_generated))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes));
 
@@ -488,6 +511,10 @@ impl ApiError {
 
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 

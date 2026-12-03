@@ -342,24 +342,25 @@ impl Store {
     // -----------------------------------------------------------------------------------------
     // Pipeline credentials
 
-    pub async fn set_registry_token(&self, run_id: i64, token_hash: String) -> Result<()> {
+    /// Gives a running job a registry password of its own.
+    pub async fn set_registry_token(&self, job_id: i64, token_hash: String) -> Result<()> {
         self.call(move |conn| {
             conn.execute(
-                "UPDATE pipeline_runs SET registry_token_hash = ?1 WHERE id = ?2 AND status = 'running'",
-                params![token_hash, run_id],
+                "UPDATE run_jobs SET registry_token_hash = ?1 WHERE id = ?2 AND status = 'running'",
+                params![token_hash, job_id],
             )?;
             Ok(())
         })
         .await
     }
 
-    /// The running run a registry token was issued to, and that run's project.
+    /// The run whose running job a registry token was issued to, and that run's project.
     pub async fn run_by_registry_token(&self, token_hash: String) -> Result<(Run, i64)> {
         let run = self
             .call(move |conn| {
                 conn.query_row(
                     &format!(
-                        "{} WHERE r.registry_token_hash = ?1 AND r.status = 'running'",
+                        "{} WHERE r.id = (SELECT run_id FROM run_jobs WHERE registry_token_hash = ?1 AND status = 'running')",
                         super::ci::RUN_SELECT
                     ),
                     [token_hash],

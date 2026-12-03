@@ -309,7 +309,7 @@ export interface Run {
   number: number
   commitSha: string
   branch: string
-  event: 'push' | 'pull_request' | 'manual'
+  event: 'push' | 'pull_request' | 'manual' | 'merge_queue' | 'webhook' | 'schedule' | 'pipeline'
   prNumber: number | null
   status: RunStatus
   error: string
@@ -323,6 +323,7 @@ export interface Run {
 
 export interface RunStep {
   idx: number
+  jobId: number
   name: string
   image: string
   status: 'pending' | 'running' | 'success' | 'failure' | 'skipped' | 'cancelled'
@@ -331,8 +332,69 @@ export interface RunStep {
   finishedAt: number | null
 }
 
-export interface RunView extends Run {
+export type JobStatus = 'pending' | 'queued' | 'running' | 'waiting' | 'success' | 'failure' | 'cancelled' | 'skipped' | 'error'
+
+/** Another run, as a link. */
+export interface RunRef {
+  repo: string
+  number: number
+  status: RunStatus
+}
+
+export interface JobApproval {
+  username: string
+  approved: boolean
+  comment: string
+  createdAt: number
+}
+
+export interface RunJob {
+  id: number
+  idx: number
+  name: string
+  group: string
+  kind: 'steps' | 'approval' | 'trigger'
+  status: JobStatus
+  error: string
+  attempt: number
+  runner: string | null
+  createdAt: number
+  queuedAt: number | null
+  startedAt: number | null
+  finishedAt: number | null
+  needs: string[]
+  if: string | null
+  matrix: Record<string, string>
+  retries: number
+  approval: {
+    approvers: string[]
+    minApprovals: number
+    message: string
+    approvals: JobApproval[]
+    canApprove: boolean
+  } | null
+  downstream: RunRef | null
   steps: RunStep[]
+}
+
+export interface RunView extends Run {
+  jobs: RunJob[]
+  steps: RunStep[]
+  upstream: RunRef | null
+}
+
+export interface PipelineSchedule {
+  id: number
+  name: string
+  cron: string
+  branch: string
+  active: boolean
+  nextRunAt: number | null
+  lastRunAt: number | null
+  lastRun: number | null
+  lastError: string | null
+  createdBy: string | null
+  createdAt: number
 }
 
 export interface LogChunk {
@@ -527,6 +589,19 @@ export const api = {
   run: (project: string, repo: string, n: number) => request<RunView>('GET', `${repoPath(project, repo)}/runs/${n}`),
   cancelRun: (project: string, repo: string, n: number) =>
     request<void>('POST', `${repoPath(project, repo)}/runs/${n}/cancel`),
+  retryRun: (project: string, repo: string, n: number) =>
+    request<void>('POST', `${repoPath(project, repo)}/runs/${n}/retry`, {}),
+  approveJob: (project: string, repo: string, n: number, job: number, approve: boolean, comment: string) =>
+    request<void>('POST', `${repoPath(project, repo)}/runs/${n}/jobs/${job}/approve`, { approve, comment }),
+  schedules: (project: string, repo: string) => request<PipelineSchedule[]>('GET', `${repoPath(project, repo)}/schedules`),
+  createSchedule: (project: string, repo: string, s: { name: string; cron: string; branch: string; active: boolean }) =>
+    request<PipelineSchedule>('POST', `${repoPath(project, repo)}/schedules`, s),
+  updateSchedule: (project: string, repo: string, id: number, s: { name: string; cron: string; branch: string; active: boolean }) =>
+    request<PipelineSchedule>('PUT', `${repoPath(project, repo)}/schedules/${id}`, s),
+  deleteSchedule: (project: string, repo: string, id: number) =>
+    request<void>('DELETE', `${repoPath(project, repo)}/schedules/${id}`),
+  runSchedule: (project: string, repo: string, id: number) =>
+    request<Run>('POST', `${repoPath(project, repo)}/schedules/${id}/run`, {}),
   stepLog: (project: string, repo: string, n: number, idx: number, offset: number) =>
     request<LogChunk>('GET', `${repoPath(project, repo)}/runs/${n}/steps/${idx}/log?offset=${offset}`),
 

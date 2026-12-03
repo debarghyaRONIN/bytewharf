@@ -47,8 +47,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 6. Merge governance | Branch protection (required approvals, required passing pipeline, no force-push or deletion, pull-request-only branches), rebase merges | A protected branch refuses a direct push and merges only an approved, green pull request |
 | 7. Git access and sources | SSH keys, Git over SSH, Git LFS, repository import, pull and push mirrors | A repository is cloned over SSH, imported from another server, and mirrored both ways |
 | 8. Code review and events | Merge queue, commit signature verification, code owners, outgoing webhooks, inbound pipeline triggers, event-driven pipeline filters | A queued pull request is tested as merged and lands; a webhook receives signed events; a URL starts a pipeline |
+| 9. Pipeline model | Jobs with needs, parallel and matrix jobs, conditions, retries, approvals, templates and includes, chained pipelines, generated jobs, cron schedules | A run fans out into parallel jobs, waits for an approval, starts another repository's pipeline and retries what failed |
 
-Phases 1-8 are done. Phases 9-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-9 are done. Phases 10-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -74,8 +75,56 @@ branch protection followed in phase 6. Phase 5 runs one admin-chosen image for e
   as associated data, so a ciphertext cannot be moved to another project. Values are only ever
   sent to the runner of a run whose step asks for them, through the Docker CLI's environment rather
   than its command line, and masked in uploaded logs.
-- **Isolation:** each run gets a fresh Docker volume; steps run with `no-new-privileges`, never
+- **Isolation:** each job gets a fresh Docker volume; steps run with `no-new-privileges`, never
   with the Docker socket, and are removed when they finish.
+
+Since phase 9, runs are made of jobs; see the next section.
+
+## Pipeline model (phase 9)
+
+- **Jobs.** The file is parsed into jobs (`pipeline::Job`), each with a group (its name in the
+  file, shared by a matrix's jobs), `needs` (groups), an optional `if`, retries, a timeout and a
+  kind: steps, approval or trigger. A file with top-level `steps:` is one job called `pipeline`.
+  Jobs and their steps are stored when the run is created (`run_jobs`, `run_steps.job_id`); step
+  numbers are run-wide, so log paths did not change.
+- **Templates.** `include:` adds the jobs of other files; `uses:` fills a one-job template's
+  `${{ inputs.NAME }}` from `with:` (declared inputs with defaults; null means required). Files
+  come from the run's commit, or `repo:path[@ref]` reads another repository of the same project
+  (its default branch when no ref is given). At most 20 files; templates do not nest. A matrix
+  is a cross product of at most 32 combinations; `${{ matrix.KEY }}` is substituted in every
+  string of the job (substitution walks the parsed YAML, so values cannot inject structure).
+- **Scheduling** (`server::ci::advance`, serialised by one lock) runs whenever anything changes.
+  A pending job whose needed groups have all finished is evaluated: its condition (default:
+  every needed job succeeded and the run was not cancelled) decides skipped or go. Steps jobs are
+  queued for runners; approval jobs wait; trigger jobs create the other repository's run
+  (event `pipeline`, at most five runs deep) and either finish at once or wait for it. When every
+  job has finished, the run takes the worst result (cancelled, failure, error) or succeeds, and a
+  run started by a trigger job settles that job.
+- **Conditions** are a small expression language (`pipeline::expr`): `==`, `!=`, `&&`, `||`, `!`,
+  string literals, the run's `branch`, `event`, `commit`, `pull_request`, `repo` and `run`, and
+  `success()`, `failure()` (a job it depends on, directly or not, failed), `always()`,
+  `cancelled()`, `startsWith`, `endsWith`, `contains`, `matches` (glob). Without a status function
+  a condition also requires the needs to have succeeded. Conditions are checked when the file is
+  parsed, so typos fail the run up front.
+- **Runners claim jobs**, not runs: the oldest queued job of a run that is not cancelled. Each job
+  gets its own job and registry tokens. `BYTEWHARF_RUNNER_CONCURRENCY` runs several at once.
+  Job-local step numbers in the runner API are mapped to run-wide ones.
+- **Retries.** A failed or errored job (including one whose runner went silent) is queued again
+  while its attempts are within `retries`; each step's log gets an "attempt N" line. A finished
+  run can be retried by hand: jobs that did not succeed go back to pending and are evaluated
+  again, so conditions see the new results.
+- **Approvals** are recorded per user; any rejection fails the job, and the minimum number of
+  approvals passes it. Approvers are the listed users, or any project writer.
+- **Generated jobs.** A steps job with `generate: <path>` sends that file from its workspace to
+  `/runner/job/generated` before finishing; its jobs join the run, needing the generator. Sending
+  the same file again (a retried generator) is accepted once its jobs exist.
+- **Schedules** are stored per repository with a five-field UTC cron expression (`crate::cron`,
+  no external crate) and the next due time. The maintenance loop (every 10 s) starts due ones
+  with event `schedule` and records the run or why it could not start.
+- **Upgrade.** Migration 0009 turns each existing run into a one-job run; runs that were queued
+  or running at upgrade time end as errors.
+- **Not yet:** sharing files between jobs (artifacts and caches come in phase 10), step-level
+  conditions, and `include` inside included files.
 
 ## Data model (phase 1)
 

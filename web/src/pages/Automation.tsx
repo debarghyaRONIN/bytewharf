@@ -21,12 +21,12 @@ import {
   Tooltip,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconChevronDown, IconChevronRight, IconPencil, IconPlus, IconRefresh, IconSend, IconTrash } from '@tabler/icons-react'
+import { IconChevronDown, IconChevronRight, IconPencil, IconPlayerPlay, IconPlus, IconRefresh, IconSend, IconTrash } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { api, WEBHOOK_EVENTS, type Delivery, type ProjectWithRole, type Repo, type Webhook, type WebhookInput } from '../api'
+import { api, WEBHOOK_EVENTS, type Delivery, type PipelineSchedule, type ProjectWithRole, type Repo, type Webhook, type WebhookInput } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
 import { timeAgo } from './RepoPage'
@@ -313,9 +313,146 @@ export function RepoAutomation({ repo }: { repo: Repo }) {
       <Title order={4}>Merge queue</Title>
       <MergeQueue repo={repo} />
       <Title order={4} mt="md">
+        Schedules
+      </Title>
+      <Schedules repo={repo} canEdit={project.data?.role === 'admin'} canRun={project.data?.role === 'admin' || project.data?.role === 'writer'} />
+      <Title order={4} mt="md">
         Pipeline triggers
       </Title>
       <Triggers repo={repo} canEdit={project.data?.role === 'admin'} />
+    </Stack>
+  )
+}
+
+function Schedules({ repo, canEdit, canRun }: { repo: Repo; canEdit: boolean; canRun: boolean }) {
+  const qc = useQueryClient()
+  const key = ['schedules', repo.project, repo.slug]
+  const list = useQuery({ queryKey: key, queryFn: () => api.schedules(repo.project, repo.slug) })
+  const refresh = () => qc.invalidateQueries({ queryKey: key })
+  const [name, setName] = useState('')
+  const [cron, setCron] = useState('0 3 * * *')
+  const [branch, setBranch] = useState(repo.defaultBranch)
+  const create = useMutation({
+    mutationFn: () => api.createSchedule(repo.project, repo.slug, { name, cron, branch, active: true }),
+    onSuccess: () => {
+      setName('')
+      refresh()
+    },
+  })
+  const toggle = useMutation({
+    mutationFn: (s: PipelineSchedule) =>
+      api.updateSchedule(repo.project, repo.slug, s.id, { name: s.name, cron: s.cron, branch: s.branch, active: !s.active }),
+    onSuccess: refresh,
+  })
+  const remove = useMutation({ mutationFn: (id: number) => api.deleteSchedule(repo.project, repo.slug, id), onSuccess: refresh })
+  const runNow = useMutation({
+    mutationFn: (id: number) => api.runSchedule(repo.project, repo.slug, id),
+    onSuccess: (run) => {
+      notifications.show({ message: `Started run #${run.number}` })
+      refresh()
+    },
+    onError: (e: Error) => notifications.show({ color: 'red', message: e.message }),
+  })
+  return (
+    <Stack>
+      <Text size="sm" c="dimmed">
+        Schedules start the pipeline on a branch at set times, with event <code>schedule</code>. Times use five-field cron
+        syntax in UTC, e.g. <code>0 3 * * 1-5</code> for 03:00 on weekdays, or <code>@daily</code>.
+      </Text>
+      {canEdit && (
+        <Card withBorder>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              create.mutate()
+            }}
+          >
+            <Group align="flex-end">
+              <TextInput label="Name" placeholder="nightly" required value={name} onChange={(e) => setName(e.currentTarget.value)} style={{ flex: 1 }} />
+              <TextInput label="Cron (UTC)" required value={cron} onChange={(e) => setCron(e.currentTarget.value)} w={160} ff="monospace" />
+              <TextInput label="Branch" required value={branch} onChange={(e) => setBranch(e.currentTarget.value)} w={160} />
+              <Button type="submit" loading={create.isPending}>
+                Add schedule
+              </Button>
+            </Group>
+          </form>
+          {create.error && (
+            <Alert color="red" mt="md">
+              {create.error.message}
+            </Alert>
+          )}
+        </Card>
+      )}
+      <PageState query={list}>
+        {(schedules) =>
+          schedules.length === 0 ? (
+            <Text size="sm" c="dimmed">
+              No schedules.
+            </Text>
+          ) : (
+            <Card withBorder p={0}>
+              <Table verticalSpacing="sm" horizontalSpacing="lg">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Name</Table.Th>
+                    <Table.Th>When</Table.Th>
+                    <Table.Th>Next run</Table.Th>
+                    <Table.Th>Last run</Table.Th>
+                    <Table.Th w={150} />
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {schedules.map((s) => (
+                    <Table.Tr key={s.id}>
+                      <Table.Td>
+                        {s.name}
+                        <Text size="xs" c="dimmed">
+                          {s.branch}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td ff="monospace">{s.cron}</Table.Td>
+                      <Table.Td>{s.active && s.nextRunAt ? new Date(s.nextRunAt).toUTCString().replace(' GMT', ' UTC') : 'Paused'}</Table.Td>
+                      <Table.Td>
+                        {s.lastRun !== null ? (
+                          <Anchor component={Link} to={`/${repo.project}/${repo.slug}/pipelines/${s.lastRun}`}>
+                            #{s.lastRun}
+                          </Anchor>
+                        ) : (
+                          '—'
+                        )}
+                        {s.lastError && (
+                          <Text size="xs" c="red">
+                            {s.lastError}
+                          </Text>
+                        )}
+                      </Table.Td>
+                      <Table.Td>
+                        <Group gap={4} wrap="nowrap" justify="flex-end">
+                          {canRun && (
+                            <Tooltip label="Run now">
+                              <ActionIcon variant="subtle" onClick={() => runNow.mutate(s.id)} aria-label={`Run ${s.name} now`}>
+                                <IconPlayerPlay size={16} />
+                              </ActionIcon>
+                            </Tooltip>
+                          )}
+                          {canEdit && (
+                            <>
+                              <Switch size="xs" checked={s.active} onChange={() => toggle.mutate(s)} aria-label={`Turn ${s.name} on or off`} />
+                              <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(s.id)} aria-label={`Delete ${s.name}`}>
+                                <IconTrash size={16} />
+                              </ActionIcon>
+                            </>
+                          )}
+                        </Group>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </Card>
+          )
+        }
+      </PageState>
     </Stack>
   )
 }
