@@ -1,0 +1,303 @@
+import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Select, Stack, Tabs, Text, Title } from '@mantine/core'
+import { IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconCode } from '@tabler/icons-react'
+import { useQuery } from '@tanstack/react-query'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+
+import { api, type Repo } from '../api'
+import { CopyField } from '../components/CopyField'
+import { PageState } from '../components/PageState'
+
+// Repository URLs: /<project>/<repo>[/tree/<path> | /blob/<path> | /commits], with ?ref=<branch>.
+export function RepoPage() {
+  const { project = '', repo: repoSlug = '', '*': rest = '' } = useParams()
+  const [params] = useSearchParams()
+  const repo = useQuery({ queryKey: ['repo', project, repoSlug], queryFn: () => api.repo(project, repoSlug) })
+
+  const [view, ...pathParts] = rest.split('/')
+  const path = pathParts.join('/')
+
+  return (
+    <PageState query={repo}>
+      {(r) => {
+        const ref = params.get('ref') || r.defaultBranch
+        return (
+          <Stack>
+            <Breadcrumbs>
+              <Anchor component={Link} to="/">
+                Projects
+              </Anchor>
+              <Anchor component={Link} to={`/${project}`}>
+                {project}
+              </Anchor>
+              <Text>{r.slug}</Text>
+            </Breadcrumbs>
+            <div>
+              <Title order={2}>{r.slug}</Title>
+              {r.description && <Text c="dimmed">{r.description}</Text>}
+            </div>
+            {r.empty ? (
+              <EmptyRepo repo={r} />
+            ) : (
+              <RepoBody repo={r} view={view || 'tree'} path={path} gitRef={ref} />
+            )}
+          </Stack>
+        )
+      }}
+    </PageState>
+  )
+}
+
+function EmptyRepo({ repo }: { repo: Repo }) {
+  return (
+    <Card withBorder p="lg">
+      <Stack>
+        <Text fw={600}>This repository is empty</Text>
+        <Text size="sm" c="dimmed">
+          Push an existing repository to it. Git asks for your username and a password or access token (create one under
+          Access tokens).
+        </Text>
+        <CopyField label="Clone URL" value={repo.cloneUrl} />
+        <Code block>
+          {`git remote add bytewharf ${repo.cloneUrl}\ngit push bytewharf ${repo.defaultBranch}`}
+        </Code>
+      </Stack>
+    </Card>
+  )
+}
+
+function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path: string; gitRef: string }) {
+  const navigate = useNavigate()
+  const base = `/${repo.project}/${repo.slug}`
+  const branches = useQuery({ queryKey: ['branches', repo.project, repo.slug], queryFn: () => api.branches(repo.project, repo.slug) })
+  const withRef = (to: string) => (gitRef === repo.defaultBranch ? to : `${to}?ref=${encodeURIComponent(gitRef)}`)
+
+  return (
+    <Stack>
+      <Group justify="space-between" align="flex-end">
+        <Select
+          w={240}
+          label="Branch"
+          data={(branches.data ?? []).map((b) => b.name)}
+          value={gitRef}
+          allowDeselect={false}
+          searchable
+          onChange={(v) => v && navigate(`${base}/${view === 'blob' ? 'tree' : view}${view === 'commits' ? '' : '/' + (view === 'blob' ? parentOf(path) : path)}?ref=${encodeURIComponent(v)}`.replace(/\/\?/, '?'))}
+        />
+        <div style={{ width: 420, maxWidth: '100%' }}>
+          <CopyField label="Clone URL" value={repo.cloneUrl} />
+        </div>
+      </Group>
+      <Tabs value={view === 'commits' ? 'commits' : 'code'} onChange={(v) => navigate(withRef(v === 'commits' ? `${base}/commits` : base))}>
+        <Tabs.List>
+          <Tabs.Tab value="code" leftSection={<IconCode size={16} />}>
+            Code
+          </Tabs.Tab>
+          <Tabs.Tab value="commits" leftSection={<IconGitCommit size={16} />}>
+            Commits
+          </Tabs.Tab>
+        </Tabs.List>
+      </Tabs>
+      {view === 'commits' ? (
+        <CommitList repo={repo} gitRef={gitRef} />
+      ) : view === 'blob' ? (
+        <FileView repo={repo} gitRef={gitRef} path={path} withRef={withRef} />
+      ) : (
+        <TreeView repo={repo} gitRef={gitRef} path={path} withRef={withRef} />
+      )}
+    </Stack>
+  )
+}
+
+function parentOf(path: string) {
+  return path.split('/').slice(0, -1).join('/')
+}
+
+function PathCrumbs({ repo, path, withRef }: { repo: Repo; path: string; withRef: (to: string) => string }) {
+  const parts = path ? path.split('/') : []
+  const base = `/${repo.project}/${repo.slug}`
+  return (
+    <Breadcrumbs separator="/">
+      <Anchor component={Link} to={withRef(base)} fw={600}>
+        {repo.slug}
+      </Anchor>
+      {parts.map((part, i) =>
+        i === parts.length - 1 ? (
+          <Text key={i} fw={600}>
+            {part}
+          </Text>
+        ) : (
+          <Anchor key={i} component={Link} to={withRef(`${base}/tree/${parts.slice(0, i + 1).join('/')}`)}>
+            {part}
+          </Anchor>
+        ),
+      )}
+    </Breadcrumbs>
+  )
+}
+
+function TreeView({ repo, gitRef, path, withRef }: { repo: Repo; gitRef: string; path: string; withRef: (to: string) => string }) {
+  const tree = useQuery({
+    queryKey: ['tree', repo.project, repo.slug, gitRef, path],
+    queryFn: () => api.tree(repo.project, repo.slug, gitRef, path),
+  })
+  const readme = tree.data?.find((e) => e.type === 'file' && /^readme(\.md|\.txt)?$/i.test(e.name))
+  const base = `/${repo.project}/${repo.slug}`
+
+  return (
+    <Stack>
+      {path && <PathCrumbs repo={repo} path={path} withRef={withRef} />}
+      <PageState query={tree}>
+        {(entries) => (
+          <Card withBorder p={0}>
+            {path && (
+              <Link to={withRef(parentOf(path) ? `${base}/tree/${parentOf(path)}` : base)} className="file-row">
+                <IconFolder size={18} color="var(--mantine-color-dimmed)" />
+                <Text size="sm">..</Text>
+              </Link>
+            )}
+            {entries.map((e) => (
+              <Link
+                key={e.path}
+                to={withRef(`${base}/${e.type === 'dir' ? 'tree' : 'blob'}/${e.path}`)}
+                className="file-row"
+                onClick={(ev) => e.type === 'submodule' && ev.preventDefault()}
+              >
+                {e.type === 'dir' ? (
+                  <IconFolder size={18} color="var(--mantine-color-teal-6)" />
+                ) : e.type === 'submodule' ? (
+                  <IconFolderSymlink size={18} color="var(--mantine-color-dimmed)" />
+                ) : (
+                  <IconFile size={18} color="var(--mantine-color-dimmed)" />
+                )}
+                <Text size="sm" style={{ flex: 1 }}>
+                  {e.name}
+                </Text>
+                {e.type === 'file' && (
+                  <Text size="xs" c="dimmed">
+                    {formatSize(e.size)}
+                  </Text>
+                )}
+              </Link>
+            ))}
+          </Card>
+        )}
+      </PageState>
+      {readme && <Readme repo={repo} gitRef={gitRef} path={readme.path} />}
+    </Stack>
+  )
+}
+
+function Readme({ repo, gitRef, path }: { repo: Repo; gitRef: string; path: string }) {
+  const file = useQuery({
+    queryKey: ['file', repo.project, repo.slug, gitRef, path],
+    queryFn: () => api.file(repo.project, repo.slug, gitRef, path),
+  })
+  if (!file.data || file.data.binary) return null
+  return (
+    <Card withBorder>
+      <Text fw={600} size="sm" mb="sm">
+        {path.split('/').pop()}
+      </Text>
+      <div className="markdown">{file.data.content}</div>
+    </Card>
+  )
+}
+
+function FileView({ repo, gitRef, path, withRef }: { repo: Repo; gitRef: string; path: string; withRef: (to: string) => string }) {
+  const file = useQuery({
+    queryKey: ['file', repo.project, repo.slug, gitRef, path],
+    queryFn: () => api.file(repo.project, repo.slug, gitRef, path),
+  })
+  return (
+    <Stack>
+      <PathCrumbs repo={repo} path={path} withRef={withRef} />
+      <PageState query={file}>
+        {(f) => (
+          <Card withBorder p={0}>
+            <Group px="md" py="xs" justify="space-between" style={{ borderBottom: '1px solid var(--mantine-color-default-border)' }}>
+              <Text size="sm" c="dimmed">
+                {f.binary ? 'Binary file' : `${f.content.split('\n').length - (f.content.endsWith('\n') ? 1 : 0)} lines`} ·{' '}
+                {formatSize(f.size)}
+              </Text>
+            </Group>
+            {f.binary ? (
+              <Text p="md" c="dimmed" size="sm">
+                Binary files are not shown.
+              </Text>
+            ) : (
+              <>
+                {f.truncated && (
+                  <Alert color="yellow" radius={0}>
+                    This file is large; only the first 1 MiB is shown.
+                  </Alert>
+                )}
+                <pre className="code-view" style={{ padding: '10px 0' }}>
+                  {f.content
+                    .replace(/\n$/, '')
+                    .split('\n')
+                    .map((line, i) => (
+                      <span className="line" key={i}>
+                        {line || ' '}
+                      </span>
+                    ))}
+                </pre>
+              </>
+            )}
+          </Card>
+        )}
+      </PageState>
+    </Stack>
+  )
+}
+
+function CommitList({ repo, gitRef }: { repo: Repo; gitRef: string }) {
+  const commits = useQuery({
+    queryKey: ['commits', repo.project, repo.slug, gitRef],
+    queryFn: () => api.commits(repo.project, repo.slug, gitRef),
+  })
+  return (
+    <PageState query={commits}>
+      {(list) => (
+        <Card withBorder p={0}>
+          {list.map((c) => (
+            <div key={c.sha} className="file-row" style={{ padding: '12px 16px' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <Text fw={500} truncate>
+                  {c.title}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {c.authorName} committed {timeAgo(c.authoredAt)}
+                </Text>
+              </div>
+              <Badge variant="outline" color="gray" ff="monospace" tt="none">
+                {c.shortSha}
+              </Badge>
+            </div>
+          ))}
+        </Card>
+      )}
+    </PageState>
+  )
+}
+
+function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+export function timeAgo(when: number) {
+  const s = Math.round((Date.now() - when) / 1000)
+  const units: [number, string][] = [
+    [60 * 60 * 24 * 365, 'year'],
+    [60 * 60 * 24 * 30, 'month'],
+    [60 * 60 * 24, 'day'],
+    [60 * 60, 'hour'],
+    [60, 'minute'],
+  ]
+  for (const [size, name] of units) {
+    const n = Math.floor(s / size)
+    if (n >= 1) return `${n} ${name}${n > 1 ? 's' : ''} ago`
+  }
+  return 'just now'
+}

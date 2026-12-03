@@ -1,0 +1,261 @@
+import {
+  ActionIcon,
+  Alert,
+  Anchor,
+  Badge,
+  Breadcrumbs,
+  Button,
+  Card,
+  Group,
+  Modal,
+  Select,
+  Stack,
+  Table,
+  Tabs,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+} from '@mantine/core'
+import { useDisclosure } from '@mantine/hooks'
+import { notifications } from '@mantine/notifications'
+import { IconBook2, IconGitBranch, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState, type FormEvent } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+
+import { api, type ProjectWithRole, type Role } from '../api'
+import { PageState } from '../components/PageState'
+
+export function ProjectPage() {
+  const { project: slug = '' } = useParams()
+  const project = useQuery({ queryKey: ['project', slug], queryFn: () => api.project(slug) })
+
+  return (
+    <PageState query={project}>
+      {(p) => (
+        <Stack>
+          <Breadcrumbs>
+            <Anchor component={Link} to="/">
+              Projects
+            </Anchor>
+            <Text>{p.slug}</Text>
+          </Breadcrumbs>
+          <Group justify="space-between" align="flex-start">
+            <div>
+              <Title order={2}>{p.name}</Title>
+              {p.description && <Text c="dimmed">{p.description}</Text>}
+            </div>
+            <Badge variant="light" size="lg">
+              Your role: {p.role}
+            </Badge>
+          </Group>
+          <Tabs defaultValue="repos" keepMounted={false}>
+            <Tabs.List>
+              <Tabs.Tab value="repos" leftSection={<IconBook2 size={16} />}>
+                Repositories
+              </Tabs.Tab>
+              <Tabs.Tab value="members" leftSection={<IconUsers size={16} />}>
+                Members
+              </Tabs.Tab>
+            </Tabs.List>
+            <Tabs.Panel value="repos" pt="md">
+              <RepoList project={p} />
+            </Tabs.Panel>
+            <Tabs.Panel value="members" pt="md">
+              <MemberList project={p} />
+            </Tabs.Panel>
+          </Tabs>
+        </Stack>
+      )}
+    </PageState>
+  )
+}
+
+function RepoList({ project }: { project: ProjectWithRole }) {
+  const repos = useQuery({ queryKey: ['repos', project.slug], queryFn: () => api.repos(project.slug) })
+  const [opened, { open, close }] = useDisclosure(false)
+  const isAdmin = project.role === 'admin'
+
+  return (
+    <Stack>
+      {isAdmin && (
+        <Group justify="flex-end">
+          <Button leftSection={<IconPlus size={16} />} onClick={open}>
+            New repository
+          </Button>
+        </Group>
+      )}
+      <PageState query={repos}>
+        {(list) =>
+          list.length === 0 ? (
+            <Card withBorder p="xl">
+              <Text c="dimmed" ta="center">
+                No repositories yet.{isAdmin ? ' Create one to push code to.' : ''}
+              </Text>
+            </Card>
+          ) : (
+            <Card withBorder p={0}>
+              {list.map((r) => (
+                <Link key={r.id} to={`/${project.slug}/${r.slug}`} className="file-row" style={{ padding: '14px 18px' }}>
+                  <IconBook2 size={18} color="var(--mantine-color-teal-7)" />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Text fw={600}>{r.slug}</Text>
+                    {r.description && (
+                      <Text size="sm" c="dimmed" truncate>
+                        {r.description}
+                      </Text>
+                    )}
+                  </div>
+                  {r.empty ? (
+                    <Badge variant="light" color="gray">
+                      Empty
+                    </Badge>
+                  ) : (
+                    <Group gap={4} c="dimmed">
+                      <IconGitBranch size={14} />
+                      <Text size="sm">{r.defaultBranch}</Text>
+                    </Group>
+                  )}
+                </Link>
+              ))}
+            </Card>
+          )
+        }
+      </PageState>
+      <Modal opened={opened} onClose={close} title="New repository">
+        <CreateRepoForm project={project.slug} onDone={close} />
+      </Modal>
+    </Stack>
+  )
+}
+
+function CreateRepoForm({ project, onDone }: { project: string; onDone: () => void }) {
+  const [slug, setSlug] = useState('')
+  const [description, setDescription] = useState('')
+  const [defaultBranch, setDefaultBranch] = useState('main')
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+
+  const create = useMutation({
+    mutationFn: () => api.createRepo(project, { slug, description, defaultBranch }),
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ['repos', project] })
+      onDone()
+      navigate(`/${project}/${r.slug}`)
+    },
+  })
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    create.mutate()
+  }
+
+  return (
+    <form onSubmit={onSubmit}>
+      <Stack>
+        {create.error && <Alert color="red">{create.error.message}</Alert>}
+        <TextInput label="Name" value={slug} onChange={(e) => setSlug(e.currentTarget.value.toLowerCase())} required data-autofocus />
+        <Textarea label="Description" value={description} onChange={(e) => setDescription(e.currentTarget.value)} autosize minRows={2} />
+        <TextInput label="Default branch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.currentTarget.value)} required />
+        <Group justify="flex-end">
+          <Button type="submit" loading={create.isPending}>
+            Create repository
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
+const roles: Role[] = ['reader', 'writer', 'admin']
+
+function MemberList({ project }: { project: ProjectWithRole }) {
+  const members = useQuery({ queryKey: ['members', project.slug], queryFn: () => api.members(project.slug) })
+  const queryClient = useQueryClient()
+  const isAdmin = project.role === 'admin'
+  const [username, setUsername] = useState('')
+  const [role, setRole] = useState<Role>('writer')
+
+  const onError = (err: Error) => notifications.show({ color: 'red', message: err.message })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['members', project.slug] })
+
+  const setMember = useMutation({
+    mutationFn: (v: { username: string; role: Role }) => api.setMember(project.slug, v.username, v.role),
+    onSuccess: () => {
+      setUsername('')
+      refresh()
+    },
+    onError,
+  })
+  const remove = useMutation({
+    mutationFn: (name: string) => api.removeMember(project.slug, name),
+    onSuccess: refresh,
+    onError,
+  })
+
+  return (
+    <Stack>
+      {isAdmin && (
+        <Card withBorder>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              setMember.mutate({ username: username.trim(), role })
+            }}
+          >
+            <Group align="flex-end">
+              <TextInput label="Add a member" placeholder="username" value={username} onChange={(e) => setUsername(e.currentTarget.value)} required style={{ flex: 1 }} />
+              <Select label="Role" data={roles} value={role} onChange={(v) => v && setRole(v as Role)} allowDeselect={false} w={140} />
+              <Button type="submit" loading={setMember.isPending}>
+                Add
+              </Button>
+            </Group>
+          </form>
+        </Card>
+      )}
+      <PageState query={members}>
+        {(list) => (
+          <Card withBorder p={0}>
+            <Table verticalSpacing="sm" horizontalSpacing="lg">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>User</Table.Th>
+                  <Table.Th w={180}>Role</Table.Th>
+                  {isAdmin && <Table.Th w={60} />}
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {list.map((m) => (
+                  <Table.Tr key={m.userId}>
+                    <Table.Td>{m.username}</Table.Td>
+                    <Table.Td>
+                      {isAdmin ? (
+                        <Select
+                          size="xs"
+                          data={roles}
+                          value={m.role}
+                          allowDeselect={false}
+                          onChange={(v) => v && v !== m.role && setMember.mutate({ username: m.username, role: v as Role })}
+                        />
+                      ) : (
+                        <Badge variant="light">{m.role}</Badge>
+                      )}
+                    </Table.Td>
+                    {isAdmin && (
+                      <Table.Td>
+                        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(m.username)} aria-label={`Remove ${m.username}`}>
+                          <IconTrash size={16} />
+                        </ActionIcon>
+                      </Table.Td>
+                    )}
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Card>
+        )}
+      </PageState>
+    </Stack>
+  )
+}
