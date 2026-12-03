@@ -45,15 +45,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 4. Registry | OCI registry with token auth tied to Bytewharf users, image list and tags in the UI, pipeline push | CI pushes an image that `docker pull` can fetch |
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
 | 6. Merge governance | Branch protection (required approvals, required passing pipeline, no force-push or deletion, pull-request-only branches), rebase merges | A protected branch refuses a direct push and merges only an approved, green pull request |
-| 7. Integrations | Issues linked to pull requests and commits, outgoing webhooks signed with HMAC, SSH Git access, Postgres store | An issue closes when its pull request merges, and a webhook receiver verifies the event |
-| 8. Continuous delivery | Environments (e.g. staging, production) with their own secrets and protection, deployment pipelines, manual approval gates, one deployment at a time per environment, history and rollback | A merge to main deploys to staging, waits for approval, then deploys to production; a rollback redeploys the previous version |
-| 9. Deployment strategies | Deploy targets (Kubernetes, Docker hosts), rolling, blue-green and canary rollouts, health verification from HTTP checks and metrics, automatic rollback | A canary that fails its health check rolls back without anyone acting |
-| 10. Feature flags | Flags per project and environment, targeting rules and percentage rollouts, evaluation API with SDK keys, flag change audit log, stale-flag report | An app reads a flag through the evaluation API and a percentage rollout changes it for a stable share of users |
-| 11. Supply-chain security | Secret and dependency scanning in pipelines, image vulnerability scanning and SBOMs in the registry, findings per repo with triage, policies that block merges or deployments | A pull request adding a leaked key or a critical vulnerability is blocked |
-| 12. Insights | Delivery metrics (deployment frequency, lead time, change failure rate, time to restore), pipeline and runner usage, audit log UI | The project page shows its delivery metrics from real deployments |
 
-Phases 1-6 are done; later phases extend Bytewharf from a developer platform toward a full
-delivery suite, each building on the earlier ones. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
+Phases 1-6 are done. Phases 7-36 grow Bytewharf into a full delivery suite; they are listed in
+[ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
 

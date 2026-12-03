@@ -3,13 +3,15 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** all five phases done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
+**Status:** phases 1-6 done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
 a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines), and
-browser workspaces (VS Code via code-server, one container per workspace, idle shutdown).
+browser workspaces (VS Code via code-server, one container per workspace, idle shutdown), and
+branch protection with rebase merges.
 Needs git 2.40 or newer.
-See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and roadmap.
+See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and [docs/ROADMAP.md](docs/ROADMAP.md)
+for what comes next.
 
 ## Run it
 
