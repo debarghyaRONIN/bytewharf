@@ -985,7 +985,13 @@ async fn pipeline_flow() {
     let (s, job) = runner_call(&env, &runner_token, "/claim", None).await;
     assert_eq!(s, StatusCode::OK, "{job}");
     let job_token = job["jobToken"].as_str().unwrap().to_string();
-    assert_eq!(job["steps"][0]["secrets"], json!({}));
+    // Besides the run's own registry password, step 0 gets no project secrets.
+    let step0: Vec<&String> = job["steps"][0]["secrets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(step0, ["BYTEWHARF_REGISTRY_PASSWORD"]);
     assert_eq!(job["steps"][1]["secrets"]["DEPLOY_KEY"], "s3cr3t-value");
     assert_eq!(job["steps"][0]["env"]["BYTEWHARF_REPO"], "proj/app");
 
@@ -1255,4 +1261,493 @@ async fn pipeline_flow() {
             .unwrap()
             .contains("invalid pipeline file")
     );
+}
+
+fn sha256(data: &[u8]) -> String {
+    use sha2::Digest;
+    format!("sha256:{}", hex::encode(sha2::Sha256::digest(data)))
+}
+
+/// A registry client using HTTP Basic, as `docker` does.
+struct Registry<'a> {
+    env: &'a Env,
+    auth: Option<(String, String)>,
+}
+
+impl Registry<'_> {
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let url = if path.starts_with("http") {
+            path.to_string()
+        } else {
+            format!("{}{path}", self.env.url)
+        };
+        let r = Client::new().request(method, url);
+        match &self.auth {
+            Some((u, p)) => r.basic_auth(u, Some(p)),
+            None => r,
+        }
+    }
+
+    /// Pushes a blob in two chunks; returns the status of the final PUT.
+    async fn push_blob(&self, name: &str, data: &[u8]) -> StatusCode {
+        let res = self
+            .req(reqwest::Method::POST, &format!("/v2/{name}/blobs/uploads/"))
+            .send()
+            .await
+            .unwrap();
+        if res.status() != StatusCode::ACCEPTED {
+            return res.status();
+        }
+        let loc = res.headers()["location"].to_str().unwrap().to_string();
+        let (a, b) = data.split_at(data.len() / 2);
+        let res = self
+            .req(reqwest::Method::PATCH, &loc)
+            .header("Content-Range", format!("0-{}", a.len().saturating_sub(1)))
+            .body(a.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let loc = res.headers()["location"].to_str().unwrap().to_string();
+        self.req(
+            reqwest::Method::PUT,
+            &format!("{loc}?digest={}", sha256(data)),
+        )
+        .body(b.to_vec())
+        .send()
+        .await
+        .unwrap()
+        .status()
+    }
+
+    async fn put_manifest(
+        &self,
+        name: &str,
+        reference: &str,
+        manifest: &[u8],
+    ) -> (StatusCode, String) {
+        let res = self
+            .req(
+                reqwest::Method::PUT,
+                &format!("/v2/{name}/manifests/{reference}"),
+            )
+            .header("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+            .body(manifest.to_vec())
+            .send()
+            .await
+            .unwrap();
+        (res.status(), res.text().await.unwrap())
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, HeaderMapLite, Vec<u8>) {
+        let res = self.req(reqwest::Method::GET, path).send().await.unwrap();
+        let status = res.status();
+        let headers = res
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string()))
+            .collect();
+        (status, headers, res.bytes().await.unwrap().to_vec())
+    }
+}
+
+type HeaderMapLite = std::collections::HashMap<String, String>;
+
+fn image_manifest(config: &[u8], layer: &[u8]) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": sha256(config), "size": config.len()},
+        "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": sha256(layer), "size": layer.len()}],
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_push_pull() {
+    let env = start(true).await;
+    env.signup("root").await;
+    let alice = env.signup("alice").await;
+    let carol = env.signup("carol").await;
+    env.signup("mallory").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "pub", "isPublic": true})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "PUT",
+        "/api/v1/projects/proj/members/carol",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    let token = |c: &Client| {
+        let c = c.clone();
+        let url = env.url.clone();
+        async move {
+            let res = c
+                .post(format!("{url}/api/v1/user/tokens"))
+                .json(&json!({"name": "docker"}))
+                .send()
+                .await
+                .unwrap();
+            res.json::<Value>().await.unwrap()["token"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let alice_reg = Registry {
+        env: &env,
+        auth: Some(("alice".into(), token(&alice).await)),
+    };
+    let carol_reg = Registry {
+        env: &env,
+        auth: Some(("carol".into(), token(&carol).await)),
+    };
+    let mallory = Registry {
+        env: &env,
+        auth: Some(("mallory".into(), "long enough password".into())),
+    };
+    let anon = Registry {
+        env: &env,
+        auth: None,
+    };
+    let forged = Registry {
+        env: &env,
+        auth: Some(("alice".into(), "wrong password".into())),
+    };
+
+    // The base endpoint challenges anonymous callers and rejects bad credentials.
+    let (s, h, _) = anon.get("/v2/").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(h["www-authenticate"].starts_with("Basic"));
+    assert_eq!(h["docker-distribution-api-version"], "registry/2.0");
+    assert_eq!(forged.get("/v2/").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(alice_reg.get("/v2/").await.0, StatusCode::OK);
+    // A browser session does not count as registry credentials.
+    let res = alice.get(format!("{}/v2/", env.url)).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Push: blobs, then the manifest that names them.
+    let (config, layer) = (
+        br#"{"architecture":"amd64","os":"linux"}"#.to_vec(),
+        b"layer bytes here".to_vec(),
+    );
+    let manifest = image_manifest(&config, &layer);
+    assert_eq!(
+        alice_reg.put_manifest("proj/app", "v1", &manifest).await.0,
+        StatusCode::BAD_REQUEST,
+        "blobs must be pushed first"
+    );
+    assert_eq!(
+        carol_reg.push_blob("proj/app", &layer).await,
+        StatusCode::FORBIDDEN,
+        "readers cannot push"
+    );
+    assert_eq!(
+        mallory.push_blob("proj/app", &layer).await,
+        StatusCode::NOT_FOUND,
+        "outsiders see nothing"
+    );
+    assert_eq!(
+        anon.push_blob("proj/app", &layer).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        alice_reg.push_blob("proj/app", &layer).await,
+        StatusCode::CREATED
+    );
+    // A blob whose content does not match its digest is refused.
+    let res = alice_reg
+        .req(
+            reqwest::Method::POST,
+            &format!("/v2/proj/app/blobs/uploads/?digest={}", sha256(b"other")),
+        )
+        .body(config.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // Single-request upload.
+    let res = alice_reg
+        .req(
+            reqwest::Method::POST,
+            &format!("/v2/proj/app/blobs/uploads/?digest={}", sha256(&config)),
+        )
+        .body(config.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let (s, body) = alice_reg.put_manifest("proj/app", "v1", &manifest).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        alice_reg
+            .put_manifest("proj/app", &sha256(b"not it"), &manifest)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST,
+        "digest reference must match"
+    );
+
+    // Pull.
+    let (s, h, body) = carol_reg.get("/v2/proj/app/manifests/v1").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body, manifest);
+    assert_eq!(h["docker-content-digest"], sha256(&manifest));
+    assert_eq!(
+        h["content-type"],
+        "application/vnd.oci.image.manifest.v1+json"
+    );
+    let (s, _, body) = carol_reg
+        .get(&format!("/v2/proj/app/blobs/{}", sha256(&layer)))
+        .await;
+    assert_eq!((s, body), (StatusCode::OK, layer.clone()));
+    let res = carol_reg
+        .req(
+            reqwest::Method::HEAD,
+            &format!("/v2/proj/app/manifests/{}", sha256(&manifest)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        mallory.get("/v2/proj/app/manifests/v1").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        anon.get("/v2/proj/app/manifests/v1").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, _, tags) = carol_reg.get("/v2/proj/app/tags/list").await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&tags).unwrap(),
+        json!({"name": "proj/app", "tags": ["v1"]})
+    );
+
+    // Knowing a digest does not open another image's blobs...
+    assert_eq!(
+        alice_reg
+            .get(&format!("/v2/proj/other/blobs/{}", sha256(&layer)))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    // ...but a mount from a readable repository links it.
+    let res = alice_reg
+        .req(
+            reqwest::Method::POST,
+            &format!(
+                "/v2/pub/copy/blobs/uploads/?mount={}&from=proj/app",
+                sha256(&layer)
+            ),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    // Mallory cannot read proj, so the mount quietly becomes an ordinary upload.
+    let mallory_pub = env
+        .call(
+            &alice,
+            "PUT",
+            "/api/v1/projects/pub/members/mallory",
+            Some(json!({"role": "writer"})),
+        )
+        .await;
+    assert_eq!(mallory_pub.0, StatusCode::OK);
+    let res = mallory
+        .req(
+            reqwest::Method::POST,
+            &format!(
+                "/v2/pub/stolen/blobs/uploads/?mount={}&from=proj/app",
+                sha256(&layer)
+            ),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+    // Public projects can be pulled anonymously.
+    alice_reg.push_blob("pub/copy", &config).await;
+    alice_reg
+        .put_manifest("pub/copy", "latest", &manifest)
+        .await;
+    assert_eq!(
+        anon.get("/v2/pub/copy/manifests/latest").await.0,
+        StatusCode::OK
+    );
+
+    // The Images page API.
+    let (s, images) = env
+        .call(&carol, "GET", "/api/v1/projects/proj/images", None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(images["images"][0]["name"], "app");
+    assert_eq!(images["registry"], env.url.trim_start_matches("http://"));
+    let (_, tags) = env
+        .call(
+            &carol,
+            "GET",
+            "/api/v1/projects/proj/images/tags?name=app",
+            None,
+        )
+        .await;
+    assert_eq!(tags[0]["digest"], sha256(&manifest));
+    assert_eq!(tags[0]["totalSize"], (config.len() + layer.len()) as i64);
+    assert_eq!(
+        env.call(
+            &carol,
+            "DELETE",
+            "/api/v1/projects/proj/images/tags/v1?name=app",
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        env.call(
+            &alice,
+            "DELETE",
+            "/api/v1/projects/proj/images/tags/v1?name=app",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        carol_reg.get("/v2/proj/app/manifests/v1").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        carol_reg
+            .get(&format!("/v2/proj/app/manifests/{}", sha256(&manifest)))
+            .await
+            .0,
+        StatusCode::OK,
+        "untagged, still there"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pipelines_get_a_scoped_registry_token() {
+    let env = start(true).await;
+    let root = env.signup("root").await;
+    let alice = env.signup("alice").await;
+    let runner_token = env
+        .call(
+            &root,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r"})),
+        )
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "elsewhere"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    let token = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/tokens",
+            Some(json!({"name": "cli"})),
+        )
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let host = env.url.trim_start_matches("http://");
+    let work = tempfile::tempdir().unwrap();
+    git(work.path(), &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::create_dir(work.path().join(".bytewharf")).unwrap();
+    commit_and_push(
+        work.path(),
+        &format!("http://alice:{token}@{host}/git/proj/app.git"),
+        "main",
+        &[(
+            ".bytewharf/pipeline.yaml",
+            "image: alpine\nsteps:\n  - name: push\n    run: echo push\n",
+        )],
+        "pipeline",
+    )
+    .await;
+    wait_for(&env, &alice, "/api/v1/projects/proj/repos/app/runs", |b| {
+        b.as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
+
+    let (s, job) = runner_call(&env, &runner_token, "/claim", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let step = &job["steps"][0];
+    assert_eq!(
+        step["env"]["BYTEWHARF_IMAGE_PREFIX"],
+        format!("{host}/proj")
+    );
+    let password = step["secrets"]["BYTEWHARF_REGISTRY_PASSWORD"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(password.starts_with("bwi_"));
+    let reg = Registry {
+        env: &env,
+        auth: Some(("bytewharf-ci".into(), password)),
+    };
+    assert_eq!(
+        reg.push_blob("proj/built", b"layer").await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        reg.push_blob("elsewhere/built", b"layer").await,
+        StatusCode::NOT_FOUND,
+        "only its own project"
+    );
+
+    // The token dies with the run.
+    let job_token = job["jobToken"].as_str().unwrap();
+    runner_call(
+        &env,
+        job_token,
+        "/job/finish",
+        Some(json!({"status": "error", "error": "test"})),
+    )
+    .await;
+    assert_eq!(reg.get("/v2/").await.0, StatusCode::UNAUTHORIZED);
 }

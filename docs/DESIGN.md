@@ -45,7 +45,7 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 4. Registry | OCI registry with token auth tied to Bytewharf users, image list and tags in the UI, pipeline push | CI pushes an image that `docker pull` can fetch |
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
 
-Phases 1-3 are done. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
+Phases 1-4 are done. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection are deferred.
 
 ## Pipelines (phase 3)
@@ -113,3 +113,21 @@ All permissively licensed and unrelated to other DevOps platforms' codebases.
 
 Later phases add a Docker Engine API client (bollard, Apache-2.0), an OCI registry, the Dev
 Containers CLI (MIT) and code-server (MIT).
+
+## Registry (phase 4)
+
+- **API:** the OCI Distribution API under `/v2/`: blob uploads (single request, chunked with
+  offsets, cross-repository mount), manifests and indexes by tag or digest, tag listing with
+  pagination, deletes. Only SHA-256 digests are accepted; every blob and manifest is verified
+  against its digest before it is stored.
+- **Names:** `<project>/<image>`, where `<image>` may contain `/`. Project roles decide access.
+- **Auth:** HTTP Basic with a password or access token; cookies are ignored on `/v2/`, so a web
+  page cannot push from a signed-in browser. Callers without read access get the same answer as
+  for a repository that does not exist.
+- **Storage:** content-addressed files under `<data>/registry/blobs`, shared between images. The
+  database links blobs and manifests to images, and a blob is only served through an image it is
+  linked to, so knowing a digest does not reveal another project's layers. A manifest is refused
+  until everything it references belongs to the image. Unreferenced blob files are collected hourly
+  (skipping files younger than an hour, which may be mid-push).
+- **Pipelines:** each claimed run gets a registry token (`bwi_`), valid only while the run is
+  running and only for pushing to and pulling from its own project.

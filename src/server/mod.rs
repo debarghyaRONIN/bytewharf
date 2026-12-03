@@ -4,9 +4,11 @@ mod api;
 mod ci;
 mod git;
 mod pulls;
+mod registry;
 mod ui;
 
 pub use ci::RUNNER_SILENCE_LIMIT_MS;
+pub use registry::maintenance as registry_maintenance;
 
 use std::sync::{Arc, LazyLock};
 
@@ -27,6 +29,7 @@ use crate::auth::{Auth, AuthError, SESSION_COOKIE, SESSION_TTL_MS};
 use crate::config::Config;
 use crate::crypto::SecretBox;
 use crate::gitrepo::{GitError, GitManager};
+use crate::registry::BlobStore;
 use crate::store::{Store, StoreError, User};
 
 /// Everything handlers need. Cheap to clone.
@@ -37,6 +40,7 @@ pub struct AppState {
     pub auth: Auth,
     pub git: GitManager,
     pub secrets: SecretBox,
+    pub blobs: BlobStore,
     /// Wakes runners waiting for work when a run is queued.
     pub run_queued: Arc<Notify>,
 }
@@ -47,6 +51,9 @@ impl AppState {
             root: config.repos_dir(),
             git: config.git_binary.clone(),
         };
+        let blobs = BlobStore {
+            root: config.data_dir.join("registry"),
+        };
         let secrets = SecretBox::load(config.secret_key.as_deref(), &config.secret_key_file())?;
         Ok(Self {
             auth: Auth {
@@ -56,6 +63,7 @@ impl AppState {
             store,
             git,
             secrets,
+            blobs,
             run_queued: Arc::new(Notify::new()),
         })
     }
@@ -177,6 +185,15 @@ pub fn router(state: AppState) -> Router {
             "/admin/runners/{id}",
             axum::routing::delete(ci::delete_runner),
         )
+        .route(
+            "/projects/{project}/images",
+            get(registry::list_images).delete(registry::delete_image),
+        )
+        .route("/projects/{project}/images/tags", get(registry::image_tags))
+        .route(
+            "/projects/{project}/images/tags/{tag}",
+            axum::routing::delete(registry::delete_tag),
+        )
         .route("/runner/claim", post(ci::claim))
         .route("/runner/job/source", get(ci::job_source))
         .route("/runner/job/heartbeat", post(ci::job_heartbeat))
@@ -190,6 +207,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .route("/git/{project}/{repo}/{*rest}", any(git::handle))
+        .route("/v2", get(registry::root))
+        .route("/v2/", get(registry::root))
+        .route("/v2/{*rest}", any(registry::handle))
         .fallback(ui::serve)
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(TraceLayer::new_for_http())
@@ -199,6 +219,11 @@ pub fn router(state: AppState) -> Router {
 /// Resolves the request's user. Invalid credentials are rejected here, so no handler ever sees
 /// a request whose credentials failed.
 async fn authenticate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    // The registry authenticates its own requests, without cookies (see registry.rs).
+    let path = req.uri().path();
+    if path == "/v2" || path.starts_with("/v2/") {
+        return next.run(req).await;
+    }
     match state.auth.authenticate(req.headers()).await {
         Ok(user) => {
             req.extensions_mut().insert(CurrentUser(user));

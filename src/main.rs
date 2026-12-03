@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bytewharf::config::Config;
-use bytewharf::server::{AppState, RUNNER_SILENCE_LIMIT_MS, router};
+use bytewharf::server::{AppState, RUNNER_SILENCE_LIMIT_MS, registry_maintenance, router};
 use bytewharf::store::{Store, now_millis};
 use tracing_subscriber::EnvFilter;
 
@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(clean_sessions(store.clone()));
     tokio::spawn(expire_stale_runs(store.clone()));
     let state = AppState::new(config.clone(), store).context("load the secret encryption key")?;
+    tokio::spawn(registry_maintenance(state.clone()));
 
     let listener = tokio::net::TcpListener::bind(&config.addr)
         .await

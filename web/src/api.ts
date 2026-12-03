@@ -192,6 +192,21 @@ export interface Runner {
   lastSeenAt: number | null
 }
 
+export interface ImageSummary {
+  name: string
+  tagCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ImageTag {
+  name: string
+  digest: string
+  mediaType: string
+  totalSize: number
+  updatedAt: number
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -294,6 +309,15 @@ export const api = {
   setSecret: (project: string, name: string, value: string) =>
     request<void>('PUT', `/projects/${enc(project)}/secrets/${enc(name)}`, { value }),
   deleteSecret: (project: string, name: string) => request<void>('DELETE', `/projects/${enc(project)}/secrets/${enc(name)}`),
+
+  images: (project: string) =>
+    request<{ registry: string; images: ImageSummary[] }>('GET', `/projects/${enc(project)}/images`),
+  imageTags: (project: string, name: string) =>
+    request<ImageTag[]>('GET', `/projects/${enc(project)}/images/tags${query({ name })}`),
+  deleteImageTag: (project: string, name: string, tag: string) =>
+    request<void>('DELETE', `/projects/${enc(project)}/images/tags/${enc(tag)}${query({ name })}`),
+  deleteImage: (project: string, name: string) =>
+    request<void>('DELETE', `/projects/${enc(project)}/images${query({ name })}`),
 
   runners: () => request<Runner[]>('GET', '/admin/runners'),
   createRunner: (name: string) => request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name }),

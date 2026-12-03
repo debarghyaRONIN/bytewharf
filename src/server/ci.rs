@@ -531,7 +531,13 @@ pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         let notified = state.run_queued.notified();
         let (job_token, job_hash) = new_token(JOB_TOKEN_PREFIX);
         if let Some(run) = state.store.claim_run(runner.id, job_hash).await? {
-            return match build_job(&state, &run, job_token).await {
+            // A registry password for this run only, so steps can push images to the project.
+            let (registry_token, registry_hash) = new_token(super::registry::REGISTRY_TOKEN_PREFIX);
+            state
+                .store
+                .set_registry_token(run.id, registry_hash)
+                .await?;
+            return match build_job(&state, &run, job_token, registry_token).await {
                 Ok(job) => Ok(Json(job).into_response()),
                 Err(e) => {
                     // The run cannot be executed (e.g. a secret no longer decrypts): fail it
@@ -550,7 +556,12 @@ pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     }
 }
 
-async fn build_job(state: &AppState, run: &Run, job_token: String) -> ApiResult<Job> {
+async fn build_job(
+    state: &AppState,
+    run: &Run,
+    job_token: String,
+    registry_token: String,
+) -> ApiResult<Job> {
     let pipeline: Pipeline = serde_json::from_str(&run.config).map_err(ApiError::internal)?;
     let project_id = state.store.repo_project_id(run.repo_id).await?;
     let wanted: Vec<String> = pipeline
@@ -580,7 +591,20 @@ async fn build_job(state: &AppState, run: &Run, job_token: String) -> ApiResult<
             })?;
             secrets.insert(name.clone(), value.clone());
         }
+        // Masked in logs like any secret.
+        secrets.insert("BYTEWHARF_REGISTRY_PASSWORD".into(), registry_token.clone());
         let mut env = s.env;
+        let registry = super::registry::registry_host(&state.config.base_url);
+        let project = repo_label.split('/').next().unwrap_or_default();
+        env.insert("BYTEWHARF_REGISTRY".into(), registry.clone());
+        env.insert(
+            "BYTEWHARF_REGISTRY_USER".into(),
+            super::registry::PIPELINE_REGISTRY_USER.into(),
+        );
+        env.insert(
+            "BYTEWHARF_IMAGE_PREFIX".into(),
+            format!("{registry}/{project}"),
+        );
         env.insert("CI".into(), "true".into());
         env.insert("BYTEWHARF".into(), "true".into());
         env.insert("BYTEWHARF_REPO".into(), repo_label.clone());

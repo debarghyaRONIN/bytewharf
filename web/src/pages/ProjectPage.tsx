@@ -19,7 +19,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconGitBranch, IconKey, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconGitBranch, IconKey, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -27,6 +27,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, type ProjectWithRole, type Role } from '../api'
 import { PageState } from '../components/PageState'
 import { SecretsPanel } from './CiSettings'
+import { ImagesPanel } from './Images'
 
 export function ProjectPage() {
   const { project: slug = '' } = useParams()
@@ -56,6 +57,9 @@ export function ProjectPage() {
               <Tabs.Tab value="repos" leftSection={<IconBook2 size={16} />}>
                 Repositories
               </Tabs.Tab>
+              <Tabs.Tab value="images" leftSection={<IconBox size={16} />}>
+                Images
+              </Tabs.Tab>
               <Tabs.Tab value="members" leftSection={<IconUsers size={16} />}>
                 Members
               </Tabs.Tab>
@@ -67,6 +71,9 @@ export function ProjectPage() {
             </Tabs.List>
             <Tabs.Panel value="repos" pt="md">
               <RepoList project={p} />
+            </Tabs.Panel>
+            <Tabs.Panel value="images" pt="md">
+              <ImagesPanel project={p} />
             </Tabs.Panel>
             <Tabs.Panel value="members" pt="md">
               <MemberList project={p} />

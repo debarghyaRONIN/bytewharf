@@ -153,13 +153,13 @@ pub struct Run {
     pub finished_at: Option<i64>,
 }
 
-const RUN_SELECT: &str = "SELECT r.id, r.repo_id, r.number, r.commit_sha, r.branch, r.event, r.pr_number, r.status,
+pub(super) const RUN_SELECT: &str = "SELECT r.id, r.repo_id, r.number, r.commit_sha, r.branch, r.event, r.pr_number, r.status,
         r.error, r.config, u.username, rn.name, r.cancel_requested, r.created_at, r.started_at, r.finished_at
    FROM pipeline_runs r
    LEFT JOIN users u ON u.id = r.triggered_by
    LEFT JOIN runners rn ON rn.id = r.runner_id";
 
-fn run_row(r: &Row) -> rusqlite::Result<Run> {
+pub(super) fn run_row(r: &Row) -> rusqlite::Result<Run> {
     Ok(Run {
         id: r.get(0)?,
         repo_id: r.get(1)?,
@@ -415,7 +415,7 @@ impl Store {
             let tx = conn.transaction()?;
             let now = now_millis();
             let n = tx.execute(
-                "UPDATE pipeline_runs SET status = ?1, error = ?2, finished_at = ?3, job_token_hash = NULL
+                "UPDATE pipeline_runs SET status = ?1, error = ?2, finished_at = ?3, job_token_hash = NULL, registry_token_hash = NULL
                   WHERE id = ?4 AND status = 'running'",
                 params![status.as_str(), error, now, run_id],
             )?;
@@ -475,7 +475,7 @@ impl Store {
             for id in &ids {
                 tx.execute(
                     "UPDATE pipeline_runs SET status = 'error', error = 'the runner stopped responding',
-                            finished_at = ?1, job_token_hash = NULL WHERE id = ?2",
+                            finished_at = ?1, job_token_hash = NULL, registry_token_hash = NULL WHERE id = ?2",
                     params![now, id],
                 )?;
                 tx.execute(

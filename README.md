@@ -3,9 +3,10 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-3 of 5 done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
+**Status:** phases 1-4 of 5 done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
-and CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets).
+CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets), and
+a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines).
 Needs git 2.38 or newer.
 See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and roadmap.
 
@@ -61,6 +62,28 @@ Steps run unprivileged (`no-new-privileges`, no Docker socket) in a fresh volume
 `BYTEWHARF_RUNNER_MEMORY` and `BYTEWHARF_RUNNER_CPUS` limit each step container. Containers are
 not a hard security boundary: run untrusted pipelines on a dedicated runner machine. A runner
 receives secret values from the server, so a runner on another machine must reach it over HTTPS.
+
+## Container registry
+
+Every project has images at `<host>/<project>/<name>`. Readers pull, writers push; public projects
+can be pulled without signing in. Sign in with your username and an access token:
+
+```sh
+docker login 127.0.0.1:3200
+docker tag my-app 127.0.0.1:3200/my-project/my-app:1.0
+docker push 127.0.0.1:3200/my-project/my-app:1.0
+```
+
+Docker only talks plain HTTP to registries on `localhost`/`127.0.0.0/8`; anywhere else, serve
+Bytewharf over HTTPS (for example behind a reverse proxy) and set `BYTEWHARF_BASE_URL` to match.
+
+A pipeline run can push to its own project: steps receive `BYTEWHARF_REGISTRY`,
+`BYTEWHARF_REGISTRY_USER`, `BYTEWHARF_REGISTRY_PASSWORD` (valid only while the run lasts, masked in
+logs) and `BYTEWHARF_IMAGE_PREFIX`. Steps cannot use Docker itself, so build and push with a
+daemonless tool, e.g. `crane`, `buildah` or `kaniko`. The registry address comes from
+`BYTEWHARF_BASE_URL`, so it must be reachable from inside step containers.
+
+Unused blob files are deleted hourly; abandoned uploads after a day.
 
 For UI development, run the server and then `npm run dev` in `web/`.
 
