@@ -30,7 +30,7 @@ platform's source code, and it uses only permissively licensed third-party compo
 |  ├─ pull requests (diff, review, merge via git worktrees)                                     |
 |  ├─ pipelines (YAML parse, queue, logs) ◄── runner API (claim job, stream logs, report)      |
 |  ├─ registry (OCI distribution, embedded)                                                    |
-|  └─ workspaces (dev containers + code-server, via Docker API)                                |
+|  └─ workspaces (code-server containers via Docker CLI, own origins)                        |
 |  store: SQLite / Postgres                    data dir: repos/, registry/, logs/              |
 +---------------------------------------------------------------------------------------------+
 ```
@@ -45,8 +45,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 4. Registry | OCI registry with token auth tied to Bytewharf users, image list and tags in the UI, pipeline push | CI pushes an image that `docker pull` can fetch |
 | 5. Workspaces | Dev containers per repo, code-server in the browser, start/stop, persistent volumes, idle shutdown | A repo opens in a browser IDE |
 
-Phases 1-4 are done. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
-branch protection are deferred.
+All five phases are done. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
+branch protection are deferred. Phase 5 runs one admin-chosen image for every workspace;
+`devcontainer.json` support is deferred.
 
 ## Pipelines (phase 3)
 
@@ -111,8 +112,8 @@ All permissively licensed and unrelated to other DevOps platforms' codebases.
 | React, Vite, React Router, TanStack Query | UI | MIT |
 | [Mantine](https://mantine.dev) | UI components | MIT |
 
-Later phases add a Docker Engine API client (bollard, Apache-2.0), an OCI registry, the Dev
-Containers CLI (MIT) and code-server (MIT).
+Containers are run through the Docker CLI, as separate programs, not linked. hyper (MIT) proxies
+workspace traffic. Workspaces run code-server (MIT) as a separate image, not part of the binary.
 
 ## Registry (phase 4)
 
@@ -131,3 +132,33 @@ Containers CLI (MIT) and code-server (MIT).
   (skipping files younger than an hour, which may be mid-push).
 - **Pipelines:** each claimed run gets a registry token (`bwi_`), valid only while the run is
   running and only for pushing to and pulling from its own project.
+
+## Workspaces (phase 5)
+
+- **Containers:** one per workspace, `bytewharf-ws-<instance>-<id>`, run with the Docker CLI on the
+  server's machine, with `--init`, `no-new-privileges`, all capabilities dropped and optional
+  memory/CPU limits. The home directory is a volume of the same name. `<data>/instance-id` labels
+  this install's containers, so installs sharing a Docker host never touch each other's.
+- **Start-up:** on first start the server writes a `git bundle` of the repository's branches and
+  tags into the stopped container; the start-up script clones it on the chosen branch, points
+  `origin` at the server, configures Git, then execs code-server on port 8080. That port is
+  published on a random loopback port, which only the server connects to. A workspace counts as
+  running once code-server answers HTTP.
+- **Git:** each container gets a workspace Git token (`bwk_`), through the Docker CLI's environment
+  rather than its command line, read by a credential helper. It authenticates as the owner, only
+  on `/git/` and only for the workspace's repository; the owner's project role still applies. A
+  new container gets a new token; deleting the workspace revokes it.
+- **Origins:** each workspace is served at `<label>.<workspace domain>`, a separate browser origin,
+  because code-server runs repository code and serves pages from the container. Requests whose
+  Host names a workspace are routed to it before the main site's routes and authentication. The
+  UI asks for a one-time ticket (`bwo_`, 60 s), and the workspace origin exchanges it for its own
+  `HttpOnly` cookie (`__Host-` prefixed over HTTPS), valid 12 hours for that workspace only. Every
+  request re-checks the session and that the owner can still read the project. Bytewharf's
+  cookies and any `Authorization` header are stripped before proxying.
+- **Proxy:** HTTP and WebSocket upgrades are forwarded with hyper over a fresh loopback
+  connection; the original Host and Origin are kept, so code-server's own origin check applies.
+- **Lifecycle:** `starting → running → stopping → stopped`, or `failed` with the container's last
+  output. Transitions are conditional updates, so concurrent requests cannot double-start. Every
+  minute, running workspaces whose container died are marked failed, and those with no open
+  connection or request for the idle limit are stopped. On start-up, workspaces left mid-change
+  are settled. Every ten minutes, containers and volumes without a workspace record are removed.

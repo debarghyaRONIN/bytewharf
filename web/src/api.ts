@@ -207,6 +207,29 @@ export interface ImageTag {
   updatedAt: number
 }
 
+export type WorkspaceStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'failed'
+
+export interface Workspace {
+  id: number
+  userId: number
+  username: string
+  repoId: number
+  project: string
+  repo: string
+  label: string
+  branch: string
+  status: WorkspaceStatus
+  error: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WorkspaceList {
+  enabled: boolean
+  idleMinutes: number
+  workspaces: Workspace[]
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -318,6 +341,14 @@ export const api = {
     request<void>('DELETE', `/projects/${enc(project)}/images/tags/${enc(tag)}${query({ name })}`),
   deleteImage: (project: string, name: string) =>
     request<void>('DELETE', `/projects/${enc(project)}/images${query({ name })}`),
+
+  workspaces: (all = false) => request<WorkspaceList>('GET', `/workspaces${all ? '?all=true' : ''}`),
+  createWorkspace: (project: string, repo: string, branch: string) =>
+    request<Workspace>('POST', '/workspaces', { project, repo, branch }),
+  startWorkspace: (id: number) => request<Workspace>('POST', `/workspaces/${id}/start`),
+  stopWorkspace: (id: number) => request<Workspace>('POST', `/workspaces/${id}/stop`),
+  deleteWorkspace: (id: number) => request<void>('DELETE', `/workspaces/${id}`),
+  openWorkspace: (id: number) => request<{ url: string }>('POST', `/workspaces/${id}/open`),
 
   runners: () => request<Runner[]>('GET', '/admin/runners'),
   createRunner: (name: string) => request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name }),

@@ -9,6 +9,7 @@ import { ProjectPage } from './pages/ProjectPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { RepoPage } from './pages/RepoPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { WorkspacesPage } from './pages/Workspaces'
 
 export function useCurrentUser() {
   return useQuery({
@@ -54,6 +55,7 @@ export function App() {
         <Route path="/" element={<ProjectsPage />} />
         <Route path="/login" element={<AfterLogin />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/workspaces" element={<WorkspacesPage />} />
         <Route path="/:project" element={<ProjectPage />} />
         <Route path="/:project/:repo/*" element={<RepoPage />} />
       </Routes>

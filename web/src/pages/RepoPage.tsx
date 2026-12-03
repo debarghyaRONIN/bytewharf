@@ -8,6 +8,7 @@ import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
 import { RunDetail, RunList } from './Pipelines'
 import { NewPull, PullDetail, PullList } from './Pulls'
+import { WorkspaceButton } from './Workspaces'
 
 // Repository URLs: /<project>/<repo>[/tree/<path> | /blob/<path> | /commits], with ?ref=<branch>.
 export function RepoPage() {
@@ -33,10 +34,13 @@ export function RepoPage() {
               </Anchor>
               <Text>{r.slug}</Text>
             </Breadcrumbs>
-            <div>
-              <Title order={2}>{r.slug}</Title>
-              {r.description && <Text c="dimmed">{r.description}</Text>}
-            </div>
+            <Group justify="space-between" align="flex-start">
+              <div>
+                <Title order={2}>{r.slug}</Title>
+                {r.description && <Text c="dimmed">{r.description}</Text>}
+              </div>
+              <WorkspaceButton repo={r} branch={ref} />
+            </Group>
             {r.empty ? (
               <EmptyRepo repo={r} />
             ) : (

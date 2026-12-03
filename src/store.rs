@@ -10,9 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod ci;
 mod pulls;
 mod registry;
+mod workspaces;
 pub use ci::*;
 pub use pulls::*;
 pub use registry::*;
+pub use workspaces::*;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -73,6 +75,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0004_registry",
         include_str!("../migrations/0004_registry.sql"),
+    ),
+    (
+        "0005_workspaces",
+        include_str!("../migrations/0005_workspaces.sql"),
     ),
 ];
 

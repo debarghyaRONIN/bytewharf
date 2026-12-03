@@ -289,6 +289,15 @@ pub async fn create_project(
             "project id must be 1-63 lowercase letters, digits, '.', '-' or '_'",
         ));
     }
+    // Pages of the web UI live at these paths, where a project's page would be.
+    if matches!(
+        slug.as_str(),
+        "settings" | "workspaces" | "login" | "api" | "git" | "v2" | "assets"
+    ) {
+        return Err(ApiError::bad_request(format!(
+            "{slug:?} is reserved; choose another project id"
+        )));
+    }
     if char_len(&name) > 100 || char_len(&input.description) > 1000 {
         return Err(ApiError::bad_request("name or description is too long"));
     }

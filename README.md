@@ -3,10 +3,11 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-4 of 5 done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
+**Status:** all five phases done: accounts, projects, roles, Git push/clone over HTTP, code browsing,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
-CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets), and
-a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines).
+CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
+a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines), and
+browser workspaces (VS Code via code-server, one container per workspace, idle shutdown).
 Needs git 2.38 or newer.
 See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and roadmap.
 
@@ -85,6 +86,41 @@ daemonless tool, e.g. `crane`, `buildah` or `kaniko`. The registry address comes
 
 Unused blob files are deleted hourly; abandoned uploads after a day.
 
+## Workspaces
+
+A workspace is VS Code in the browser ([code-server](https://github.com/coder/code-server)) with a
+repository checked out on a branch. Choose **Workspace** on a repository page; manage them under
+**Workspaces**. Each runs as a Docker container on the server's machine, so the server needs Docker.
+
+- The home directory is a Docker volume: files, settings and extensions survive stop and start.
+  Deleting a workspace deletes its volume, including unpushed work.
+- Git inside the workspace fetches and pushes as you, but its token works only for that repository
+  and only while the workspace exists.
+- A workspace no browser has had open for `BYTEWHARF_WORKSPACE_IDLE_MINUTES` is stopped.
+- Each workspace is served at its own origin, `<label>.<domain>`, never on Bytewharf's own origin.
+  Opening one from the UI signs you in to it with a one-time link.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BYTEWHARF_WORKSPACE_URL` | `http://*.localhost:<port>` on a loopback install, otherwise unset | Where workspaces are served; `*` becomes each workspace's label. `off` turns workspaces off |
+| `BYTEWHARF_WORKSPACE_GIT_URL` | base URL, with a loopback host replaced by `host.docker.internal` | Bytewharf's URL as seen from inside a container |
+| `BYTEWHARF_WORKSPACE_IMAGE` | `codercom/code-server:latest` | Image to run; needs `sh`, `git` and `code-server`. Pin a version in production |
+| `BYTEWHARF_WORKSPACE_HOME` | `/home/coder` | Home directory, kept on the volume; must be writable by the image's user |
+| `BYTEWHARF_WORKSPACE_IDLE_MINUTES` | `30` | Idle time before a workspace is stopped |
+| `BYTEWHARF_WORKSPACE_MEMORY`, `BYTEWHARF_WORKSPACE_CPUS` | none | `--memory` / `--cpus` limits per workspace |
+| `BYTEWHARF_DOCKER` | `docker` | Docker CLI |
+
+Browsers resolve `*.localhost` to the local machine, so a loopback install needs no set-up. Served
+elsewhere, point a wildcard DNS name (and a wildcard TLS certificate) at Bytewharf, e.g.
+`BYTEWHARF_WORKSPACE_URL=https://*.ws.example.com`. Use a domain that is not a parent of the main
+site's, so workspace pages cannot set cookies for it. On Linux, containers reach the host through
+the Docker bridge, so `BYTEWHARF_ADDR` must listen there (or set `BYTEWHARF_WORKSPACE_GIT_URL` to
+an address containers can reach) for Git push from a workspace.
+
+Containers run with `no-new-privileges` and no capabilities, so there is no `sudo`: build an image
+`FROM codercom/code-server` with the tools a project needs. Containers are not a hard security
+boundary; anyone who can push to a repository can get code run in its workspaces.
+
 For UI development, run the server and then `npm run dev` in `web/`.
 
 ## Test
@@ -92,3 +128,6 @@ For UI development, run the server and then `npm run dev` in `web/`.
 ```sh
 cargo test
 ```
+
+The workspace test runs only when Docker is available. It builds a small stand-in image
+(`bytewharf-test-workspace:1`, from `alpine:3`) the first time.

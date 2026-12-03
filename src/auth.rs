@@ -204,6 +204,17 @@ impl Auth {
     }
 }
 
+/// The username and secret of an HTTP Basic `Authorization` header.
+pub fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
+    let header = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let decoded = STANDARD
+        .decode(header.strip_prefix("Basic ")?.trim())
+        .ok()?;
+    let decoded = String::from_utf8(decoded).ok()?;
+    let (user, secret) = decoded.split_once(':')?;
+    Some((user.to_string(), secret.to_string()))
+}
+
 /// The session cookie's value, if the request has a non-empty one.
 pub fn session_cookie(headers: &HeaderMap) -> Option<String> {
     headers

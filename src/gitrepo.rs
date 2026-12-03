@@ -195,6 +195,21 @@ impl GitManager {
         }
     }
 
+    /// Writes a bundle of the repository's branches and tags to `dest`. Returns false, writing
+    /// nothing, when the repository has no commits.
+    pub async fn bundle(&self, repo_id: i64, dest: &std::path::Path) -> Result<bool> {
+        if self.is_empty(repo_id).await? {
+            return Ok(false);
+        }
+        let dest = dest.to_string_lossy().to_string();
+        self.run_in(
+            repo_id,
+            &["bundle", "create", "--quiet", &dest, "--branches", "--tags"],
+        )
+        .await?;
+        Ok(true)
+    }
+
     /// Streams the files of a commit as a tar archive.
     pub fn archive(&self, repo_id: i64, sha: &str) -> Result<Body> {
         valid_ref(sha)?;

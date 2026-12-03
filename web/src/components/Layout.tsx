@@ -1,5 +1,5 @@
-import { ActionIcon, AppShell, Avatar, Container, Group, Menu, Text, UnstyledButton, useMantineColorScheme } from '@mantine/core'
-import { IconAnchor, IconKey, IconLogout, IconMoon, IconSun } from '@tabler/icons-react'
+import { ActionIcon, AppShell, Avatar, Button, Container, Group, Menu, Text, UnstyledButton, useMantineColorScheme } from '@mantine/core'
+import { IconAnchor, IconKey, IconLogout, IconMoon, IconSun, IconTerminal2 } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -33,6 +33,16 @@ export function Layout({ user, children }: { user: User; children: ReactNode }) 
               </Group>
             </UnstyledButton>
             <Group gap="xs">
+              <Button
+                component={Link}
+                to="/workspaces"
+                variant="subtle"
+                color="gray"
+                size="sm"
+                leftSection={<IconTerminal2 size={16} />}
+              >
+                Workspaces
+              </Button>
               <ActionIcon variant="subtle" color="gray" onClick={toggleColorScheme} aria-label="Toggle colour scheme">
                 {colorScheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
               </ActionIcon>

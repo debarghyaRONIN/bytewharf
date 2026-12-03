@@ -15,10 +15,15 @@ struct Env {
 }
 
 async fn start(open_signup: bool) -> Env {
+    start_with(open_signup, |_| {}).await
+}
+
+async fn start_with(open_signup: bool, configure: impl FnOnce(&mut Config)) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let config = Config::for_tests(dir.path(), &url, open_signup);
+    let mut config = Config::for_tests(dir.path(), &url, open_signup);
+    configure(&mut config);
     let store = Store::open(&config.database_path()).unwrap();
     let app = router(AppState::new(config, store).unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1750,4 +1755,445 @@ async fn pipelines_get_a_scoped_registry_token() {
     )
     .await;
     assert_eq!(reg.get("/v2/").await.0, StatusCode::UNAUTHORIZED);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Workspaces
+
+/// A stand-in for code-server: a static file server over the home directory, so a test can see
+/// what the workspace's start-up put there. Built once per Docker host.
+const TEST_WORKSPACE_IMAGE: &str = "bytewharf-test-workspace:1";
+const TEST_WORKSPACE_DOCKERFILE: &str = r#"FROM alpine:3
+RUN apk add --no-cache git busybox-extras && adduser -D -u 1000 coder \
+ && printf '#!/bin/sh\nexec busybox-extras httpd -f -p 8080 -h "$HOME"\n' > /usr/local/bin/code-server \
+ && chmod +x /usr/local/bin/code-server
+USER coder
+"#;
+
+fn docker(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("docker")
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(format!("{text}{}", String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+/// Builds the test image, or returns false when Docker is not available.
+fn test_workspace_image() -> bool {
+    if docker(&["version", "--format", "{{.Server.Version}}"]).is_err() {
+        eprintln!("skipping: Docker is not available");
+        return false;
+    }
+    if docker(&["image", "inspect", TEST_WORKSPACE_IMAGE]).is_ok() {
+        return true;
+    }
+    let mut child = Command::new("docker")
+        .args(["build", "-q", "-t", TEST_WORKSPACE_IMAGE, "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(TEST_WORKSPACE_DOCKERFILE.as_bytes())
+        .unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "build the test workspace image"
+    );
+    true
+}
+
+async fn wait_for_status(env: &Env, c: &Client, id: i64, want: &str) -> Value {
+    for _ in 0..240 {
+        let (_, ws) = env
+            .call(c, "GET", &format!("/api/v1/workspaces/{id}"), None)
+            .await;
+        if ws["status"] == want {
+            return ws;
+        }
+        assert_ne!(ws["status"], "failed", "workspace failed: {ws}");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("workspace {id} never became {want}");
+}
+
+/// A browser that reaches `<label>.localhost` on the test server.
+fn workspace_browser(env: &Env, label: &str) -> (Client, String) {
+    let addr: std::net::SocketAddr = env.url.trim_start_matches("http://").parse().unwrap();
+    let host = format!("{label}.localhost");
+    let c = Client::builder()
+        .cookie_store(true)
+        .resolve(&host, addr)
+        .build()
+        .unwrap();
+    (c, format!("http://{host}:{}", addr.port()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_lifecycle() {
+    if !test_workspace_image() {
+        return;
+    }
+    let env = start_with(true, |c| c.workspace_image = TEST_WORKSPACE_IMAGE.into()).await;
+    env.signup("root").await;
+    let alice = env.signup("alice").await;
+    let bob = env.signup("bob").await;
+    // The UI's own pages cannot be shadowed by a project.
+    let (status, _) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"slug": "workspaces"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for (path, body) in [
+        ("/api/v1/projects", json!({"slug": "proj"})),
+        ("/api/v1/projects/proj/repos", json!({"slug": "app"})),
+        ("/api/v1/projects/proj/repos", json!({"slug": "other"})),
+    ] {
+        let (status, b) = env.call(&alice, "POST", path, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{b}");
+    }
+    let token = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/tokens",
+            Some(json!({"name": "cli"})),
+        )
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let host = env.url.trim_start_matches("http://").to_string();
+    let work = tempfile::tempdir().unwrap();
+    git(work.path(), &["init", "-q", "-b", "main"]).unwrap();
+    commit_and_push(
+        work.path(),
+        &format!("http://alice:{token}@{host}/git/proj/app.git"),
+        "feature",
+        &[("README.md", "hello from the repo\n")],
+        "first",
+    )
+    .await;
+
+    // Only people who can read the repository get a workspace for it.
+    let new = json!({"project": "proj", "repo": "app", "branch": "feature"});
+    let (status, _) = env
+        .call(&bob, "POST", "/api/v1/workspaces", Some(new.clone()))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/workspaces",
+            Some(json!({"project": "proj", "repo": "app", "branch": "nope"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, ws) = env
+        .call(&alice, "POST", "/api/v1/workspaces", Some(new))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ws}");
+    let id = ws["id"].as_i64().unwrap();
+    let label = ws["label"].as_str().unwrap().to_string();
+    let path = format!("/api/v1/workspaces/{id}");
+    wait_for_status(&env, &alice, id, "running").await;
+    let instance = std::fs::read_to_string(env._dir.path().join("instance-id")).unwrap();
+    let container = format!("bytewharf-ws-{}-{id}", instance.trim());
+
+    // Other users cannot see, open or stop it.
+    for (method, p) in [
+        ("GET", path.clone()),
+        ("POST", format!("{path}/open")),
+        ("POST", format!("{path}/stop")),
+    ] {
+        assert_eq!(
+            env.call(&bob, method, &p, None).await.0,
+            StatusCode::NOT_FOUND,
+            "{method} {p}"
+        );
+    }
+    let (_, list) = env.call(&alice, "GET", "/api/v1/workspaces", None).await;
+    assert_eq!(list["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        env.call(&alice, "GET", "/api/v1/workspaces?all=true", None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // The workspace origin needs its own sign-in, which only a ticket from the main site gives.
+    let (browser, origin) = workspace_browser(&env, &label);
+    let res = browser
+        .get(format!("{origin}/app/README.md"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = browser
+        .get(format!("{origin}/app/README.md"))
+        .header("Cookie", "bytewharf_ws=forged")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // The main site's API is not reachable through a workspace host.
+    let res = browser
+        .get(format!("{origin}/api/v1/user"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let (status, open) = env
+        .call(&alice, "POST", &format!("{path}/open"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{open}");
+    let url = open["url"].as_str().unwrap().to_string();
+    assert!(
+        url.starts_with(&format!("{origin}/_bytewharf/auth?ticket=bwo_")),
+        "{url}"
+    );
+
+    // A ticket only works at its own workspace's origin.
+    let (elsewhere, other_origin) = workspace_browser(&env, "wdeadbeef");
+    let stolen = url.replace(&origin, &other_origin);
+    assert_eq!(
+        elsewhere.get(&stolen).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    // ...and the attempt spent it.
+    assert_eq!(
+        browser.get(&url).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let (_, open) = env
+        .call(&alice, "POST", &format!("{path}/open"), None)
+        .await;
+    let url = open["url"].as_str().unwrap().to_string();
+    browser.get(&url).send().await.unwrap();
+    let res = browser
+        .get(format!("{origin}/app/README.md"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.text().await.unwrap(), "hello from the repo\n");
+    // A ticket works once.
+    let (fresh, _) = workspace_browser(&env, &label);
+    assert_eq!(
+        fresh.get(&url).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // The repository was cloned on the requested branch, with the server as its remote.
+    let origin_url = docker(&[
+        "exec", &container, "git", "-C", "app", "remote", "get-url", "origin",
+    ])
+    .unwrap();
+    assert!(origin_url.ends_with("/git/proj/app.git"), "{origin_url}");
+    let branch = docker(&[
+        "exec",
+        &container,
+        "git",
+        "-C",
+        "app",
+        "branch",
+        "--show-current",
+    ])
+    .unwrap();
+    assert_eq!(branch, "feature");
+
+    // The container's Git token reaches its own repository as alice, and nothing else.
+    let ws_token = docker(&["exec", &container, "printenv", "BYTEWHARF_GIT_TOKEN"]).unwrap();
+    assert!(ws_token.starts_with("bwk_"), "{ws_token}");
+    let scratch = tempfile::tempdir().unwrap();
+    let remote =
+        |repo: &str, user: &str| format!("http://{user}:{ws_token}@{host}/git/proj/{repo}.git");
+    git_async(
+        scratch.path().into(),
+        vec!["ls-remote".into(), remote("app", "alice")],
+    )
+    .await
+    .unwrap();
+    assert!(
+        git_async(
+            scratch.path().into(),
+            vec!["ls-remote".into(), remote("other", "alice")]
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        git_async(
+            scratch.path().into(),
+            vec!["ls-remote".into(), remote("app", "bob")]
+        )
+        .await
+        .is_err()
+    );
+    let res = Client::new()
+        .get(format!("{}/api/v1/user", env.url))
+        .basic_auth("alice", Some(&ws_token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = Client::new()
+        .get(format!("{}/api/v1/user", env.url))
+        .bearer_auth(&ws_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Git inside the workspace pushes with that token, through the credential helper. Docker
+    // Desktop routes host.docker.internal to the host's loopback; plain Linux Docker does not,
+    // since the test server listens on loopback only.
+    docker(&[
+        "exec",
+        &container,
+        "sh",
+        "-c",
+        "cd app && echo more >> README.md && git commit -qam edit",
+    ])
+    .unwrap();
+    match docker(&[
+        "exec", &container, "git", "-C", "app", "push", "-q", "origin", "feature",
+    ]) {
+        Ok(_) => {
+            let (_, branches) = env
+                .call(
+                    &alice,
+                    "GET",
+                    "/api/v1/projects/proj/repos/app/branches",
+                    None,
+                )
+                .await;
+            let head =
+                docker(&["exec", &container, "git", "-C", "app", "rev-parse", "HEAD"]).unwrap();
+            assert_eq!(branches[0]["commit"], head.as_str());
+        }
+        Err(e)
+            if e.contains("Could not resolve")
+                || e.contains("Failed to connect")
+                || e.contains("Connection refused") =>
+        {
+            eprintln!("skipping push from the container: the host is not reachable from it ({e})");
+        }
+        Err(e) => panic!("push from the workspace: {e}"),
+    }
+
+    // Stopping keeps the home volume; the workspace origin says it is stopped meanwhile.
+    docker(&[
+        "exec",
+        &container,
+        "sh",
+        "-c",
+        "echo kept > ~/app/notes.txt",
+    ])
+    .unwrap();
+    let (status, _) = env
+        .call(&alice, "POST", &format!("{path}/stop"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    wait_for_status(&env, &alice, id, "stopped").await;
+    let res = browser
+        .get(format!("{origin}/app/notes.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        env.call(&alice, "POST", &format!("{path}/open"), None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        env.call(&bob, "POST", &format!("{path}/start"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (status, _) = env
+        .call(&alice, "POST", &format!("{path}/start"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        env.call(&alice, "POST", &format!("{path}/start"), None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    wait_for_status(&env, &alice, id, "running").await;
+    let res = browser
+        .get(format!("{origin}/app/notes.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.text().await.unwrap(), "kept\n");
+
+    // Losing access to the project closes the workspace to its owner.
+    let (status, _) = env
+        .call(
+            &alice,
+            "PUT",
+            "/api/v1/projects/proj/members/bob",
+            Some(json!({"role": "admin"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = env
+        .call(&bob, "DELETE", "/api/v1/projects/proj/members/alice", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let res = browser
+        .get(format!("{origin}/app/notes.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        git_async(
+            scratch.path().into(),
+            vec!["ls-remote".into(), remote("app", "alice")]
+        )
+        .await
+        .is_err()
+    );
+
+    // Deleting revokes the token at once and removes the container and volume.
+    let (status, _) = env.call(&alice, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        env.call(&alice, "GET", &path, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    for _ in 0..120 {
+        if docker(&["inspect", &container]).is_err()
+            && docker(&["volume", "inspect", &container]).is_err()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("container {container} was not removed");
 }

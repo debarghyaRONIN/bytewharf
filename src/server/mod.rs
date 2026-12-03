@@ -6,9 +6,11 @@ mod git;
 mod pulls;
 mod registry;
 mod ui;
+mod workspaces;
 
 pub use ci::RUNNER_SILENCE_LIMIT_MS;
 pub use registry::maintenance as registry_maintenance;
+pub use workspaces::maintenance as workspace_maintenance;
 
 use std::sync::{Arc, LazyLock};
 
@@ -31,6 +33,7 @@ use crate::crypto::SecretBox;
 use crate::gitrepo::{GitError, GitManager};
 use crate::registry::BlobStore;
 use crate::store::{Store, StoreError, User};
+use crate::workspace::{Docker, instance_id};
 
 /// Everything handlers need. Cheap to clone.
 #[derive(Clone)]
@@ -43,6 +46,9 @@ pub struct AppState {
     pub blobs: BlobStore,
     /// Wakes runners waiting for work when a run is queued.
     pub run_queued: Arc<Notify>,
+    /// Runs workspace containers.
+    pub docker: Docker,
+    pub activity: workspaces::Activity,
 }
 
 impl AppState {
@@ -55,7 +61,13 @@ impl AppState {
             root: config.data_dir.join("registry"),
         };
         let secrets = SecretBox::load(config.secret_key.as_deref(), &config.secret_key_file())?;
+        let docker = Docker {
+            bin: config.docker.clone(),
+            instance: instance_id(&config.data_dir)?,
+        };
         Ok(Self {
+            docker,
+            activity: Default::default(),
             auth: Auth {
                 store: store.clone(),
             },
@@ -194,6 +206,17 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/images/tags/{tag}",
             axum::routing::delete(registry::delete_tag),
         )
+        .route(
+            "/workspaces",
+            get(workspaces::list).post(workspaces::create),
+        )
+        .route(
+            "/workspaces/{id}",
+            get(workspaces::get).delete(workspaces::delete),
+        )
+        .route("/workspaces/{id}/start", post(workspaces::start))
+        .route("/workspaces/{id}/stop", post(workspaces::stop))
+        .route("/workspaces/{id}/open", post(workspaces::open))
         .route("/runner/claim", post(ci::claim))
         .route("/runner/job/source", get(ci::job_source))
         .route("/runner/job/heartbeat", post(ci::job_heartbeat))
@@ -212,6 +235,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v2/{*rest}", any(registry::handle))
         .fallback(ui::serve)
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        // Workspace hosts are a separate site: they never reach the main site's routes or its
+        // cookie authentication.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            workspaces::dispatch,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -223,6 +252,30 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
     let path = req.uri().path();
     if path == "/v2" || path.starts_with("/v2/") {
         return next.run(req).await;
+    }
+    // A workspace's Git token works for Git, on its own repository only.
+    if path.starts_with("/git/")
+        && let Some((username, secret)) = crate::auth::basic_credentials(req.headers())
+        && secret.starts_with(workspaces::GIT_TOKEN_PREFIX)
+    {
+        return match state
+            .store
+            .workspace_git_token(crate::auth::hash_token(&secret))
+            .await
+        {
+            Ok((user, repo_id)) if user.username.eq_ignore_ascii_case(&username) => {
+                req.extensions_mut().insert(CurrentUser(Some(user)));
+                req.extensions_mut().insert(workspaces::RepoScope(repo_id));
+                next.run(req).await
+            }
+            Ok(_) | Err(StoreError::NotFound) => (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, r#"Basic realm="Bytewharf""#)],
+                "invalid credentials",
+            )
+                .into_response(),
+            Err(e) => ApiError::internal(e).into_response(),
+        };
     }
     match state.auth.authenticate(req.headers()).await {
         Ok(user) => {

@@ -44,6 +44,10 @@ pub async fn handle(
         return not_found();
     }
     let query = req.uri().query().unwrap_or("").to_string();
+    let scope = req
+        .extensions()
+        .get::<super::workspaces::RepoScope>()
+        .copied();
     let user = user.0;
 
     let project = match state.store.project_by_slug(project_slug).await {
@@ -84,6 +88,9 @@ pub async fn handle(
         Err(StoreError::NotFound) => return not_found(),
         Err(e) => return internal(e),
     };
+    if scope.is_some_and(|s| s.0 != repo.id) {
+        return not_found();
+    }
 
     let remote_user = user
         .as_ref()
