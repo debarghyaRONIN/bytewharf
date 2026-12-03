@@ -63,3 +63,54 @@ body {
   font-size: 14px;
   line-height: 1.6;
 }
+
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.diff-no {
+  width: 1%;
+  min-width: 44px;
+  padding: 0 8px;
+  text-align: right;
+  color: var(--mantine-color-dimmed);
+  user-select: none;
+  vertical-align: top;
+}
+
+.diff-code {
+  padding: 0 12px;
+  white-space: pre;
+}
+
+.pr-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+  color: inherit;
+  text-decoration: none;
+}
+
+.pr-row:first-child {
+  border-top: none;
+}
+
+.pr-row:hover {
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
+/* Code must show exactly what was typed: no ligatures turning -> or || into symbols. */
+code,
+pre,
+.code-view,
+.diff-table,
+.mantine-Code-root {
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0, 'calt' 0;
+}

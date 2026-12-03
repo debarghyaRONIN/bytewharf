@@ -1,6 +1,6 @@
 import { Center, Loader } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
 
 import { api, ApiError } from './api'
 import { Layout } from './components/Layout'
@@ -52,11 +52,22 @@ export function App() {
     <Layout user={me.data}>
       <Routes>
         <Route path="/" element={<ProjectsPage />} />
-        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<AfterLogin />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/:project" element={<ProjectPage />} />
         <Route path="/:project/:repo/*" element={<RepoPage />} />
       </Routes>
     </Layout>
   )
+}
+
+/** Only same-site paths are followed, never "//evil.example" or absolute URLs. */
+export function safeNext(next: string | null) {
+  return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : '/'
+}
+
+/** A signed-in visit to /login goes on to where the sign-in was meant to lead. */
+function AfterLogin() {
+  const [params] = useSearchParams()
+  return <Navigate to={safeNext(params.get('next'))} replace />
 }

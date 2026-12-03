@@ -76,6 +76,70 @@ export interface ApiToken {
   lastUsedAt: number | null
 }
 
+export type PrState = 'open' | 'closed' | 'merged'
+export type MergeMethod = 'merge' | 'squash' | 'fast-forward'
+
+export interface PullRequest {
+  number: number
+  title: string
+  body: string
+  sourceBranch: string
+  targetBranch: string
+  author: string
+  state: PrState
+  mergeSha: string | null
+  mergedBy: string | null
+  createdAt: number
+  updatedAt: number
+  closedAt: number | null
+}
+
+export interface MergeCheck {
+  upToDate: boolean
+  canFastForward: boolean
+  clean: boolean
+  conflicts: string[]
+}
+
+export interface PullRequestView extends PullRequest {
+  sourceSha: string | null
+  targetSha: string | null
+  mergeCheck: MergeCheck | null
+  approvedBy: string[]
+  changesRequestedBy: string[]
+  permissions: { canComment: boolean; canReview: boolean; canMerge: boolean; canClose: boolean; canEdit: boolean }
+}
+
+export interface PrEvent {
+  id: number
+  author: string
+  kind: 'comment' | 'approve' | 'request_changes' | 'closed' | 'reopened' | 'merged'
+  body: string
+  commitSha: string | null
+  createdAt: number
+}
+
+export interface FileDiff {
+  path: string
+  oldPath: string | null
+  status: 'added' | 'deleted' | 'renamed' | 'modified'
+  additions: number
+  deletions: number
+  binary: boolean
+  tooLarge: boolean
+  patch: string
+}
+
+export interface Comparison {
+  baseSha: string
+  headSha: string
+  mergeBase: string | null
+  commits: Commit[]
+  behind: number
+  files: FileDiff[]
+  filesTruncated: boolean
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -102,6 +166,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 const enc = encodeURIComponent
 const repoPath = (project: string, repo: string) => `/projects/${enc(project)}/repos/${enc(repo)}`
+const pullPath = (project: string, repo: string, n: number) => `${repoPath(project, repo)}/pulls/${n}`
 const query = (params: Record<string, string | undefined>) => {
   const q = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) if (v) q.set(k, v)
@@ -143,4 +208,24 @@ export const api = {
     request<Blob>('GET', `${repoPath(project, repo)}/file${query({ ref, path })}`),
   commits: (project: string, repo: string, ref: string, path?: string) =>
     request<Commit[]>('GET', `${repoPath(project, repo)}/commits${query({ ref, path })}`),
+
+  compare: (project: string, repo: string, base: string, head: string) =>
+    request<Comparison & { mergeCheck: MergeCheck }>('GET', `${repoPath(project, repo)}/compare${query({ base, head })}`),
+  pulls: (project: string, repo: string, state: PrState | 'all') =>
+    request<PullRequest[]>('GET', `${repoPath(project, repo)}/pulls${query({ state })}`),
+  createPull: (project: string, repo: string, p: { title: string; body: string; sourceBranch: string; targetBranch: string }) =>
+    request<PullRequest>('POST', `${repoPath(project, repo)}/pulls`, p),
+  pull: (project: string, repo: string, n: number) => request<PullRequestView>('GET', `${pullPath(project, repo, n)}`),
+  editPull: (project: string, repo: string, n: number, title: string, body: string) =>
+    request<void>('PATCH', pullPath(project, repo, n), { title, body }),
+  pullEvents: (project: string, repo: string, n: number) => request<PrEvent[]>('GET', `${pullPath(project, repo, n)}/events`),
+  pullDiff: (project: string, repo: string, n: number) => request<Comparison>('GET', `${pullPath(project, repo, n)}/diff`),
+  commentPull: (project: string, repo: string, n: number, body: string) =>
+    request<PrEvent>('POST', `${pullPath(project, repo, n)}/comments`, { body }),
+  reviewPull: (project: string, repo: string, n: number, verdict: 'approve' | 'request_changes', body: string) =>
+    request<PrEvent>('POST', `${pullPath(project, repo, n)}/reviews`, { verdict, body }),
+  mergePull: (project: string, repo: string, n: number, method: MergeMethod, message: string) =>
+    request<PullRequest>('POST', `${pullPath(project, repo, n)}/merge`, { method, message }),
+  closePull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/close`),
+  reopenPull: (project: string, repo: string, n: number) => request<PullRequest>('POST', `${pullPath(project, repo, n)}/reopen`),
 }

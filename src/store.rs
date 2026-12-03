@@ -7,6 +7,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod pulls;
+pub use pulls::*;
+
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -50,10 +53,16 @@ fn conflict(err: rusqlite::Error) -> StoreError {
     }
 }
 
-const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_initial",
-    include_str!("../migrations/0001_initial.sql"),
-)];
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_initial",
+        include_str!("../migrations/0001_initial.sql"),
+    ),
+    (
+        "0002_pull_requests",
+        include_str!("../migrations/0002_pull_requests.sql"),
+    ),
+];
 
 #[derive(Clone)]
 pub struct Store {

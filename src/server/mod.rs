@@ -2,6 +2,7 @@
 
 mod api;
 mod git;
+mod pulls;
 mod ui;
 
 use std::sync::LazyLock;
@@ -94,6 +95,46 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/repos/{repo}/commits",
             get(api::commits),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/compare",
+            get(pulls::compare),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls",
+            get(pulls::list).post(pulls::create),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}",
+            get(pulls::get).patch(pulls::edit),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/events",
+            get(pulls::events),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/diff",
+            get(pulls::diff),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/comments",
+            post(pulls::comment),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/reviews",
+            post(pulls::review),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/merge",
+            post(pulls::merge),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/close",
+            post(pulls::close),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pulls/{number}/reopen",
+            post(pulls::reopen),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes));

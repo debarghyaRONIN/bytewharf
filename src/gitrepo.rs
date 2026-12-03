@@ -1,5 +1,8 @@
 //! Bare Git repositories on disk, managed by running the git binary.
 
+mod compare;
+pub use compare::*;
+
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -19,11 +22,19 @@ pub enum GitError {
     Invalid(String),
     #[error("git {cmd}: {msg}")]
     Failed { cmd: String, msg: String },
+    #[error("the branch moved while merging; try again")]
+    Moved,
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 }
 
 type Result<T> = std::result::Result<T, GitError>;
+
+struct CmdOutput {
+    status: i32,
+    stdout: String,
+    stderr: String,
+}
 
 #[derive(Clone)]
 pub struct GitManager {
@@ -134,6 +145,23 @@ impl GitManager {
             });
         }
         Ok(out.stdout)
+    }
+
+    /// Runs git in a repository and returns its exit code and output, without treating a
+    /// non-zero exit as an error. For commands that report answers through their exit code.
+    async fn output(&self, repo_id: i64, args: &[&str]) -> Result<CmdOutput> {
+        let out = self
+            .command()
+            .args(args)
+            .current_dir(self.path(repo_id))
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        Ok(CmdOutput {
+            status: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
     }
 
     async fn run_in(&self, repo_id: i64, args: &[&str]) -> Result<Vec<u8>> {
@@ -300,6 +328,7 @@ impl GitManager {
         let max = format!("--max-count={limit}");
         let mut args = vec![
             "log",
+            "--date-order",
             "-z",
             &max,
             "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at",

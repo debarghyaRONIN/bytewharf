@@ -1,11 +1,12 @@
 import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Select, Stack, Tabs, Text, Title } from '@mantine/core'
-import { IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconCode } from '@tabler/icons-react'
+import { IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { api, type Repo } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
+import { NewPull, PullDetail, PullList } from './Pulls'
 
 // Repository URLs: /<project>/<repo>[/tree/<path> | /blob/<path> | /commits], with ?ref=<branch>.
 export function RepoPage() {
@@ -71,23 +72,14 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const branches = useQuery({ queryKey: ['branches', repo.project, repo.slug], queryFn: () => api.branches(repo.project, repo.slug) })
   const withRef = (to: string) => (gitRef === repo.defaultBranch ? to : `${to}?ref=${encodeURIComponent(gitRef)}`)
 
+  const isPulls = view === 'pulls'
+  const tab = isPulls ? 'pulls' : view === 'commits' ? 'commits' : 'code'
+  const goTab = (v: string | null) =>
+    navigate(v === 'pulls' ? `${base}/pulls` : withRef(v === 'commits' ? `${base}/commits` : base))
+
   return (
     <Stack>
-      <Group justify="space-between" align="flex-end">
-        <Select
-          w={240}
-          label="Branch"
-          data={(branches.data ?? []).map((b) => b.name)}
-          value={gitRef}
-          allowDeselect={false}
-          searchable
-          onChange={(v) => v && navigate(`${base}/${view === 'blob' ? 'tree' : view}${view === 'commits' ? '' : '/' + (view === 'blob' ? parentOf(path) : path)}?ref=${encodeURIComponent(v)}`.replace(/\/\?/, '?'))}
-        />
-        <div style={{ width: 420, maxWidth: '100%' }}>
-          <CopyField label="Clone URL" value={repo.cloneUrl} />
-        </div>
-      </Group>
-      <Tabs value={view === 'commits' ? 'commits' : 'code'} onChange={(v) => navigate(withRef(v === 'commits' ? `${base}/commits` : base))}>
+      <Tabs value={tab} onChange={goTab}>
         <Tabs.List>
           <Tabs.Tab value="code" leftSection={<IconCode size={16} />}>
             Code
@@ -95,9 +87,44 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           <Tabs.Tab value="commits" leftSection={<IconGitCommit size={16} />}>
             Commits
           </Tabs.Tab>
+          <Tabs.Tab value="pulls" leftSection={<IconGitPullRequest size={16} />}>
+            Pull requests
+          </Tabs.Tab>
         </Tabs.List>
       </Tabs>
-      {view === 'commits' ? (
+      {!isPulls && (
+        <Group justify="space-between" align="flex-end">
+          <Select
+            w={240}
+            label="Branch"
+            data={(branches.data ?? []).map((b) => b.name)}
+            value={gitRef}
+            allowDeselect={false}
+            searchable
+            onChange={(v) =>
+              v &&
+              navigate(
+                `${base}/${view === 'blob' ? 'tree' : view}${view === 'commits' ? '' : '/' + (view === 'blob' ? parentOf(path) : path)}?ref=${encodeURIComponent(v)}`.replace(
+                  /\/\?/,
+                  '?',
+                ),
+              )
+            }
+          />
+          <div style={{ width: 420, maxWidth: '100%' }}>
+            <CopyField label="Clone URL" value={repo.cloneUrl} />
+          </div>
+        </Group>
+      )}
+      {isPulls ? (
+        path === '' ? (
+          <PullList repo={repo} />
+        ) : path === 'new' ? (
+          <NewPull repo={repo} />
+        ) : (
+          <PullDetail key={path} repo={repo} number={Number(path)} />
+        )
+      ) : view === 'commits' ? (
         <CommitList repo={repo} gitRef={gitRef} />
       ) : view === 'blob' ? (
         <FileView repo={repo} gitRef={gitRef} path={path} withRef={withRef} />

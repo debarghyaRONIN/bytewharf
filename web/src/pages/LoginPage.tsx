@@ -2,7 +2,6 @@ import { Alert, Anchor, Button, Center, Paper, PasswordInput, Stack, Text, TextI
 import { IconAnchor } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import { api } from '../api'
 
@@ -13,8 +12,6 @@ export function LoginPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const [params] = useSearchParams()
 
   const firstUser = setup.data?.needsFirstUser ?? false
   const signingUp = firstUser || mode === 'signup'
@@ -22,10 +19,8 @@ export function LoginPage() {
   const submit = useMutation({
     mutationFn: () => (signingUp ? api.signup(login, email, password) : api.login(login, password)),
     onSuccess: (user) => {
+      // Signing in swaps to the signed-in routes, where /login forwards to ?next.
       queryClient.setQueryData(['me'], user)
-      const next = params.get('next')
-      // Only follow same-site paths, never "//evil.example".
-      navigate(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true })
     },
   })
 

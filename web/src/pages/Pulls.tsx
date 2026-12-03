@@ -1,0 +1,531 @@
+import {
+  Alert,
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  Group,
+  Menu,
+  SegmentedControl,
+  Select,
+  Stack,
+  Tabs,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+} from '@mantine/core'
+import { notifications } from '@mantine/notifications'
+import {
+  IconAlertTriangle,
+  IconCheck,
+  IconChevronDown,
+  IconGitMerge,
+  IconGitPullRequest,
+  IconGitPullRequestClosed,
+  IconMessage,
+  IconX,
+} from '@tabler/icons-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+
+import { api, type MergeMethod, type PrEvent, type PrState, type PullRequest, type PullRequestView, type Repo } from '../api'
+import { DiffView } from '../components/DiffView'
+import { PageState } from '../components/PageState'
+import { timeAgo } from './RepoPage'
+
+const stateBadge: Record<PrState, { color: string; label: string; icon: React.ReactNode }> = {
+  open: { color: 'teal', label: 'Open', icon: <IconGitPullRequest size={14} /> },
+  merged: { color: 'violet', label: 'Merged', icon: <IconGitMerge size={14} /> },
+  closed: { color: 'red', label: 'Closed', icon: <IconGitPullRequestClosed size={14} /> },
+}
+
+function StateBadge({ state, size = 'md' }: { state: PrState; size?: 'sm' | 'md' | 'lg' }) {
+  const s = stateBadge[state]
+  return (
+    <Badge color={s.color} size={size} leftSection={s.icon} variant="filled">
+      {s.label}
+    </Badge>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export function PullList({ repo }: { repo: Repo }) {
+  const [state, setState] = useState<PrState | 'all'>('open')
+  const pulls = useQuery({
+    queryKey: ['pulls', repo.project, repo.slug, state],
+    queryFn: () => api.pulls(repo.project, repo.slug, state),
+  })
+  const base = `/${repo.project}/${repo.slug}`
+
+  return (
+    <Stack>
+      <Group justify="space-between">
+        <SegmentedControl
+          value={state}
+          onChange={(v) => setState(v as PrState | 'all')}
+          data={[
+            { value: 'open', label: 'Open' },
+            { value: 'merged', label: 'Merged' },
+            { value: 'closed', label: 'Closed' },
+            { value: 'all', label: 'All' },
+          ]}
+        />
+        <Button component={Link} to={`${base}/pulls/new`} leftSection={<IconGitPullRequest size={16} />}>
+          New pull request
+        </Button>
+      </Group>
+      <PageState query={pulls}>
+        {(list) =>
+          list.length === 0 ? (
+            <Card withBorder p="xl">
+              <Text c="dimmed" ta="center">
+                No {state === 'all' ? '' : state + ' '}pull requests.
+              </Text>
+            </Card>
+          ) : (
+            <Card withBorder p={0}>
+              {list.map((pr) => (
+                <Link key={pr.number} to={`${base}/pulls/${pr.number}`} className="pr-row">
+                  <span style={{ color: `var(--mantine-color-${stateBadge[pr.state].color}-6)`, paddingTop: 2 }}>
+                    {stateBadge[pr.state].icon}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Text fw={600} truncate>
+                      {pr.title}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      #{pr.number} · {pr.sourceBranch} → {pr.targetBranch} · opened {timeAgo(pr.createdAt)} by {pr.author}
+                    </Text>
+                  </div>
+                </Link>
+              ))}
+            </Card>
+          )
+        }
+      </PageState>
+    </Stack>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export function NewPull({ repo }: { repo: Repo }) {
+  const branches = useQuery({ queryKey: ['branches', repo.project, repo.slug], queryFn: () => api.branches(repo.project, repo.slug) })
+  const names = (branches.data ?? []).map((b) => b.name)
+  const [target, setTarget] = useState(repo.defaultBranch)
+  const [source, setSource] = useState<string | null>(null)
+  const [title, setTitle] = useState('')
+  const [body, setBody] = useState('')
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+
+  const ready = source && target && source !== target
+  const cmp = useQuery({
+    queryKey: ['compare', repo.project, repo.slug, target, source],
+    queryFn: () => api.compare(repo.project, repo.slug, target, source!),
+    enabled: !!ready,
+  })
+
+  const create = useMutation({
+    mutationFn: () => api.createPull(repo.project, repo.slug, { title, body, sourceBranch: source!, targetBranch: target }),
+    onSuccess: (pr) => {
+      queryClient.invalidateQueries({ queryKey: ['pulls', repo.project, repo.slug] })
+      navigate(`/${repo.project}/${repo.slug}/pulls/${pr.number}`)
+    },
+  })
+
+  return (
+    <Stack>
+      <Title order={3}>New pull request</Title>
+      <Card withBorder>
+        <Group align="flex-end">
+          <Select label="Merge into" data={names} value={target} onChange={(v) => v && setTarget(v)} allowDeselect={false} searchable w={220} />
+          <Text pb={8}>←</Text>
+          <Select
+            label="From"
+            placeholder="Choose a branch"
+            data={names.filter((n) => n !== target)}
+            value={source}
+            onChange={(v) => {
+              setSource(v)
+              if (v && !title) setTitle(v.replace(/[-_/]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase()))
+            }}
+            searchable
+            w={220}
+          />
+          {cmp.data &&
+            (cmp.data.mergeCheck.upToDate ? (
+              <Badge color="gray" variant="light" mb={8}>
+                Nothing to merge
+              </Badge>
+            ) : cmp.data.mergeCheck.clean ? (
+              <Badge color="teal" variant="light" leftSection={<IconCheck size={12} />} mb={8}>
+                Can merge
+              </Badge>
+            ) : (
+              <Badge color="orange" variant="light" leftSection={<IconAlertTriangle size={12} />} mb={8}>
+                Has conflicts
+              </Badge>
+            ))}
+        </Group>
+      </Card>
+
+      {ready && cmp.data && !cmp.data.mergeCheck.upToDate && (
+        <>
+          <Card withBorder>
+            <Stack>
+              {create.error && <Alert color="red">{create.error.message}</Alert>}
+              <TextInput label="Title" value={title} onChange={(e) => setTitle(e.currentTarget.value)} required />
+              <Textarea label="Description" value={body} onChange={(e) => setBody(e.currentTarget.value)} autosize minRows={4} />
+              <Group justify="flex-end">
+                <Button onClick={() => create.mutate()} loading={create.isPending} disabled={!title.trim()}>
+                  Open pull request
+                </Button>
+              </Group>
+            </Stack>
+          </Card>
+          <Text fw={600}>
+            {cmp.data.commits.length} commit{cmp.data.commits.length === 1 ? '' : 's'}
+          </Text>
+          <DiffView files={cmp.data.files} truncated={cmp.data.filesTruncated} />
+        </>
+      )}
+      {cmp.error && <Alert color="red">{cmp.error.message}</Alert>}
+    </Stack>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export function PullDetail({ repo, number }: { repo: Repo; number: number }) {
+  const pr = useQuery({ queryKey: ['pull', repo.project, repo.slug, number], queryFn: () => api.pull(repo.project, repo.slug, number) })
+  const [tab, setTab] = useState<string | null>('conversation')
+
+  return (
+    <PageState query={pr}>
+      {(p) => (
+        <Stack>
+          <div>
+            <Title order={3}>
+              {p.title}{' '}
+              <Text span c="dimmed" inherit fw={400}>
+                #{p.number}
+              </Text>
+            </Title>
+            <Group gap="xs" mt={6}>
+              <StateBadge state={p.state} />
+              <Text size="sm" c="dimmed">
+                <b>{p.author}</b> wants to merge <code>{p.sourceBranch}</code> into <code>{p.targetBranch}</code>
+                {p.state === 'merged' && p.mergedBy && (
+                  <>
+                    {' '}
+                    · merged by <b>{p.mergedBy}</b> {p.closedAt && timeAgo(p.closedAt)}
+                  </>
+                )}
+              </Text>
+            </Group>
+          </div>
+          <Tabs value={tab} onChange={setTab} keepMounted={false}>
+            <Tabs.List>
+              <Tabs.Tab value="conversation" leftSection={<IconMessage size={16} />}>
+                Conversation
+              </Tabs.Tab>
+              <Tabs.Tab value="commits">Commits</Tabs.Tab>
+              <Tabs.Tab value="files">Files changed</Tabs.Tab>
+            </Tabs.List>
+            <Tabs.Panel value="conversation" pt="md">
+              <Conversation repo={repo} pr={p} />
+            </Tabs.Panel>
+            <Tabs.Panel value="commits" pt="md">
+              <PullChanges repo={repo} number={number} show="commits" />
+            </Tabs.Panel>
+            <Tabs.Panel value="files" pt="md">
+              <PullChanges repo={repo} number={number} show="files" />
+            </Tabs.Panel>
+          </Tabs>
+        </Stack>
+      )}
+    </PageState>
+  )
+}
+
+function PullChanges({ repo, number, show }: { repo: Repo; number: number; show: 'commits' | 'files' }) {
+  const diff = useQuery({
+    queryKey: ['pullDiff', repo.project, repo.slug, number],
+    queryFn: () => api.pullDiff(repo.project, repo.slug, number),
+  })
+  return (
+    <PageState query={diff}>
+      {(d) =>
+        show === 'files' ? (
+          <DiffView files={d.files} truncated={d.filesTruncated} />
+        ) : (
+          <Card withBorder p={0}>
+            {d.commits.map((c) => (
+              <div key={c.sha} className="pr-row">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Text fw={500} truncate>
+                    {c.title}
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    {c.authorName} committed {timeAgo(c.authoredAt)}
+                  </Text>
+                </div>
+                <Badge variant="outline" color="gray" ff="monospace" tt="none">
+                  {c.shortSha}
+                </Badge>
+              </div>
+            ))}
+          </Card>
+        )
+      }
+    </PageState>
+  )
+}
+
+const eventText: Record<PrEvent['kind'], { verb: string; color: string; icon: React.ReactNode }> = {
+  comment: { verb: 'commented', color: 'gray', icon: <IconMessage size={14} /> },
+  approve: { verb: 'approved these changes', color: 'teal', icon: <IconCheck size={14} /> },
+  request_changes: { verb: 'requested changes', color: 'orange', icon: <IconX size={14} /> },
+  closed: { verb: 'closed this', color: 'red', icon: <IconGitPullRequestClosed size={14} /> },
+  reopened: { verb: 'reopened this', color: 'teal', icon: <IconGitPullRequest size={14} /> },
+  merged: { verb: 'merged this', color: 'violet', icon: <IconGitMerge size={14} /> },
+}
+
+function Conversation({ repo, pr }: { repo: Repo; pr: PullRequestView }) {
+  const events = useQuery({
+    queryKey: ['pullEvents', repo.project, repo.slug, pr.number],
+    queryFn: () => api.pullEvents(repo.project, repo.slug, pr.number),
+  })
+  const queryClient = useQueryClient()
+  const [comment, setComment] = useState('')
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['pull', repo.project, repo.slug, pr.number] })
+    queryClient.invalidateQueries({ queryKey: ['pullEvents', repo.project, repo.slug, pr.number] })
+    queryClient.invalidateQueries({ queryKey: ['pulls', repo.project, repo.slug] })
+  }
+  const onError = (err: Error) => notifications.show({ color: 'red', message: err.message })
+
+  const addComment = useMutation({
+    mutationFn: () => api.commentPull(repo.project, repo.slug, pr.number, comment),
+    onSuccess: () => {
+      setComment('')
+      refresh()
+    },
+    onError,
+  })
+  const review = useMutation({
+    mutationFn: (verdict: 'approve' | 'request_changes') => api.reviewPull(repo.project, repo.slug, pr.number, verdict, comment),
+    onSuccess: () => {
+      setComment('')
+      refresh()
+    },
+    onError,
+  })
+  const toggle = useMutation({
+    mutationFn: () =>
+      pr.state === 'open' ? api.closePull(repo.project, repo.slug, pr.number) : api.reopenPull(repo.project, repo.slug, pr.number),
+    onSuccess: refresh,
+    onError,
+  })
+
+  return (
+    <Stack>
+      <EventCard author={pr.author} when={pr.createdAt} verb="opened this pull request" body={pr.body || '_No description._'} />
+      <PageState query={events}>
+        {(list) => (
+          <>
+            {list.map((e) =>
+              e.kind === 'comment' || e.body ? (
+                <EventCard key={e.id} author={e.author} when={e.createdAt} verb={eventText[e.kind].verb} body={e.body} kind={e.kind} />
+              ) : (
+                <Group key={e.id} gap="xs" pl="md">
+                  <Badge circle color={eventText[e.kind].color} size="lg" variant="light">
+                    {eventText[e.kind].icon}
+                  </Badge>
+                  <Text size="sm">
+                    <b>{e.author}</b> {eventText[e.kind].verb}
+                    {e.kind === 'merged' && e.commitSha && (
+                      <>
+                        {' '}
+                        in <code>{e.commitSha.slice(0, 8)}</code>
+                      </>
+                    )}{' '}
+                    <Text span c="dimmed" inherit>
+                      {timeAgo(e.createdAt)}
+                    </Text>
+                  </Text>
+                </Group>
+              ),
+            )}
+          </>
+        )}
+      </PageState>
+
+      {pr.state === 'open' && <MergeBox repo={repo} pr={pr} onDone={refresh} />}
+
+      {pr.permissions.canComment && (
+        <Card withBorder>
+          <Stack gap="sm">
+            <Textarea
+              placeholder={pr.permissions.canReview ? 'Leave a comment or review' : 'Leave a comment'}
+              value={comment}
+              onChange={(e) => setComment(e.currentTarget.value)}
+              autosize
+              minRows={3}
+            />
+            <Group justify="space-between">
+              <Group gap="xs">
+                {pr.permissions.canClose && (
+                  <Button variant="default" onClick={() => toggle.mutate()} loading={toggle.isPending}>
+                    {pr.state === 'open' ? 'Close pull request' : 'Reopen pull request'}
+                  </Button>
+                )}
+              </Group>
+              <Group gap="xs">
+                {pr.permissions.canReview && (
+                  <>
+                    <Button variant="light" color="orange" onClick={() => review.mutate('request_changes')} loading={review.isPending}>
+                      Request changes
+                    </Button>
+                    <Button variant="light" color="teal" onClick={() => review.mutate('approve')} loading={review.isPending}>
+                      Approve
+                    </Button>
+                  </>
+                )}
+                <Button onClick={() => addComment.mutate()} loading={addComment.isPending} disabled={!comment.trim()}>
+                  Comment
+                </Button>
+              </Group>
+            </Group>
+          </Stack>
+        </Card>
+      )}
+    </Stack>
+  )
+}
+
+function EventCard({ author, when, verb, body, kind }: { author: string; when: number; verb: string; body: string; kind?: PrEvent['kind'] }) {
+  const accent = kind && kind !== 'comment' ? `var(--mantine-color-${eventText[kind].color}-5)` : undefined
+  return (
+    <Card withBorder p={0} style={accent ? { borderLeft: `3px solid ${accent}` } : undefined}>
+      <Group px="md" py={8} gap="xs" style={{ borderBottom: '1px solid var(--mantine-color-default-border)' }}>
+        <Avatar size={22} radius="xl" color="teal">
+          {author.slice(0, 2).toUpperCase()}
+        </Avatar>
+        <Text size="sm">
+          <b>{author}</b> {verb}{' '}
+          <Text span c="dimmed" inherit>
+            {timeAgo(when)}
+          </Text>
+        </Text>
+      </Group>
+      <Text p="md" size="sm" className="markdown">
+        {body}
+      </Text>
+    </Card>
+  )
+}
+
+const methodLabel: Record<MergeMethod, string> = {
+  merge: 'Create a merge commit',
+  squash: 'Squash and merge',
+  'fast-forward': 'Fast-forward',
+}
+
+function MergeBox({ repo, pr, onDone }: { repo: Repo; pr: PullRequestView; onDone: () => void }) {
+  const check = pr.mergeCheck
+  const [method, setMethod] = useState<MergeMethod>('merge')
+  const queryClient = useQueryClient()
+  const merge = useMutation({
+    mutationFn: () => api.mergePull(repo.project, repo.slug, pr.number, method, ''),
+    onSuccess: (merged: PullRequest) => {
+      notifications.show({ color: 'violet', message: `Merged #${merged.number}` })
+      queryClient.invalidateQueries({ queryKey: ['repo', repo.project, repo.slug] })
+      onDone()
+    },
+    onError: (err: Error) => notifications.show({ color: 'red', message: err.message }),
+  })
+
+  if (!check) {
+    return (
+      <Alert color="gray" icon={<IconAlertTriangle size={18} />}>
+        A branch of this pull request no longer exists, so it cannot be merged.
+      </Alert>
+    )
+  }
+  const blocked = check.upToDate || !check.clean || (method === 'fast-forward' && !check.canFastForward)
+
+  return (
+    <Card withBorder style={{ borderLeft: `3px solid var(--mantine-color-${check.clean ? 'teal' : 'orange'}-6)` }}>
+      <Stack gap="sm">
+        {pr.changesRequestedBy.length > 0 && (
+          <Text size="sm" c="orange">
+            <IconX size={14} /> Changes requested by {pr.changesRequestedBy.join(', ')}
+          </Text>
+        )}
+        {pr.approvedBy.length > 0 && (
+          <Text size="sm" c="teal">
+            <IconCheck size={14} /> Approved by {pr.approvedBy.join(', ')}
+          </Text>
+        )}
+        {check.upToDate ? (
+          <Text fw={600}>{pr.targetBranch} already contains these changes.</Text>
+        ) : check.clean ? (
+          <Text fw={600}>No conflicts with {pr.targetBranch}.</Text>
+        ) : (
+          <div>
+            <Text fw={600} c="orange">
+              This branch has conflicts that must be resolved:
+            </Text>
+            {check.conflicts.map((f) => (
+              <Text key={f} size="sm" ff="monospace">
+                {f}
+              </Text>
+            ))}
+          </div>
+        )}
+        {pr.permissions.canMerge ? (
+          <Group gap={0}>
+            <Button
+              color="violet"
+              leftSection={<IconGitMerge size={16} />}
+              onClick={() => merge.mutate()}
+              loading={merge.isPending}
+              disabled={blocked}
+              style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+            >
+              {methodLabel[method]}
+            </Button>
+            <Menu position="bottom-end">
+              <Menu.Target>
+                <Button color="violet" px={8} disabled={merge.isPending} style={{ borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeft: '1px solid rgba(255,255,255,0.3)' }} aria-label="Choose merge method">
+                  <IconChevronDown size={16} />
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {(Object.keys(methodLabel) as MergeMethod[]).map((m) => (
+                  <Menu.Item
+                    key={m}
+                    onClick={() => setMethod(m)}
+                    disabled={m === 'fast-forward' && !check.canFastForward}
+                    leftSection={m === method ? <IconCheck size={14} /> : <span style={{ width: 14 }} />}
+                  >
+                    {methodLabel[m]}
+                  </Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
+          </Group>
+        ) : (
+          <Text size="sm" c="dimmed">
+            Only writers can merge.
+          </Text>
+        )}
+      </Stack>
+    </Card>
+  )
+}

@@ -16,9 +16,9 @@ use crate::auth::{
 };
 use crate::store::{ApiToken, Member, Project, Repo, Role, StoreError, User};
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(super) type ApiResult<T> = Result<T, ApiError>;
 
-fn require_user(user: &CurrentUser) -> ApiResult<&User> {
+pub(super) fn require_user(user: &CurrentUser) -> ApiResult<&User> {
     user.0
         .as_ref()
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))
@@ -29,7 +29,7 @@ fn with_session(state: &AppState, status: StatusCode, token: &str, user: User) -
     (status, [(header::SET_COOKIE, cookie)], Json(user)).into_response()
 }
 
-fn char_len(s: &str) -> usize {
+pub(super) fn char_len(s: &str) -> usize {
     s.chars().count()
 }
 
@@ -206,7 +206,7 @@ pub async fn delete_token(
 
 /// Loads a project and checks the caller holds at least `min` in it. A project the caller cannot
 /// read is reported as not found, so private project names do not leak.
-async fn load_project(
+pub(super) async fn load_project(
     state: &AppState,
     user: &CurrentUser,
     slug: &str,
@@ -234,7 +234,7 @@ async fn load_project(
     Ok((project, role))
 }
 
-async fn load_repo(
+pub(super) async fn load_repo(
     state: &AppState,
     user: &CurrentUser,
     project: &str,
