@@ -29,6 +29,7 @@ import { Link } from 'react-router-dom'
 import { api, WEBHOOK_EVENTS, type Delivery, type PipelineSchedule, type ProjectWithRole, type Repo, type Webhook, type WebhookInput } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
+import { Caches } from './Builds'
 import { timeAgo } from './RepoPage'
 
 const statusColor: Record<string, string> = { delivered: 'teal', failed: 'red', pending: 'yellow' }
@@ -316,6 +317,10 @@ export function RepoAutomation({ repo }: { repo: Repo }) {
         Schedules
       </Title>
       <Schedules repo={repo} canEdit={project.data?.role === 'admin'} canRun={project.data?.role === 'admin' || project.data?.role === 'writer'} />
+      <Title order={4} mt="md">
+        Caches
+      </Title>
+      <Caches repo={repo} canEdit={project.data?.role === 'admin' || project.data?.role === 'writer'} />
       <Title order={4} mt="md">
         Pipeline triggers
       </Title>

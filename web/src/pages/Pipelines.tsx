@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Card, Code, Group, Loader, ScrollArea, Select, Stack, Text, TextInput, Title, UnstyledButton } from '@mantine/core'
+import { Alert, Anchor, Badge, Button, Card, Code, Group, Loader, Menu, ScrollArea, Tabs, Select, Stack, Text, TextInput, Title, UnstyledButton } from '@mantine/core'
 import {
   IconAlertTriangle,
   IconBan,
@@ -8,7 +8,9 @@ import {
   IconCircleDashed,
   IconClock,
   IconHandStop,
+  IconPencil,
   IconPlayerPlay,
+  IconBug,
   IconRefresh,
   IconX,
 } from '@tabler/icons-react'
@@ -18,6 +20,7 @@ import { Link, useNavigate } from 'react-router-dom'
 
 import { api, ApiError, type JobStatus, type Repo, type Run, type RunJob, type RunRef, type RunStatus, type RunStep, type RunView } from '../api'
 import { PageState } from '../components/PageState'
+import { RunArtifactsPanel, RunTestsPanel, TestsButton } from './Builds'
 import { timeAgo } from './RepoPage'
 
 const STATUS: Record<RunStatus | RunStep['status'], { color: string; label: string }> = {
@@ -101,7 +104,15 @@ export function RunList({ repo }: { repo: Repo }) {
   return (
     <Stack>
       <Group justify="space-between">
-        <Title order={4}>Pipeline runs</Title>
+        <Group gap="xs">
+          <Title order={4}>Pipeline runs</Title>
+          <TestsButton repo={repo} />
+          {canWrite && (
+            <Button component={Link} to={`${base}/pipelines/edit`} variant="default" size="xs" leftSection={<IconPencil size={14} />}>
+              Edit pipeline
+            </Button>
+          )}
+        </Group>
         {canWrite && <StartRun repo={repo} />}
       </Group>
       <PageState query={runs}>
@@ -202,8 +213,9 @@ export function RunDetail({ repo, number }: { repo: Repo; number: number }) {
   const canWrite = useCanWrite(repo.project)
   const refresh = () => qc.invalidateQueries({ queryKey: ['run', repo.project, repo.slug, number] })
   const cancel = useMutation({ mutationFn: () => api.cancelRun(repo.project, repo.slug, number), onSuccess: refresh })
-  const retry = useMutation({ mutationFn: () => api.retryRun(repo.project, repo.slug, number), onSuccess: refresh })
+  const retry = useMutation({ mutationFn: (debug: boolean) => api.retryRun(repo.project, repo.slug, number, debug), onSuccess: refresh })
   const [selected, setSelected] = useState<number | null>(null)
+  const [tab, setTab] = useState<string | null>('jobs')
 
   return (
     <PageState query={run}>
@@ -249,9 +261,29 @@ export function RunDetail({ repo, number }: { repo: Repo; number: number }) {
                     </Button>
                   )}
                   {!active(r.status) && r.status !== 'success' && r.jobs.length > 0 && (
-                    <Button variant="default" leftSection={<IconRefresh size={16} />} loading={retry.isPending} onClick={() => retry.mutate()}>
-                      Retry failed jobs
-                    </Button>
+                    <Group gap={0}>
+                      <Button
+                        variant="default"
+                        leftSection={<IconRefresh size={16} />}
+                        loading={retry.isPending}
+                        onClick={() => retry.mutate(false)}
+                        style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+                      >
+                        Retry failed jobs
+                      </Button>
+                      <Menu position="bottom-end">
+                        <Menu.Target>
+                          <Button variant="default" px={8} aria-label="More retry options" style={{ borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeft: 0 }}>
+                            <IconChevronDown size={14} />
+                          </Button>
+                        </Menu.Target>
+                        <Menu.Dropdown>
+                          <Menu.Item leftSection={<IconBug size={16} />} onClick={() => retry.mutate(true)}>
+                            Retry with debug output
+                          </Menu.Item>
+                        </Menu.Dropdown>
+                      </Menu>
+                    </Group>
                   )}
                 </Group>
               )}
@@ -264,8 +296,23 @@ export function RunDetail({ repo, number }: { repo: Repo; number: number }) {
                 </Text>
               </Alert>
             )}
-            {r.jobs.length > 1 && <JobGraph jobs={r.jobs} selected={job?.id ?? null} onSelect={setSelected} />}
-            {job && <JobPanel repo={repo} run={r} job={job} onChange={refresh} />}
+            <Tabs value={tab} onChange={setTab}>
+              <Tabs.List>
+                <Tabs.Tab value="jobs">Jobs</Tabs.Tab>
+                <Tabs.Tab value="tests">Tests</Tabs.Tab>
+                <Tabs.Tab value="artifacts">Artifacts</Tabs.Tab>
+              </Tabs.List>
+            </Tabs>
+            {tab === 'tests' ? (
+              <RunTestsPanel repo={repo} run={r.number} />
+            ) : tab === 'artifacts' ? (
+              <RunArtifactsPanel repo={repo} run={r.number} />
+            ) : (
+              <>
+                {r.jobs.length > 1 && <JobGraph jobs={r.jobs} selected={job?.id ?? null} onSelect={setSelected} />}
+                {job && <JobPanel repo={repo} run={r} job={job} onChange={refresh} />}
+              </>
+            )}
           </Stack>
         )
       }}
@@ -292,7 +339,7 @@ function RunLink({ run }: { run: RunRef }) {
 }
 
 /** Jobs in columns: each column holds the jobs whose needs are all in earlier columns. */
-function JobGraph({ jobs, selected, onSelect }: { jobs: RunJob[]; selected: number | null; onSelect: (id: number) => void }) {
+export function JobGraph({ jobs, selected, onSelect }: { jobs: RunJob[]; selected: number | null; onSelect: (id: number) => void }) {
   const depth = new Map<string, number>()
   const groupNeeds = new Map(jobs.map((j) => [j.group, j.needs]))
   const depthOf = (g: string, seen: Set<string> = new Set()): number => {
@@ -384,6 +431,7 @@ function JobPanel({ repo, run, job, onChange }: { repo: Repo; run: RunView; job:
     job.needs.length > 0 && `needs ${job.needs.join(', ')}`,
     job.if && `if ${job.if}`,
     job.retries > 0 && `retries up to ${job.retries}×`,
+    job.runsOn.length > 0 && `runs on ${job.runsOn.join(', ')}`,
     job.runner && `runner ${job.runner}`,
   ].filter(Boolean)
   return (
@@ -395,6 +443,11 @@ function JobPanel({ repo, run, job, onChange }: { repo: Repo; run: RunView; job:
           {JOB_LABEL[job.status]}
         </Badge>
         {job.attempt > 1 && <Badge variant="outline">attempt {job.attempt}</Badge>}
+        {job.debug && (
+          <Badge variant="light" color="grape" leftSection={<IconBug size={12} />}>
+            debug
+          </Badge>
+        )}
       </Group>
       {facts.length > 0 && (
         <Text size="xs" c="dimmed">

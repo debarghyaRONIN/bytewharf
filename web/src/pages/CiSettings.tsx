@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Button, Card, Code, Group, PasswordInput, Stack, Table, Text, TextInput, Title } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Card, Code, Group, PasswordInput, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
 import { IconTrash } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -128,6 +128,8 @@ export function RunnersPanel() {
     },
   })
   const remove = useMutation({ mutationFn: api.deleteRunner, onSuccess: refresh })
+  const pause = useMutation({ mutationFn: (r: { id: number; paused: boolean }) => api.pauseRunner(r.id, r.paused), onSuccess: refresh })
+  const queue = useQuery({ queryKey: ['runner-queue'], queryFn: api.runnerQueue, refetchInterval: 10000 })
   const origin = window.location.origin
 
   return (
@@ -168,11 +170,34 @@ export function RunnersPanel() {
             <Stack gap="xs">
               <Text size="sm">It won't be shown again. Start the runner with:</Text>
               <CopyField value={token} />
-              <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token} \\\nbytewharf-runner`}</Code>
+              <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token} \\\nBYTEWHARF_RUNNER_LABELS=linux,x64 \\\nbytewharf-runner`}</Code>
             </Stack>
           </Alert>
         )}
       </Card>
+      {queue.data && (
+        <Card withBorder>
+          <Group gap="xl">
+            <QueueStat label="Queued jobs" value={queue.data.queued} />
+            <QueueStat label="Running" value={queue.data.runningJobs} />
+            <QueueStat label="Online runners" value={queue.data.runnersOnline} />
+            <QueueStat label="Free slots" value={Math.max(0, queue.data.capacity - queue.data.runningJobs)} />
+            {queue.data.oldestQueuedAt && <QueueStat label="Longest wait" value={timeAgo(queue.data.oldestQueuedAt).replace(' ago', '')} />}
+          </Group>
+          {queue.data.byLabels
+            .filter((g) => g.runners === 0)
+            .map((g) => (
+              <Alert key={g.labels.join(',')} color="orange" mt="sm">
+                {g.queued} queued job{g.queued === 1 ? '' : 's'} need a runner with{' '}
+                {g.labels.length ? `labels ${g.labels.join(', ')}` : 'no particular labels'}, and none is online.
+              </Alert>
+            ))}
+          <Text size="xs" c="dimmed" mt="sm">
+            Autoscalers can read this report at <Code>GET /api/v1/runner/queue</Code> with a runner token and start runners with{' '}
+            <Code>BYTEWHARF_RUNNER_EPHEMERAL=1</Code>, which exit after one job.
+          </Text>
+        </Card>
+      )}
       <PageState query={runners}>
         {(list) =>
           list.length === 0 ? (
@@ -185,17 +210,64 @@ export function RunnersPanel() {
                 <Table.Thead>
                   <Table.Tr>
                     <Table.Th>Name</Table.Th>
-                    <Table.Th>Registered</Table.Th>
+                    <Table.Th>Labels</Table.Th>
+                    <Table.Th>Running</Table.Th>
                     <Table.Th>Last contact</Table.Th>
+                    <Table.Th>Active</Table.Th>
                     <Table.Th w={60} />
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
                   {list.map((r) => (
                     <Table.Tr key={r.id}>
-                      <Table.Td>{r.name}</Table.Td>
-                      <Table.Td>{timeAgo(r.createdAt)}</Table.Td>
+                      <Table.Td>
+                        <Group gap={6} wrap="nowrap">
+                          <span className="runner-dot" data-online={r.online || undefined} />
+                          <Text size="sm" fw={500}>
+                            {r.name}
+                          </Text>
+                        </Group>
+                        <Text size="xs" c="dimmed">
+                          {r.online ? 'online' : 'offline'}
+                          {r.version && ` · v${r.version}`} · {r.capacity} slot{r.capacity === 1 ? '' : 's'}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <Group gap={4}>
+                          {r.labels.length === 0 ? (
+                            <Text size="xs" c="dimmed">
+                              none
+                            </Text>
+                          ) : (
+                            r.labels.map((l) => (
+                              <Badge key={l} variant="light" size="sm">
+                                {l}
+                              </Badge>
+                            ))
+                          )}
+                        </Group>
+                      </Table.Td>
+                      <Table.Td>
+                        {r.jobs.length === 0 ? (
+                          <Text size="xs" c="dimmed">
+                            idle
+                          </Text>
+                        ) : (
+                          r.jobs.map((j, i) => (
+                            <Text key={i} size="xs">
+                              {j.repo} #{j.runNumber} {j.job}
+                            </Text>
+                          ))
+                        )}
+                      </Table.Td>
                       <Table.Td>{r.lastSeenAt ? timeAgo(r.lastSeenAt) : 'Never'}</Table.Td>
+                      <Table.Td>
+                        <Switch
+                          checked={!r.paused}
+                          onChange={(e) => pause.mutate({ id: r.id, paused: !e.currentTarget.checked })}
+                          aria-label={`${r.paused ? 'Resume' : 'Pause'} ${r.name}`}
+                        />
+                      </Table.Td>
                       <Table.Td>
                         <ActionIcon
                           variant="subtle"
@@ -215,5 +287,18 @@ export function RunnersPanel() {
         }
       </PageState>
     </Stack>
+  )
+}
+
+function QueueStat({ label, value }: { label: string; value: number | string }) {
+  return (
+    <div>
+      <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
+        {label}
+      </Text>
+      <Text fw={700} size="lg">
+        {value}
+      </Text>
+    </div>
   )
 }

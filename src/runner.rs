@@ -35,6 +35,10 @@ pub struct RunnerConfig {
     pub cpus: Option<String>,
     /// How many jobs to run at the same time.
     pub concurrency: usize,
+    /// Labels jobs can ask for with `runs_on`.
+    pub labels: Vec<String>,
+    /// Run one job, then exit: for runners an autoscaler starts per job.
+    pub ephemeral: bool,
 }
 
 impl RunnerConfig {
@@ -62,6 +66,21 @@ impl RunnerConfig {
                     .filter(|n| (1..=32).contains(n))
                     .context("BYTEWHARF_RUNNER_CONCURRENCY must be a number from 1 to 32")?,
             },
+            labels: {
+                let mut labels: Vec<String> = env("BYTEWHARF_RUNNER_LABELS")
+                    .unwrap_or_default()
+                    .split([',', ' '])
+                    .map(|l| l.trim().to_ascii_lowercase())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if let Some(bad) = labels.iter().find(|l| !crate::pipeline::valid_label(l)) {
+                    bail!("BYTEWHARF_RUNNER_LABELS: {bad:?} is not a valid label");
+                }
+                labels.sort();
+                labels.dedup();
+                labels
+            },
+            ephemeral: env("BYTEWHARF_RUNNER_EPHEMERAL").is_some_and(|v| v == "1" || v == "true"),
         })
     }
 }
@@ -79,7 +98,37 @@ pub struct Job {
     /// A file in the workspace to send back as more jobs for the run.
     #[serde(default)]
     pub generate: Option<String>,
+    #[serde(default)]
+    pub debug: bool,
+    #[serde(default)]
+    pub resources: crate::pipeline::Resources,
+    #[serde(default)]
+    pub artifacts: Option<crate::pipeline::Artifacts>,
+    #[serde(default)]
+    pub reports: Vec<String>,
+    #[serde(default)]
+    pub cache: Option<JobCache>,
+    #[serde(default)]
+    pub downloads: Vec<Download>,
     pub steps: Vec<JobStep>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCache {
+    pub key: String,
+    pub paths: Vec<String>,
+    pub restored: Option<String>,
+    pub exact: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Download {
+    pub id: i64,
+    pub path: String,
+    pub kind: String,
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,7 +149,17 @@ struct Control {
 pub async fn run_forever(cfg: RunnerConfig) -> anyhow::Result<()> {
     check_docker(&cfg).await?;
     let client = Client::builder().timeout(Duration::from_secs(60)).build()?;
-    tracing::info!(server = %cfg.server, slots = cfg.concurrency, "runner started; waiting for work");
+    tracing::info!(server = %cfg.server, slots = cfg.concurrency, labels = ?cfg.labels, "runner started; waiting for work");
+    if cfg.ephemeral {
+        // One job, then exit.
+        loop {
+            if let Some(job) = claim(&client, &cfg).await? {
+                let outcome = execute(&client, &cfg, job).await;
+                tracing::info!("job finished: {outcome}; exiting (ephemeral runner)");
+                return Ok(());
+            }
+        }
+    }
     let mut slots = Vec::new();
     for _ in 0..cfg.concurrency {
         slots.push(tokio::spawn(work(client.clone(), cfg.clone())));
@@ -159,6 +218,11 @@ async fn claim(client: &Client, cfg: &RunnerConfig) -> anyhow::Result<Option<Job
         .post(format!("{}/api/v1/runner/claim", cfg.server))
         .bearer_auth(&cfg.token)
         .header("X-Bytewharf-Request", "1")
+        .json(&json!({
+            "labels": cfg.labels,
+            "version": env!("CARGO_PKG_VERSION"),
+            "capacity": if cfg.ephemeral { 1 } else { cfg.concurrency },
+        }))
         .send()
         .await?;
     match res.status() {
@@ -265,6 +329,14 @@ async fn execute(client: &Client, cfg: &RunnerConfig, job: Job) -> &'static str 
         },
         _ => (status, error),
     };
+    let (status, error) = match collect_outputs(cfg, &api, &job, &tag, &volume, status).await {
+        Ok(()) => (status, error),
+        Err(e) if status == "success" => ("failure", format!("{e:#}")),
+        Err(e) => {
+            tracing::warn!("collecting outputs of a failed job: {e:#}");
+            (status, error)
+        }
+    };
     let _ = Command::new(&cfg.docker)
         .args(["volume", "rm", "-f", &volume])
         .output()
@@ -301,6 +373,7 @@ async fn run_steps(
         let outcome = run_step(
             cfg,
             api,
+            job,
             idx,
             step,
             &format!("{tag}-{idx}"),
@@ -422,9 +495,279 @@ async fn prepare_workspace(
         ],
     )
     .await?;
-    let copied = copy_source(cfg, api, &holder).await;
+    let copied = async {
+        copy_source(cfg, api, &holder).await?;
+        unpack_downloads(cfg, api, job, &holder).await
+    }
+    .await;
     let _ = docker(cfg, &["rm", "-f", &holder]).await;
     copied
+}
+
+/// Unpacks the artifacts and cache the job gets into the workspace.
+async fn unpack_downloads(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    job: &Job,
+    holder: &str,
+) -> anyhow::Result<()> {
+    if job.downloads.is_empty() {
+        return Ok(());
+    }
+    // `docker cp` needs the parent directories to exist: create them with a small archive of
+    // directory entries.
+    let parents: std::collections::BTreeSet<&str> = job
+        .downloads
+        .iter()
+        .filter_map(|d| d.path.rsplit_once('/').map(|(p, _)| p))
+        .collect();
+    if !parents.is_empty() {
+        let tar = directories_tar(parents.iter().copied())?;
+        pipe_into(cfg, &format!("{holder}:/workspace"), tar).await?;
+    }
+    for d in &job.downloads {
+        let res = api
+            .client
+            .get(format!("{}/api/v1/runner/job/files/{}", api.base, d.id))
+            .bearer_auth(&api.token)
+            .timeout(Duration::from_secs(3600))
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            let what = match &d.from {
+                Some(job) => format!("artifact {} from {job}", d.path),
+                None => format!("{} {}", d.kind, d.path),
+            };
+            if d.kind == "cache" {
+                // A cache is an optimisation; carry on without it.
+                tracing::warn!("could not download {what}: {}", res.status());
+                continue;
+            }
+            bail!("could not download {what}: {}", res.status());
+        }
+        let parent = match d.path.rsplit_once('/') {
+            Some((p, _)) => format!("{holder}:/workspace/{p}"),
+            None => format!("{holder}:/workspace"),
+        };
+        let mut child = Command::new(&cfg.docker)
+            .args(["cp", "-", &parent])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let mut stream = res.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            stdin.write_all(&chunk?).await?;
+        }
+        drop(stdin);
+        let out = child.wait_with_output().await?;
+        if !out.status.success() {
+            bail!(
+                "unpacking {}: {}",
+                d.path,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn pipe_into(cfg: &RunnerConfig, dest: &str, data: Vec<u8>) -> anyhow::Result<()> {
+    let mut child = Command::new(&cfg.docker)
+        .args(["cp", "-", dest])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    stdin.write_all(&data).await?;
+    drop(stdin);
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        bail!("docker cp: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// A tar archive holding just directories (and their parents), mode 0755.
+pub fn directories_tar<'a>(dirs: impl Iterator<Item = &'a str>) -> anyhow::Result<Vec<u8>> {
+    let mut all = std::collections::BTreeSet::new();
+    for d in dirs {
+        let mut acc = String::new();
+        for part in d.split('/') {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            all.insert(acc.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for d in all {
+        let name = format!("{d}/");
+        if name.len() > 99 {
+            bail!("the path {d:?} is too long to unpack into");
+        }
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000755\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(b"00000000000\0");
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[156] = b'5';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&h);
+    }
+    out.extend_from_slice(&[0u8; 1024]);
+    Ok(out)
+}
+
+/// After the steps: sends test reports (always), artifacts (on success, or always if asked)
+/// and the cache (on success, unless it was restored exactly).
+async fn collect_outputs(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    job: &Job,
+    tag: &str,
+    volume: &str,
+    status: &str,
+) -> anyhow::Result<()> {
+    let artifacts = job
+        .artifacts
+        .as_ref()
+        .filter(|a| status == "success" || a.always);
+    let cache = job
+        .cache
+        .as_ref()
+        .filter(|c| status == "success" && !c.exact);
+    if job.reports.is_empty() && artifacts.is_none() && cache.is_none() {
+        return Ok(());
+    }
+    let image = &job.steps.first().context("the job has no steps")?.image;
+    let holder = format!("{tag}-out");
+    docker(
+        cfg,
+        &[
+            "create",
+            "--name",
+            &holder,
+            "-v",
+            &format!("{volume}:/workspace"),
+            image,
+            "true",
+        ],
+    )
+    .await?;
+    let result = async {
+        for (i, path) in job.reports.iter().enumerate() {
+            match upload_path(cfg, api, &holder, path, &format!("/reports/{i}")).await {
+                Ok(true) => {}
+                Ok(false) => tracing::info!("no test report at {path}"),
+                Err(e) => tracing::warn!("test report {path}: {e:#}"),
+            }
+        }
+        if let Some(a) = artifacts {
+            for (i, path) in a.paths.iter().enumerate() {
+                if !upload_path(cfg, api, &holder, path, &format!("/artifacts/{i}"))
+                    .await
+                    .with_context(|| format!("artifact {path}"))?
+                {
+                    bail!("artifact {path}: not found in the workspace");
+                }
+            }
+        }
+        if let Some(c) = cache {
+            let begin: serde_json::Value = api
+                .client
+                .post(format!("{}/api/v1/runner/job/cache", api.base))
+                .bearer_auth(&api.token)
+                .header("X-Bytewharf-Request", "1")
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if begin["upload"] == true {
+                for (i, path) in c.paths.iter().enumerate() {
+                    if let Err(e) =
+                        upload_path(cfg, api, &holder, path, &format!("/cache/{i}")).await
+                    {
+                        tracing::warn!("cache path {path}: {e:#}");
+                    }
+                }
+                api.post("/cache/done", None).await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let _ = docker(cfg, &["rm", "-f", &holder]).await;
+    result
+}
+
+/// Streams a tar of one workspace path to the job API with PUT. Returns false when the path
+/// does not exist.
+async fn upload_path(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    holder: &str,
+    path: &str,
+    endpoint: &str,
+) -> anyhow::Result<bool> {
+    let mut child = Command::new(&cfg.docker)
+        .args(["cp", &format!("{holder}:/workspace/{path}"), "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut first = vec![0u8; 64 * 1024];
+    let n = stdout.read(&mut first).await?;
+    if n == 0 {
+        let out = child.wait_with_output().await?;
+        if out.status.success() {
+            bail!("docker cp produced no archive");
+        }
+        return Ok(false);
+    }
+    first.truncate(n);
+    let head =
+        futures_util::stream::once(
+            async move { Ok::<_, std::io::Error>(bytes::Bytes::from(first)) },
+        );
+    let rest = tokio_util::io::ReaderStream::new(stdout);
+    let body = reqwest::Body::wrap_stream(head.chain(rest));
+    let res = api
+        .client
+        .put(format!("{}/api/v1/runner/job{endpoint}", api.base))
+        .bearer_auth(&api.token)
+        .header("X-Bytewharf-Request", "1")
+        .header("Content-Type", "application/x-tar")
+        .timeout(Duration::from_secs(3600))
+        .body(body)
+        .send()
+        .await?;
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        bail!("docker cp: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    if !res.status().is_success() {
+        bail!(
+            "the server answered {}: {}",
+            res.status(),
+            res.text().await.unwrap_or_default()
+        );
+    }
+    Ok(true)
 }
 
 async fn copy_source(cfg: &RunnerConfig, api: &JobApi, holder: &str) -> anyhow::Result<()> {
@@ -480,9 +823,11 @@ enum StepOutcome {
     TimedOut,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_step(
     cfg: &RunnerConfig,
     api: &JobApi,
+    job: &Job,
     idx: usize,
     step: &JobStep,
     container: &str,
@@ -490,6 +835,8 @@ async fn run_step(
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<StepOutcome> {
     let mut cmd = Command::new(&cfg.docker);
+    let memory = job.resources.memory.as_ref().or(cfg.memory.as_ref());
+    let cpus = job.resources.cpus.as_ref().or(cfg.cpus.as_ref());
     cmd.args([
         "run",
         "--rm",
@@ -500,10 +847,10 @@ async fn run_step(
     ])
     .args(["--security-opt", "no-new-privileges"])
     .args(["-v", &format!("{volume}:/workspace"), "-w", "/workspace"]);
-    if let Some(m) = &cfg.memory {
+    if let Some(m) = memory {
         cmd.args(["--memory", m]);
     }
-    if let Some(c) = &cfg.cpus {
+    if let Some(c) = cpus {
         cmd.args(["--cpus", c]);
     }
     // `-e NAME` without a value makes docker copy it from its own environment, so values
@@ -530,8 +877,16 @@ async fn run_step(
     for (k, v) in step.env.iter().chain(step.secrets.iter()) {
         cmd.arg("-e").arg(k).env(k, v);
     }
+    let script = if job.debug {
+        format!(
+            "echo '[bytewharf] debug: environment'\nenv | sort\necho '[bytewharf] debug: workspace'\nls -la\nset -ex\n{}",
+            step.run
+        )
+    } else {
+        format!("set -e\n{}", step.run)
+    };
     cmd.args(["--entrypoint", "sh", &step.image, "-c"])
-        .arg(format!("set -e\n{}", step.run))
+        .arg(script)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -162,3 +162,54 @@ pre,
   border-color: var(--mantine-color-blue-6);
   box-shadow: 0 0 0 1px var(--mantine-color-blue-6);
 }
+
+.test-tick {
+  width: 8px;
+  height: 22px;
+  border-radius: 2px;
+  background: var(--mantine-color-gray-4);
+}
+.test-tick[data-status='passed'] {
+  background: var(--mantine-color-teal-6);
+}
+.test-tick[data-status='failed'],
+.test-tick[data-status='error'] {
+  background: var(--mantine-color-red-6);
+}
+
+.notif-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: transparent;
+}
+.notif-dot[data-unread] {
+  background: var(--mantine-color-blue-6);
+}
+.notif-dot[data-unread][data-kind='run_failed'] {
+  background: var(--mantine-color-red-6);
+}
+
+.editor-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .editor-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.runner-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mantine-color-gray-4);
+}
+.runner-dot[data-online] {
+  background: var(--mantine-color-teal-6);
+}

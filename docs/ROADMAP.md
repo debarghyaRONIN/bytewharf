@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 70 done, 4 partly done, 411 planned, of 485.
+Status: 89 done, 5 partly done, 391 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -25,7 +25,7 @@ against the real services needs accounts there.
 | 7 | Git access and sources | 2, 3, 12, 13, 19, 212 | done |
 | 8 | Code review and events | 9, 11, 14, 16, 29, 445, 449 | done |
 | 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | done |
-| 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | planned |
+| 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | done |
 | 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | planned |
 | 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | planned |
 | 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | planned |
@@ -85,7 +85,7 @@ against the real services needs accounts there.
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
 | 21 | Pipeline creation | 3 | done |
-| 22 | Visual pipeline editor | 10 | planned |
+| 22 | Visual pipeline editor | 10 | done |
 | 23 | YAML pipeline configuration | 3 | done |
 | 24 | Pipeline templates | 9 | done |
 | 25 | Reusable pipeline stages | 9 | done |
@@ -99,30 +99,30 @@ against the real services needs accounts there.
 | 33 | Parallel execution | 9 | done |
 | 34 | Matrix execution | 9 | done |
 | 35 | Dynamic pipelines | 9 | done |
-| 36 | Build runners | 3 | partial (Docker runner only; more runner kinds in phase 10) |
+| 36 | Build runners | 3 | partial (Docker-based runners only) |
 | 37 | Self-hosted runners | 3 | done |
-| 38 | Distributed runners | 10 | planned |
-| 39 | Autoscaling runners | 10 | planned |
+| 38 | Distributed runners | 10 | done |
+| 39 | Autoscaling runners | 10 | partial (queue report and one-job (ephemeral) runners for an external scaler; no built-in scaler) |
 | 40 | Runner registration | 3 | done |
-| 41 | Runner management | 3 | partial (register and delete runners; labels and health in phase 10) |
+| 41 | Runner management | 3 | done |
 | 42 | Docker builds | 3 | done |
-| 43 | Docker layer caching | 10 | planned |
-| 44 | Build caching | 10 | planned |
-| 45 | Build artifacts | 10 | planned |
-| 46 | Artifact passing between stages | 10 | planned |
+| 43 | Docker layer caching | 10 | partial (step images stay cached on each runner and build caches can be kept with cache:, but there is no layer cache shared between runners) |
+| 44 | Build caching | 10 | done |
+| 45 | Build artifacts | 10 | done |
+| 46 | Artifact passing between stages | 10 | done |
 | 47 | Build logs | 3 | done |
-| 48 | Build debugging | 10 | planned |
-| 49 | Test execution | 10 | planned |
-| 50 | Test result reporting | 10 | planned |
+| 48 | Build debugging | 10 | done |
+| 49 | Test execution | 10 | done |
+| 50 | Test result reporting | 10 | done |
 | 51 | Build retries | 9 | done |
 | 52 | Pipeline cancellation | 3 | done |
 | 53 | Pipeline timeouts | 3 | done |
 | 54 | Pipeline approvals | 9 | done |
-| 55 | Build notifications | 10 | planned |
+| 55 | Build notifications | 10 | done |
 | 56 | Build analytics | 31 | planned |
 | 57 | Build history | 3 | done |
-| 58 | Build resource management | 10 | planned |
-| 59 | Build infrastructure management | 10 | planned |
+| 58 | Build resource management | 10 | done |
+| 59 | Build infrastructure management | 10 | done |
 | 60 | Build provenance | 21 | planned |
 
 ### 3. Continuous delivery and GitOps
@@ -396,19 +396,19 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 283 | Automated test execution | 10 | planned |
+| 283 | Automated test execution | 10 | done |
 | 284 | AI-powered test generation | 35 | planned |
 | 285 | Browser automation | 26 | planned |
 | 286 | End-to-end testing | 26 | planned |
 | 287 | UI testing | 26 | planned |
 | 288 | API testing | 26 | planned |
-| 289 | Test orchestration | 10 | planned |
-| 290 | Test result aggregation | 10 | planned |
-| 291 | Test reporting | 10 | planned |
-| 292 | Test history | 10 | planned |
+| 289 | Test orchestration | 10 | done |
+| 290 | Test result aggregation | 10 | done |
+| 291 | Test reporting | 10 | done |
+| 292 | Test history | 10 | done |
 | 293 | Test failure analysis | 26 | planned |
-| 294 | Test retries | 10 | planned |
-| 295 | Test parallelization | 10 | planned |
+| 294 | Test retries | 10 | done |
+| 295 | Test parallelization | 10 | done |
 | 296 | Test environment provisioning | 26 | planned |
 | 297 | Test coverage reporting | 26 | planned |
 | 298 | Test flakiness detection | 26 | planned |

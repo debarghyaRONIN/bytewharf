@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import { api, type User } from '../api'
+import { NotificationsBell } from '../pages/Builds'
 
 export function Layout({ user, children }: { user: User; children: ReactNode }) {
   const queryClient = useQueryClient()
@@ -43,6 +44,7 @@ export function Layout({ user, children }: { user: User; children: ReactNode }) 
               >
                 Workspaces
               </Button>
+              <NotificationsBell />
               <ActionIcon variant="subtle" color="gray" onClick={toggleColorScheme} aria-label="Toggle colour scheme">
                 {colorScheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
               </ActionIcon>

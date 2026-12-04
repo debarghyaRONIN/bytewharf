@@ -4628,3 +4628,440 @@ async fn pipeline_model() {
         "{broken}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Build execution: runner labels, artifacts, caches, test reports, parallel jobs, debug runs,
+// notifications, the runner fleet and the pipeline editor
+
+/// A tar archive of regular files, as `docker cp` would send.
+fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, body) in files {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", body.len()).as_bytes());
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        out.extend_from_slice(&h);
+        out.extend_from_slice(body);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend_from_slice(&[0u8; 1024]);
+    out
+}
+
+async fn job_put(env: &Env, token: &str, path: &str, body: Vec<u8>) -> StatusCode {
+    Client::new()
+        .put(format!("{}/api/v1/runner/job{path}", env.url))
+        .bearer_auth(token)
+        .header("X-Bytewharf-Request", "1")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn claim_with(env: &Env, runner: &str, labels: &[&str]) -> Value {
+    let (s, job) = runner_call(env, runner, "/claim", Some(json!({"labels": labels}))).await;
+    assert_eq!(s, StatusCode::OK, "expected a job: {job}");
+    job
+}
+
+const BUILD_PIPELINE: &str = r#"
+image: alpine:3
+jobs:
+  build:
+    runs_on: [linux]
+    resources: {cpus: "2", memory: 1g}
+    steps: [{name: build, run: make}]
+    artifacts: {paths: [out/dist], expire_in_days: 3}
+    cache: {key: "deps-${{ hashFiles('deps.lock') }}", paths: [.deps], restore_keys: [deps-]}
+    reports: {junit: [reports]}
+  test:
+    needs: [build]
+    parallel: 2
+    steps: [{name: test, run: "make test"}]
+"#;
+
+const JUNIT: &str = r#"<testsuite name="unit">
+  <testcase classname="core" name="adds" time="0.5"/>
+  <testcase classname="core" name="divides"><failure message="boom"/></testcase>
+  <testcase classname="core" name="later"><skipped/></testcase>
+</testsuite>"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_execution() {
+    let env = start(true).await;
+    let alice = env.signup("alice").await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
+    let (_, runner) = env
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r"})),
+        )
+        .await;
+    let runner = runner["token"].as_str().unwrap().to_string();
+    let host = env.url.trim_start_matches("http://").to_string();
+    let token = user_token(&env, &alice).await;
+    let remote = format!("http://alice:{token}@{host}/git/proj/app.git");
+    let base = "/api/v1/projects/proj/repos/app";
+
+    // The editor previews a pipeline before it is committed.
+    let (s, preview) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{base}/pipeline/validate"),
+            Some(json!({"source": BUILD_PIPELINE})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{preview}");
+    assert_eq!(preview["error"], Value::Null, "{preview}");
+    let names: Vec<&str> = preview["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["build", "test 1/2", "test 2/2"]);
+    assert_eq!(preview["jobs"][0]["runsOn"], json!(["linux"]));
+    let (_, bad) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{base}/pipeline/validate"),
+            Some(json!({"source": "jobs:\n  a: {parallel: 99, steps: [{name: a, run: a, image: x}]}\n"})),
+        )
+        .await;
+    assert!(bad["error"].as_str().unwrap().contains("parallel"), "{bad}");
+
+    let work = tempfile::tempdir().unwrap();
+    let w = work.path();
+    git(w, &["init", "-q", "-b", "main"]).unwrap();
+    commit_and_push(w, &remote, "main", &[("deps.lock", "v1\n")], "init").await;
+    // The editor commits the pipeline, which starts run #1.
+    let head = env
+        .call(&alice, "GET", &format!("{base}/branches"), None)
+        .await
+        .1[0]["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let edit = json!({
+        "branch": "main", "path": ".bytewharf/pipeline.yaml", "content": BUILD_PIPELINE,
+        "message": "Add a pipeline", "baseSha": head,
+    });
+    let (s, committed) = env
+        .call(&alice, "PUT", &format!("{base}/files"), Some(edit.clone()))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{committed}");
+    let (s, _) = env
+        .call(&alice, "PUT", &format!("{base}/files"), Some(edit))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "the branch moved");
+    let run1 = format!("{base}/runs/1");
+    let run = wait_for(&env, &alice, &run1, |r| r["jobs"].is_array()).await;
+    assert_eq!(run["commitSha"], committed["commit"]);
+
+    // The build job needs a linux runner: the queue says no runner can take it yet.
+    let (_, queue) = env
+        .call(&alice, "GET", "/api/v1/admin/runners/queue", None)
+        .await;
+    assert_eq!(queue["queued"], 1, "{queue}");
+    assert_eq!(queue["byLabels"][0]["labels"], json!(["linux"]));
+    assert_eq!(queue["byLabels"][0]["runners"], 0);
+    let res = Client::new()
+        .get(format!("{}/api/v1/runner/queue", env.url))
+        .bearer_auth(&runner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "autoscalers read the queue");
+
+    let build = claim_with(&env, &runner, &["linux", "x64"]).await;
+    assert_eq!(build["jobName"], "build");
+    assert_eq!(build["resources"], json!({"cpus": "2", "memory": "1g"}));
+    assert_eq!(build["artifacts"]["paths"], json!(["out/dist"]));
+    assert_eq!(build["reports"], json!(["reports"]));
+    let key = build["cache"]["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with("deps-") && key.len() == 37, "{key}");
+    assert_eq!(build["cache"]["restored"], Value::Null);
+    assert_eq!(build["downloads"], json!([]));
+    let (_, runners) = env.call(&alice, "GET", "/api/v1/admin/runners", None).await;
+    assert_eq!(runners[0]["labels"], json!(["linux", "x64"]));
+    assert_eq!(runners[0]["online"], true);
+    assert_eq!(runners[0]["jobs"][0]["job"], "build");
+
+    let bt = build["jobToken"].as_str().unwrap();
+    let dist = tar_of(&[("dist/app.bin", b"binary!")]);
+    assert_eq!(
+        job_put(&env, bt, "/artifacts/0", dist.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        job_put(&env, bt, "/artifacts/5", dist.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    let report = tar_of(&[("reports/unit.xml", JUNIT.as_bytes())]);
+    assert_eq!(
+        job_put(&env, bt, "/reports/0", report).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        job_put(
+            &env,
+            bt,
+            "/reports/0",
+            tar_of(&[("r.xml", b"<testsuite><testcase")])
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let (s, begin) = runner_call(&env, bt, "/job/cache", None).await;
+    assert_eq!(
+        (s, &begin["upload"]),
+        (StatusCode::OK, &json!(true)),
+        "{begin}"
+    );
+    let deps = tar_of(&[(".deps/lib.a", b"cached")]);
+    assert_eq!(
+        job_put(&env, bt, "/cache/0", deps.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    let (s, _) = runner_call(&env, bt, "/job/cache/done", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    complete(&env, &build, "success").await;
+
+    // The parallel test jobs get the build's artifact.
+    let mut shards = Vec::new();
+    for _ in 0..2 {
+        shards.push(claim_with(&env, &runner, &["linux", "x64"]).await);
+    }
+    shards.sort_by_key(|j| j["jobName"].as_str().unwrap().to_string());
+    assert_eq!(shards[0]["jobName"], "test 1/2");
+    assert_eq!(shards[1]["steps"][0]["env"]["BYTEWHARF_NODE_INDEX"], "1");
+    assert_eq!(shards[1]["steps"][0]["env"]["BYTEWHARF_NODE_TOTAL"], "2");
+    let dl = &shards[0]["downloads"][0];
+    assert_eq!(
+        (dl["path"].as_str(), dl["kind"].as_str()),
+        (Some("out/dist"), Some("artifact"))
+    );
+    let got = Client::new()
+        .get(format!("{}/api/v1/runner/job/files/{}", env.url, dl["id"]))
+        .bearer_auth(shards[0]["jobToken"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(got.as_ref(), dist.as_slice());
+    complete(&env, &shards[0], "success").await;
+    complete(&env, &shards[1], "failure").await;
+    let run = wait_for(&env, &alice, &run1, |r| r["status"] == "failure").await;
+    assert_eq!(job_named(&run, "build")["runsOn"], json!(["linux"]));
+
+    // People see the artifacts and test results.
+    let (_, arts) = env
+        .call(&alice, "GET", &format!("{run1}/artifacts"), None)
+        .await;
+    assert_eq!(arts[0]["job"], "build");
+    assert_eq!(arts[0]["available"], true);
+    let res = alice
+        .get(format!("{}{run1}/artifacts/{}", env.url, arts[0]["id"]))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        res.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("1-build-dist.tar")
+    );
+    assert_eq!(res.bytes().await.unwrap().as_ref(), dist.as_slice());
+    let (_, tests) = env
+        .call(&alice, "GET", &format!("{run1}/tests"), None)
+        .await;
+    assert_eq!(
+        tests["summary"],
+        json!({"total": 3, "passed": 1, "failed": 1, "skipped": 1, "flaky": 0, "durationMs": 500})
+    );
+    assert_eq!(tests["tests"][0]["name"], "divides");
+    assert_eq!(tests["tests"][0]["message"], "boom");
+
+    // The pusher hears that the run failed.
+    let (_, notes) = env
+        .call(&alice, "GET", "/api/v1/user/notifications", None)
+        .await;
+    assert_eq!(notes["unread"], 1, "{notes}");
+    assert_eq!(notes["items"][0]["kind"], "run_failed");
+    assert_eq!(notes["items"][0]["link"], "/proj/app/pipelines/1");
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/user/notifications/read",
+        Some(json!({})),
+    )
+    .await;
+    let (_, notes) = env
+        .call(&alice, "GET", "/api/v1/user/notifications", None)
+        .await;
+    assert_eq!(notes["unread"], 0);
+
+    // Retrying in debug mode.
+    let (s, _) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{run1}/retry"),
+            Some(json!({"debug": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let retried = claim_with(&env, &runner, &["linux"]).await;
+    assert_eq!(retried["jobName"], "test 2/2");
+    assert_eq!(retried["debug"], true);
+    assert_eq!(retried["steps"][0]["env"]["BYTEWHARF_DEBUG"], "1");
+    complete(&env, &retried, "success").await;
+    wait_for(&env, &alice, &run1, |r| r["status"] == "success").await;
+    let (_, notes) = env
+        .call(&alice, "GET", "/api/v1/user/notifications", None)
+        .await;
+    assert_eq!(notes["items"][0]["kind"], "run_fixed", "{notes}");
+
+    // A second run restores the cache by its exact key; a changed lock file falls back to the
+    // restore key's prefix.
+    let (s, run2) = env
+        .call(
+            &alice,
+            "POST",
+            &format!("{base}/runs"),
+            Some(json!({"branch": "main"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{run2}");
+    let build2 = claim_with(&env, &runner, &["linux"]).await;
+    assert_eq!(build2["cache"]["exact"], true);
+    assert_eq!(build2["cache"]["restored"], key.as_str());
+    assert_eq!(build2["downloads"][0]["kind"], "cache");
+    assert_eq!(build2["downloads"][0]["path"], ".deps");
+    env.call(
+        &alice,
+        "POST",
+        &format!("{base}/runs/2/cancel"),
+        Some(json!({})),
+    )
+    .await;
+    complete(&env, &build2, "cancelled").await;
+    let (s, body) = env
+        .call(
+            &alice,
+            "PUT",
+            &format!("{base}/files"),
+            Some(
+                json!({"branch": "main", "newBranch": "dev", "path": "deps.lock",
+                        "content": "v2
+", "message": "bump"}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let build3 = claim_with(&env, &runner, &["linux"]).await;
+    assert_eq!(build3["cache"]["exact"], false);
+    assert_eq!(build3["cache"]["restored"], key.as_str());
+    assert_ne!(build3["cache"]["key"], key.as_str());
+    let (_, caches) = env
+        .call(&alice, "GET", &format!("{base}/caches"), None)
+        .await;
+    assert_eq!(caches[0]["key"], key.as_str());
+    assert_eq!(caches[0]["complete"], true);
+    let (s, _) = env
+        .call(
+            &alice,
+            "DELETE",
+            &format!("{base}/caches/{}", caches[0]["id"]),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Test history across runs.
+    let (_, summary) = env
+        .call(&alice, "GET", &format!("{base}/tests"), None)
+        .await;
+    let divides = summary
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "divides")
+        .unwrap();
+    assert_eq!(divides["failures"], 1);
+    let (_, history) = env
+        .call(
+            &alice,
+            "GET",
+            &format!("{base}/tests/history?classname=core&name=divides"),
+            None,
+        )
+        .await;
+    assert_eq!(history[0]["runNumber"], 1);
+    assert_eq!(history[0]["status"], "failed");
+
+    // A paused runner gets no work, and protected branches refuse edits from the browser.
+    let id = runners[0]["id"].as_i64().unwrap();
+    let (s, paused) = env
+        .call(
+            &alice,
+            "PUT",
+            &format!("/api/v1/admin/runners/{id}"),
+            Some(json!({"paused": true})),
+        )
+        .await;
+    assert_eq!((s, &paused["paused"]), (StatusCode::OK, &json!(true)));
+    env.call(
+        &alice,
+        "POST",
+        &format!("{base}/branch-rules"),
+        Some(rule("main", json!({"requirePullRequest": true}))),
+    )
+    .await;
+    let (s, body) = env
+        .call(
+            &alice,
+            "PUT",
+            &format!("{base}/files"),
+            Some(json!({"branch": "main", "path": "README.md", "content": "hi", "message": "m"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{body}");
+    let (s, body) = env
+        .call(
+            &alice,
+            "PUT",
+            &format!("{base}/files"),
+            Some(
+                json!({"branch": "main", "path": "README.md", "content": "hi", "message": "m",
+                        "newBranch": "docs"}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(body["branch"], "docs");
+}

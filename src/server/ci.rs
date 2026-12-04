@@ -85,11 +85,11 @@ impl Trigger {
 
 /// Reads the files a pipeline refers to: a path at the run's commit, or `repo:path[@ref]` in
 /// another repository of the same project.
-struct RepoLoader<'a> {
-    state: &'a AppState,
-    repo: &'a Repo,
-    sha: &'a str,
-    loaded: usize,
+pub(super) struct RepoLoader<'a> {
+    pub(super) state: &'a AppState,
+    pub(super) repo: &'a Repo,
+    pub(super) sha: &'a str,
+    pub(super) loaded: usize,
 }
 
 fn valid_path(p: &str) -> bool {
@@ -304,7 +304,7 @@ pub async fn on_push(
 // ---------------------------------------------------------------------------------------------
 // Moving runs along
 
-fn spec(job: &RunJob) -> Option<Job> {
+pub(super) fn spec(job: &RunJob) -> Option<Job> {
     serde_json::from_str(&job.spec).ok()
 }
 
@@ -391,7 +391,7 @@ async fn advance_one(state: &AppState, run_id: i64, todo: &mut VecDeque<i64>) ->
                         .await?;
                     queued_any = true;
                 }
-                JobKind::Approval { .. } => {
+                JobKind::Approval { approvers, .. } => {
                     state
                         .store
                         .move_job(
@@ -401,6 +401,7 @@ async fn advance_one(state: &AppState, run_id: i64, todo: &mut VecDeque<i64>) ->
                             String::new(),
                         )
                         .await?;
+                    super::builds::notify_approval(state, &run, &repo, job, approvers).await;
                 }
                 JobKind::Trigger {
                     repo: target,
@@ -634,6 +635,7 @@ pub async fn run_finished(state: &AppState, run_id: i64) {
     if let Ok(run) = state.store.run_by_id(run_id).await {
         super::events::emit_run(state, &run, "completed").await;
         super::review::nudge(state, run.repo_id);
+        super::builds::notify_run_finished(state, &run).await;
     }
 }
 
@@ -701,6 +703,8 @@ pub async fn list_runs(
 #[serde(deny_unknown_fields)]
 pub struct ManualInput {
     branch: String,
+    #[serde(default)]
+    debug: bool,
 }
 
 pub async fn start_run(
@@ -712,7 +716,7 @@ pub async fn start_run(
     let starter = require_user(&user)?.clone();
     let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
     let sha = branch_sha(&state, &repo, &input.branch).await?;
-    match trigger(
+    let created = create_run(
         &state,
         &repo,
         &sha,
@@ -720,9 +724,18 @@ pub async fn start_run(
         Trigger::Manual,
         Some(starter.id),
     )
-    .await?
-    {
-        Some(run) => Ok((StatusCode::CREATED, Json(run))),
+    .await?;
+    match created {
+        Some(run) => {
+            if input.debug {
+                state.store.set_run_debug(run.id).await?;
+            }
+            advance(&state, run.id).await;
+            Ok((
+                StatusCode::CREATED,
+                Json(state.store.run_by_id(run.id).await?),
+            ))
+        }
         None => Err(ApiError::bad_request(format!(
             "{} has no {PIPELINE_PATH} file",
             input.branch
@@ -773,6 +786,7 @@ pub struct JobView {
     condition: Option<String>,
     matrix: BTreeMap<String, String>,
     retries: u32,
+    runs_on: Vec<String>,
     approval: Option<ApprovalView>,
     downstream: Option<RunRef>,
     steps: Vec<RunStep>,
@@ -800,7 +814,7 @@ async fn run_ref(state: &AppState, run_id: i64) -> Option<RunRef> {
 }
 
 /// A repository and the role the user has in its project.
-async fn load_repo_role(
+pub(super) async fn load_repo_role(
     state: &AppState,
     user: &CurrentUser,
     project: &str,
@@ -818,7 +832,7 @@ async fn load_repo_role(
     Ok((role, repo))
 }
 
-async fn load_run(state: &AppState, repo: &Repo, number: i64) -> ApiResult<Run> {
+pub(super) async fn load_run(state: &AppState, repo: &Repo, number: i64) -> ApiResult<Run> {
     state.store.run(repo.id, number).await.map_err(|e| match e {
         StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "run not found"),
         other => other.into(),
@@ -884,6 +898,10 @@ pub async fn get_run(
             condition: spec.as_ref().and_then(|s| s.condition.clone()),
             matrix: spec.as_ref().map(|s| s.matrix.clone()).unwrap_or_default(),
             retries: spec.as_ref().map_or(0, |s| s.retries),
+            runs_on: spec
+                .as_ref()
+                .map(|s| s.runs_on().to_vec())
+                .unwrap_or_default(),
             approval,
             downstream,
             steps: job_steps,
@@ -924,17 +942,31 @@ pub async fn cancel_run(
 }
 
 /// Runs again the jobs of a finished run that did not succeed.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RetryInput {
+    /// Run the retried jobs with commands printed and the environment shown.
+    #[serde(default)]
+    debug: bool,
+}
+
 pub async fn retry_run(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): RunPath,
+    body: axum::body::Bytes,
 ) -> ApiResult<StatusCode> {
     let who = require_user(&user)?.id;
+    let input: RetryInput = if body.is_empty() {
+        RetryInput::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| ApiError::bad_request(e.to_string()))?
+    };
     let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
     let run = load_run(&state, &repo, number).await?;
     state
         .store
-        .rerun_unsuccessful(run.id, who)
+        .rerun_unsuccessful(run.id, who, input.debug)
         .await
         .map_err(|e| match e {
             StoreError::Conflict => ApiError::new(
@@ -1291,8 +1323,14 @@ async fn run_due_schedules(state: &AppState) -> ApiResult<()> {
 /// Background work: fails jobs whose runner went quiet, and starts scheduled runs.
 pub async fn maintenance(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(10));
+    let mut ticks: u64 = 0;
     loop {
         tick.tick().await;
+        // About once every ten minutes, and once at startup.
+        if ticks.is_multiple_of(60) {
+            super::builds::upkeep(&state).await;
+        }
+        ticks += 1;
         match state
             .store
             .expire_stale_jobs(now_millis() - RUNNER_SILENCE_LIMIT_MS)
@@ -1396,7 +1434,7 @@ pub async fn delete_secret(
 // ---------------------------------------------------------------------------------------------
 // Runner management (site admins)
 
-fn require_site_admin(user: &CurrentUser) -> ApiResult<()> {
+pub(super) fn require_site_admin(user: &CurrentUser) -> ApiResult<()> {
     let u = require_user(user)?;
     if !u.is_admin {
         return Err(ApiError::new(
@@ -1405,14 +1443,6 @@ fn require_site_admin(user: &CurrentUser) -> ApiResult<()> {
         ));
     }
     Ok(())
-}
-
-pub async fn list_runners(
-    State(state): State<AppState>,
-    Extension(user): Extension<CurrentUser>,
-) -> ApiResult<Response> {
-    require_site_admin(&user)?;
-    Ok(Json(state.store.list_runners().await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1464,7 +1494,7 @@ pub async fn delete_runner(
 // ---------------------------------------------------------------------------------------------
 // Runner API
 
-fn bearer(headers: &HeaderMap, prefix: &str) -> Option<String> {
+pub(super) fn bearer(headers: &HeaderMap, prefix: &str) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -1474,12 +1504,12 @@ fn bearer(headers: &HeaderMap, prefix: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn unauthorized() -> ApiError {
+pub(super) fn unauthorized() -> ApiError {
     ApiError::new(StatusCode::UNAUTHORIZED, "invalid runner credentials")
 }
 
 /// The job a job token belongs to, while it is running, and its run.
-async fn job_run(state: &AppState, headers: &HeaderMap) -> ApiResult<(Run, RunJob)> {
+pub(super) async fn job_run(state: &AppState, headers: &HeaderMap) -> ApiResult<(Run, RunJob)> {
     let token = bearer(headers, JOB_TOKEN_PREFIX).ok_or_else(unauthorized)?;
     state
         .store
@@ -1489,6 +1519,21 @@ async fn job_run(state: &AppState, headers: &HeaderMap) -> ApiResult<(Run, RunJo
             StoreError::NotFound => unauthorized(),
             other => other.into(),
         })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimInput {
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    version: String,
+    #[serde(default = "one")]
+    capacity: i64,
+}
+
+fn one() -> i64 {
+    1
 }
 
 #[derive(Serialize)]
@@ -1504,6 +1549,16 @@ pub struct ClaimedJob {
     timeout_minutes: u32,
     /// A file the job writes whose jobs join the run; send it to `/job/generated`.
     generate: Option<String>,
+    /// Print commands as they run, and the environment first.
+    debug: bool,
+    resources: crate::pipeline::Resources,
+    /// Paths to upload to `/job/artifacts/{index}` after the steps.
+    artifacts: Option<crate::pipeline::Artifacts>,
+    /// Paths to upload to `/job/reports/{index}` after the steps, success or not.
+    reports: Vec<String>,
+    cache: Option<super::builds::ClaimedCache>,
+    /// Archives to unpack into the workspace before the first step.
+    downloads: Vec<super::builds::Download>,
     steps: Vec<JobStep>,
 }
 
@@ -1519,9 +1574,13 @@ pub struct JobStep {
 }
 
 /// Gives a runner the next queued job, waiting up to 25 seconds for one to appear.
-pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+pub async fn claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Response> {
     let token = bearer(&headers, RUNNER_TOKEN_PREFIX).ok_or_else(unauthorized)?;
-    let runner = state
+    let mut runner = state
         .store
         .runner_by_token(hash_token(&token))
         .await
@@ -1529,13 +1588,49 @@ pub async fn claim(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
             StoreError::NotFound => unauthorized(),
             other => other.into(),
         })?;
+    if !body.is_empty() {
+        let info: ClaimInput = serde_json::from_slice(&body)
+            .map_err(|e| ApiError::bad_request(format!("invalid claim: {e}")))?;
+        let mut labels: Vec<String> = info.labels.into_iter().take(20).collect();
+        labels.sort();
+        labels.dedup();
+        if let Some(bad) = labels.iter().find(|l| !crate::pipeline::valid_label(l)) {
+            return Err(ApiError::bad_request(format!(
+                "{bad:?} is not a valid label"
+            )));
+        }
+        let info = crate::store::RunnerInfo {
+            labels,
+            version: info.version.chars().take(40).collect(),
+            capacity: info.capacity.clamp(1, 32),
+        };
+        if info.labels != runner.labels
+            || info.version != runner.version
+            || info.capacity != runner.capacity
+        {
+            runner.labels = info.labels.clone();
+            state.store.update_runner_info(runner.id, info).await?;
+        }
+    }
+    if runner.paused {
+        // A paused runner gets no work; make it wait as long as an idle claim would.
+        tokio::time::sleep(CLAIM_WAIT).await;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let labels: std::collections::BTreeSet<String> = runner.labels.iter().cloned().collect();
 
     let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
     loop {
         // Register interest before checking, so a job queued in between is not missed.
         let notified = state.run_queued.notified();
         let (job_token, job_hash) = new_token(JOB_TOKEN_PREFIX);
-        if let Some((run, job)) = state.store.claim_job(runner.id, job_hash).await? {
+        let have = labels.clone();
+        let fits = move |spec: &str| {
+            serde_json::from_str::<Job>(spec)
+                .map(|j| j.runs_on().iter().all(|l| have.contains(l)))
+                .unwrap_or(true)
+        };
+        if let Some((run, job)) = state.store.claim_job(runner.id, job_hash, fits).await? {
             // A registry password for this job only, so steps can push images to the project.
             let (registry_token, registry_hash) = new_token(super::registry::REGISTRY_TOKEN_PREFIX);
             state
@@ -1575,9 +1670,20 @@ async fn build_job(
     registry_token: String,
 ) -> ApiResult<ClaimedJob> {
     let spec = spec(job).ok_or_else(|| ApiError::bad_request("the job could not be read"))?;
-    let JobKind::Steps { steps, generate } = spec.kind else {
+    let JobKind::Steps {
+        steps,
+        generate,
+        resources,
+        artifacts,
+        cache,
+        reports,
+        ..
+    } = spec.kind.clone()
+    else {
         return Err(ApiError::bad_request("this job has no steps to run"));
     };
+    let (cache, mut downloads) = super::builds::prepare_cache(state, run, cache).await?;
+    downloads.extend(super::builds::needed_artifacts(state, run, &spec).await?);
     let project_id = state.store.repo_project_id(run.repo_id).await?;
     let wanted: Vec<String> = steps.iter().flat_map(|s| s.secrets.clone()).collect();
     let mut values: HashMap<String, String> = HashMap::new();
@@ -1625,6 +1731,13 @@ async fn build_job(
         env.insert("BYTEWHARF_EVENT".into(), run.event.clone());
         env.insert("BYTEWHARF_JOB".into(), job.name.clone());
         env.insert("BYTEWHARF_JOB_ATTEMPT".into(), job.attempt.to_string());
+        if let Some(node) = spec.node {
+            env.insert("BYTEWHARF_NODE_INDEX".into(), node.index.to_string());
+            env.insert("BYTEWHARF_NODE_TOTAL".into(), node.total.to_string());
+        }
+        if job.debug {
+            env.insert("BYTEWHARF_DEBUG".into(), "1".into());
+        }
         for (k, v) in &spec.matrix {
             env.insert(
                 format!("BYTEWHARF_MATRIX_{}", k.to_ascii_uppercase()),
@@ -1655,6 +1768,12 @@ async fn build_job(
         branch: run.branch.clone(),
         timeout_minutes: spec.timeout_minutes,
         generate,
+        debug: job.debug,
+        resources,
+        artifacts,
+        reports,
+        cache,
+        downloads,
         steps: out,
     })
 }

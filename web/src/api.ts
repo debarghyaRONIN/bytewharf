@@ -366,6 +366,8 @@ export interface RunJob {
   if: string | null
   matrix: Record<string, string>
   retries: number
+  runsOn: string[]
+  debug: boolean
   approval: {
     approvers: string[]
     minApprovals: number
@@ -414,6 +416,99 @@ export interface Runner {
   name: string
   createdAt: number
   lastSeenAt: number | null
+  labels: string[]
+  paused: boolean
+  version: string
+  capacity: number
+  online: boolean
+  jobs: { runnerId: number; repo: string; runNumber: number; job: string; startedAt: number | null }[]
+}
+
+export interface QueueReport {
+  queued: number
+  oldestQueuedAt: number | null
+  byLabels: { labels: string[]; queued: number; oldestQueuedAt: number | null; runners: number }[]
+  runnersOnline: number
+  runnersPaused: number
+  runningJobs: number
+  capacity: number
+}
+
+export interface Artifact {
+  id: number
+  job: string | null
+  path: string
+  size: number
+  sha256: string
+  createdAt: number
+  expiresAt: number | null
+  available: boolean
+}
+
+export interface TestCase {
+  job: string
+  suite: string
+  classname: string
+  name: string
+  status: 'passed' | 'failed' | 'error' | 'skipped'
+  durationMs: number
+  message: string
+  attempts: number
+  flaky: boolean
+}
+
+export interface RunTests {
+  summary: { total: number; passed: number; failed: number; skipped: number; flaky: number; durationMs: number }
+  tests: TestCase[]
+}
+
+export interface TestSummary {
+  classname: string
+  name: string
+  runs: number
+  failures: number
+  flakyCommits: number
+  avgDurationMs: number
+  lastStatus: string
+  lastRun: number
+}
+
+export interface TestRun {
+  runNumber: number
+  branch: string
+  commitSha: string
+  job: string
+  attempt: number
+  status: string
+  durationMs: number
+  message: string
+  createdAt: number
+}
+
+export interface PipelineCache {
+  id: number
+  key: string
+  complete: boolean
+  size: number
+  createdAt: number
+  lastUsedAt: number
+}
+
+export interface AppNotification {
+  id: number
+  kind: string
+  title: string
+  body: string
+  link: string
+  createdAt: number
+  readAt: number | null
+}
+
+export interface PipelinePreview {
+  error: string | null
+  jobs: { name: string; group: string; kind: 'steps' | 'approval' | 'trigger'; needs: string[]; if: string | null; runsOn: string[]; steps: string[] }[]
+  branches: string[]
+  triggers: string[]
 }
 
 export interface ImageSummary {
@@ -589,8 +684,8 @@ export const api = {
   run: (project: string, repo: string, n: number) => request<RunView>('GET', `${repoPath(project, repo)}/runs/${n}`),
   cancelRun: (project: string, repo: string, n: number) =>
     request<void>('POST', `${repoPath(project, repo)}/runs/${n}/cancel`),
-  retryRun: (project: string, repo: string, n: number) =>
-    request<void>('POST', `${repoPath(project, repo)}/runs/${n}/retry`, {}),
+  retryRun: (project: string, repo: string, n: number, debug = false) =>
+    request<void>('POST', `${repoPath(project, repo)}/runs/${n}/retry`, { debug }),
   approveJob: (project: string, repo: string, n: number, job: number, approve: boolean, comment: string) =>
     request<void>('POST', `${repoPath(project, repo)}/runs/${n}/jobs/${job}/approve`, { approve, comment }),
   schedules: (project: string, repo: string) => request<PipelineSchedule[]>('GET', `${repoPath(project, repo)}/schedules`),
@@ -630,4 +725,28 @@ export const api = {
   runners: () => request<Runner[]>('GET', '/admin/runners'),
   createRunner: (name: string) => request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name }),
   deleteRunner: (id: number) => request<void>('DELETE', `/admin/runners/${id}`),
+  pauseRunner: (id: number, paused: boolean) => request<Runner>('PUT', `/admin/runners/${id}`, { paused }),
+  runnerQueue: () => request<QueueReport>('GET', '/admin/runners/queue'),
+  notifications: () => request<{ unread: number; items: AppNotification[] }>('GET', '/user/notifications'),
+  readNotifications: (id?: number) => request<void>('POST', '/user/notifications/read', id === undefined ? {} : { id }),
+  runArtifacts: (project: string, repo: string, n: number) =>
+    request<Artifact[]>('GET', `${repoPath(project, repo)}/runs/${n}/artifacts`),
+  artifactUrl: (project: string, repo: string, n: number, id: number) =>
+    `/api/v1${repoPath(project, repo)}/runs/${n}/artifacts/${id}`,
+  runTests: (project: string, repo: string, n: number) => request<RunTests>('GET', `${repoPath(project, repo)}/runs/${n}/tests`),
+  repoTests: (project: string, repo: string) => request<TestSummary[]>('GET', `${repoPath(project, repo)}/tests`),
+  testHistory: (project: string, repo: string, classname: string, name: string) =>
+    request<TestRun[]>(
+      'GET',
+      `${repoPath(project, repo)}/tests/history?classname=${encodeURIComponent(classname)}&name=${encodeURIComponent(name)}`,
+    ),
+  caches: (project: string, repo: string) => request<PipelineCache[]>('GET', `${repoPath(project, repo)}/caches`),
+  deleteCache: (project: string, repo: string, id: number) => request<void>('DELETE', `${repoPath(project, repo)}/caches/${id}`),
+  validatePipeline: (project: string, repo: string, source: string, branch?: string) =>
+    request<PipelinePreview>('POST', `${repoPath(project, repo)}/pipeline/validate`, { source, branch }),
+  commitFile: (
+    project: string,
+    repo: string,
+    edit: { branch: string; path: string; content: string; message: string; baseSha?: string; newBranch?: string },
+  ) => request<{ branch: string; commit: string }>('PUT', `${repoPath(project, repo)}/files`, edit),
 }

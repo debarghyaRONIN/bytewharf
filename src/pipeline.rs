@@ -62,6 +62,12 @@ const MAX_JOBS: usize = 64;
 const MAX_MATRIX: usize = 32;
 const MAX_RETRIES: u32 = 5;
 const MAX_INCLUDES: usize = 10;
+const MAX_PARALLEL: u32 = 32;
+const MAX_PATHS: usize = 20;
+const MAX_LABELS: usize = 10;
+/// Artifacts are kept this many days unless the job says otherwise.
+pub const DEFAULT_ARTIFACT_DAYS: u32 = 30;
+const MAX_ARTIFACT_DAYS: u32 = 365;
 const DEFAULT_TIMEOUT: u32 = 60;
 const MAX_TIMEOUT: u32 = 360;
 /// The job a file's top-level `steps:` becomes.
@@ -115,6 +121,75 @@ struct RawJob {
     generate: Option<String>,
     approval: Option<RawApproval>,
     trigger: Option<RawTrigger>,
+    #[serde(default)]
+    runs_on: Vec<String>,
+    resources: Option<Resources>,
+    artifacts: Option<RawArtifacts>,
+    cache: Option<RawCache>,
+    reports: Option<RawReports>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawArtifacts {
+    paths: Vec<String>,
+    expire_in_days: Option<u32>,
+    /// Also keep them when the job fails.
+    #[serde(default)]
+    always: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCache {
+    key: String,
+    paths: Vec<String>,
+    #[serde(default)]
+    restore_keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawReports {
+    #[serde(default)]
+    junit: Vec<String>,
+}
+
+/// CPU and memory for each of a job's step containers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    /// Docker's --cpus, e.g. "1.5".
+    pub cpus: Option<String>,
+    /// Docker's --memory, e.g. "512m" or "4g".
+    pub memory: Option<String>,
+}
+
+/// Files a job keeps after it finishes, for people and for the jobs that need it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifacts {
+    pub paths: Vec<String>,
+    pub expire_in_days: u32,
+    pub always: bool,
+}
+
+/// Directories saved under a key per repository, restored by later jobs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cache {
+    /// May use `${{ hashFiles('path', …) }}`, filled in when the job is claimed.
+    pub key: String,
+    pub paths: Vec<String>,
+    pub restore_keys: Vec<String>,
+}
+
+/// One of the copies a `parallel:` job is split into.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Node {
+    /// From 0.
+    pub index: u32,
+    pub total: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +253,8 @@ pub struct Job {
     pub retries: u32,
     pub timeout_minutes: u32,
     pub matrix: BTreeMap<String, String>,
+    #[serde(default)]
+    pub node: Option<Node>,
     #[serde(flatten)]
     pub kind: JobKind,
 }
@@ -191,6 +268,18 @@ pub enum JobKind {
         steps: Vec<Step>,
         /// A pipeline file the job writes, whose jobs join the run.
         generate: Option<String>,
+        /// Labels a runner must have to run the job.
+        #[serde(default)]
+        runs_on: Vec<String>,
+        #[serde(default)]
+        resources: Resources,
+        #[serde(default)]
+        artifacts: Option<Artifacts>,
+        #[serde(default)]
+        cache: Option<Cache>,
+        /// JUnit XML files or directories of them.
+        #[serde(default)]
+        reports: Vec<String>,
     },
     /// Waits for people to approve.
     #[serde(rename_all = "camelCase")]
@@ -236,6 +325,39 @@ impl Job {
             _ => &[],
         }
     }
+
+    pub fn runs_on(&self) -> &[String] {
+        match &self.kind {
+            JobKind::Steps { runs_on, .. } => runs_on,
+            _ => &[],
+        }
+    }
+}
+
+/// A runner label: lowercase letters, digits, `-`, `_`, `.` and `:`.
+pub fn valid_label(l: &str) -> bool {
+    !l.is_empty()
+        && l.len() <= 40
+        && l.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.:".contains(c))
+}
+
+fn valid_cpus(c: &str) -> bool {
+    c.parse::<f64>().is_ok_and(|n| n > 0.0 && n <= 64.0) && !c.contains(['e', 'E', '+', '-'])
+}
+
+fn valid_memory(m: &str) -> bool {
+    let (num, unit) = m.split_at(m.trim_end_matches(['k', 'm', 'g', 'b']).len());
+    !num.is_empty()
+        && num.len() <= 10
+        && num.chars().all(|c| c.is_ascii_digit())
+        && matches!(unit, "m" | "g" | "mb" | "gb")
+        && num.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
+/// A cache key: printable, no spaces, within 200 characters; may contain `${{ hashFiles(…) }}`.
+fn valid_cache_key(k: &str) -> bool {
+    !k.trim().is_empty() && k.len() <= 200 && !k.chars().any(char::is_control)
 }
 
 /// Reads the files a pipeline refers to (see the module docs for the reference forms).
@@ -505,17 +627,19 @@ async fn build_jobs<L: Loader>(
             body
         };
         for job in expand_matrix(&entry.name, body)? {
-            let (name, matrix, body) = job;
+            let (name, matrix, body, node) = job;
             let raw: RawJob = serde_yaml_ng::from_value(Value::Mapping(body))
                 .map_err(|e| format!("job {name:?}: {e}"))?;
-            jobs.push(validate_job(
+            let mut job = validate_job(
                 name,
                 entry.name.clone(),
                 matrix,
                 raw,
                 entry.default_image.as_deref(),
                 timeout_minutes,
-            )?);
+            )?;
+            job.node = node;
+            jobs.push(job);
             if jobs.len() > MAX_JOBS {
                 return Err(format!("a run has at most {MAX_JOBS} jobs"));
             }
@@ -607,10 +731,47 @@ fn apply_template(text: &str, with: &BTreeMap<String, String>) -> Result<Mapping
     }
 }
 
-type Expanded = (String, BTreeMap<String, String>, Mapping);
+type Expanded = (String, BTreeMap<String, String>, Mapping, Option<Node>);
+type MatrixJob = (String, BTreeMap<String, String>, Mapping);
 
 /// One job per combination of matrix values, with `${{ matrix.KEY }}` filled in.
 fn expand_matrix(name: &str, mut body: Mapping) -> Result<Vec<Expanded>, String> {
+    let parallel = match body.remove("parallel") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(n) if (2..=u64::from(MAX_PARALLEL)).contains(&n) => Some(n as u32),
+            _ => {
+                return Err(format!(
+                    "job {name:?}: parallel must be a number from 2 to {MAX_PARALLEL}"
+                ));
+            }
+        },
+    };
+    let jobs = matrix_jobs(name, body)?;
+    let Some(total) = parallel else {
+        return Ok(jobs.into_iter().map(|(n, m, b)| (n, m, b, None)).collect());
+    };
+    if jobs.len() * total as usize > MAX_MATRIX {
+        return Err(format!(
+            "job {name:?}: a matrix and parallel make at most {MAX_MATRIX} jobs"
+        ));
+    }
+    Ok(jobs
+        .into_iter()
+        .flat_map(|(n, m, b)| {
+            (0..total).map(move |index| {
+                (
+                    format!("{n} {}/{total}", index + 1),
+                    m.clone(),
+                    b.clone(),
+                    Some(Node { index, total }),
+                )
+            })
+        })
+        .collect())
+}
+
+fn matrix_jobs(name: &str, mut body: Mapping) -> Result<Vec<MatrixJob>, String> {
     let Some(matrix) = body.remove("matrix") else {
         return Ok(vec![(name.to_string(), BTreeMap::new(), body)]);
     };
@@ -733,6 +894,83 @@ fn validate_job(
                 "{label}: generate must be a relative path in the workspace"
             ));
         }
+        if raw.runs_on.len() > MAX_LABELS {
+            return Err(format!(
+                "{label}: runs_on lists at most {MAX_LABELS} labels"
+            ));
+        }
+        if let Some(bad) = raw.runs_on.iter().find(|l| !valid_label(l)) {
+            return Err(format!(
+                "{label}: runs_on: {bad:?} is not a label (lowercase letters, digits, - _ . :)"
+            ));
+        }
+        let resources = raw.resources.unwrap_or_default();
+        if let Some(c) = &resources.cpus
+            && !valid_cpus(c)
+        {
+            return Err(format!(
+                "{label}: resources.cpus must be a number from 0.01 to 64"
+            ));
+        }
+        if let Some(m) = &resources.memory
+            && !valid_memory(m)
+        {
+            return Err(format!("{label}: resources.memory must be like 512m or 4g"));
+        }
+        let paths = |field: &str, list: &[String]| -> Result<(), String> {
+            if list.is_empty() || list.len() > MAX_PATHS {
+                return Err(format!("{label}: {field} lists 1 to {MAX_PATHS} paths"));
+            }
+            match list.iter().find(|p| !valid_workspace_path(p)) {
+                Some(p) => Err(format!(
+                    "{label}: {field}: {p:?} must be a relative path in the workspace"
+                )),
+                None => Ok(()),
+            }
+        };
+        let artifacts = match raw.artifacts {
+            None => None,
+            Some(a) => {
+                paths("artifacts.paths", &a.paths)?;
+                let days = a.expire_in_days.unwrap_or(DEFAULT_ARTIFACT_DAYS);
+                if days == 0 || days > MAX_ARTIFACT_DAYS {
+                    return Err(format!(
+                        "{label}: artifacts.expire_in_days must be 1 to {MAX_ARTIFACT_DAYS}"
+                    ));
+                }
+                Some(Artifacts {
+                    paths: a.paths,
+                    expire_in_days: days,
+                    always: a.always,
+                })
+            }
+        };
+        let cache = match raw.cache {
+            None => None,
+            Some(c) => {
+                paths("cache.paths", &c.paths)?;
+                if !valid_cache_key(&c.key) || !c.restore_keys.iter().all(|k| valid_cache_key(k)) {
+                    return Err(format!(
+                        "{label}: cache keys are 1-200 printable characters"
+                    ));
+                }
+                if c.restore_keys.len() > 5 {
+                    return Err(format!("{label}: cache.restore_keys lists at most 5 keys"));
+                }
+                Some(Cache {
+                    key: c.key,
+                    paths: c.paths,
+                    restore_keys: c.restore_keys,
+                })
+            }
+        };
+        let reports = match raw.reports {
+            None => vec![],
+            Some(r) => {
+                paths("reports.junit", &r.junit)?;
+                r.junit
+            }
+        };
         let mut steps = Vec::with_capacity(raw_steps.len());
         for (i, s) in raw_steps.into_iter().enumerate() {
             steps.push(validate_step(
@@ -746,8 +984,22 @@ fn validate_job(
         JobKind::Steps {
             steps,
             generate: raw.generate,
+            runs_on: raw.runs_on,
+            resources,
+            artifacts,
+            cache,
+            reports,
         }
     } else {
+        for (field, set) in [
+            ("runs_on", !raw.runs_on.is_empty()),
+            ("resources", raw.resources.is_some()),
+            ("artifacts", raw.artifacts.is_some()),
+            ("cache", raw.cache.is_some()),
+            ("reports", raw.reports.is_some()),
+        ] {
+            only_steps(field, set)?;
+        }
         only_steps("image", raw.image.is_some())?;
         only_steps("env", !raw.env.is_empty())?;
         only_steps("generate", raw.generate.is_some())?;
@@ -796,6 +1048,7 @@ fn validate_job(
         retries,
         timeout_minutes,
         matrix,
+        node: None,
         kind,
     })
 }

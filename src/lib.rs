@@ -5,6 +5,7 @@ pub mod config;
 pub mod cron;
 pub mod crypto;
 pub mod gitrepo;
+pub mod junit;
 pub mod pipeline;
 pub mod protection;
 pub mod registry;

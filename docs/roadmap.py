@@ -82,13 +82,14 @@ PHASES = [
 ]
 
 # Phases that have shipped.
-DONE_THROUGH = 9
+DONE_THROUGH = 10
 # Items shipped in part, with what is missing.
 PARTIAL = {
     213: "fixed roles (reader, writer, admin, site admin); custom roles in phase 11",
     204: "pipeline secrets; workspace secrets in phase 13",
-    41: "register and delete runners; labels and health in phase 10",
-    36: "Docker runner only; more runner kinds in phase 10",
+    36: "Docker-based runners only",
+    39: "queue report and one-job (ephemeral) runners for an external scaler; no built-in scaler",
+    43: "step images stay cached on each runner and build caches can be kept with cache:, but there is no layer cache shared between runners",
     12: "LFS over HTTP and SSH (batch API, basic transfer); file locking not yet",
 }
 

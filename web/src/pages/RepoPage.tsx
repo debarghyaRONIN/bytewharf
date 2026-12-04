@@ -9,6 +9,7 @@ import { SignatureBadge } from '../components/SignatureBadge'
 import { RepoAutomation } from './Automation'
 import { BranchRules } from './BranchRules'
 import { CloneUrl, Remotes } from './Remotes'
+import { PipelineEditor, RepoTests } from './Builds'
 import { RunDetail, RunList } from './Pipelines'
 import { NewPull, PullDetail, PullList } from './Pulls'
 import { WorkspaceButton } from './Workspaces'
@@ -181,6 +182,10 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
       ) : isPipelines ? (
         path === '' ? (
           <RunList repo={repo} />
+        ) : path === 'edit' ? (
+          <PipelineEditor repo={repo} />
+        ) : path === 'tests' ? (
+          <RepoTests repo={repo} />
         ) : (
           <RunDetail key={path} repo={repo} number={Number(path)} />
         )

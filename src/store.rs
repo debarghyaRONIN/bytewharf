@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod branch_rules;
+mod builds;
 mod ci;
 mod events;
 mod pulls;
@@ -16,6 +17,7 @@ mod review;
 mod sources;
 mod workspaces;
 pub use branch_rules::*;
+pub use builds::*;
 pub use ci::*;
 pub use events::*;
 pub use pulls::*;
@@ -103,6 +105,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0009_pipeline_model",
         include_str!("../migrations/0009_pipeline_model.sql"),
+    ),
+    (
+        "0010_build_execution",
+        include_str!("../migrations/0010_build_execution.sql"),
     ),
 ];
 

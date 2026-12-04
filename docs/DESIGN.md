@@ -48,8 +48,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 7. Git access and sources | SSH keys, Git over SSH, Git LFS, repository import, pull and push mirrors | A repository is cloned over SSH, imported from another server, and mirrored both ways |
 | 8. Code review and events | Merge queue, commit signature verification, code owners, outgoing webhooks, inbound pipeline triggers, event-driven pipeline filters | A queued pull request is tested as merged and lands; a webhook receives signed events; a URL starts a pipeline |
 | 9. Pipeline model | Jobs with needs, parallel and matrix jobs, conditions, retries, approvals, templates and includes, chained pipelines, generated jobs, cron schedules | A run fans out into parallel jobs, waits for an approval, starts another repository's pipeline and retries what failed |
+| 10. Build execution | Runner labels, pausing and queue reports, ephemeral runners, per-job CPU and memory, artifacts passed between jobs, keyed caches, JUnit test reports with history and flakiness, parallel test shards, debug reruns, notifications, a pipeline editor | A build uploads an artifact and a cache, parallel test jobs get the artifact, failures show in the run's Tests tab and notify the pusher |
 
-Phases 1-9 are done. Phases 10-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-10 are done. Phases 11-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -79,6 +80,50 @@ branch protection followed in phase 6. Phase 5 runs one admin-chosen image for e
   with the Docker socket, and are removed when they finish.
 
 Since phase 9, runs are made of jobs; see the next section.
+
+## Build execution (phase 10)
+
+- **Runner fleet.** A runner sends its labels (`BYTEWHARF_RUNNER_LABELS`), version and slot
+  count with every claim; a job with `runs_on: [labels]` goes only to a runner that has them
+  all, the oldest fitting job first. Site admins can pause a runner (it gets no work) and see
+  which jobs each one is running. `GET /admin/runners/queue` (or `GET /runner/queue` with any
+  runner token, for autoscalers) groups queued jobs by the labels they need and counts the
+  online runners that could take them. `BYTEWHARF_RUNNER_EPHEMERAL=1` runs one job and exits.
+- **Resources.** `resources: {cpus, memory}` sets Docker's `--cpus` and `--memory` for the
+  job's step containers, overriding the runner's defaults.
+- **Archives.** Artifacts and caches are tar archives of one workspace path each, made by
+  `docker cp` from a container holding the workspace volume (so no tool is needed in the
+  image) and streamed to `<data>/build-files/<id>` with their SHA-256. Before the first step
+  the runner unpacks what the job gets: the artifacts of the jobs it `needs`, and its cache.
+  Parent directories are created first from a small tar of directory entries.
+- **Artifacts** are kept `expire_in_days` (30 by default), on success or with `always: true`;
+  a listed path that does not exist fails the job. A retried job's upload replaces its earlier
+  one. People download them from the run's Artifacts tab.
+- **Caches** are per repository and key. `${{ hashFiles('a', 'b') }}` in a key becomes a digest
+  of those files' blob ids at the run's commit, resolved by the server. A job restores the exact
+  key or else the newest cache whose key starts with one of `restore_keys`; after success it
+  saves under its key unless that was restored exactly. The first job to begin a key saves it;
+  an abandoned save is taken over after an hour. Caches unused for 14 days, and the least
+  recently used beyond 10 GiB per repository, are evicted.
+- **Test reports.** `reports: {junit: [paths]}` (files or directories) are uploaded after the
+  steps whatever the result, read with a small tar reader and a streaming XML parser
+  (`crate::junit`), and stored per test case with the job's attempt. The run's Tests tab shows
+  the last attempt of each test, failures first; a test that failed and then passed on a retry
+  is flaky. The repository's test history covers its last 30 reporting runs: failures, average
+  time, and commits on which a test both passed and failed.
+- **Parallel jobs.** `parallel: N` makes N copies named `test 1/N` … with `BYTEWHARF_NODE_INDEX`
+  (from 0) and `BYTEWHARF_NODE_TOTAL`, for test splitting; it combines with a matrix.
+- **Debugging.** A run started or retried with `debug: true` marks its jobs; their steps print
+  the environment (secrets masked) and the workspace listing, then run with `set -x`.
+- **Notifications** are stored per user: the person who triggered a run hears when it fails or
+  passes again, and approvers hear when an approval job waits for them. The header shows them.
+- **Pipeline editor.** `POST …/pipeline/validate` parses a file (reading includes from the
+  default branch) for a live preview; `PUT …/files` commits one file through a private index
+  (`hash-object`, `read-tree`, `update-index`, `write-tree`, `commit-tree`) and moves the branch
+  with compare-and-swap, then runs the usual after-push work. Branches that need pull requests,
+  signed commits or the merge queue refuse it; the editor can commit to a new branch instead.
+- **Upkeep** runs every ten minutes: expired artifacts, cache eviction, and archive files that
+  no row refers to.
 
 ## Pipeline model (phase 9)
 
@@ -123,8 +168,7 @@ Since phase 9, runs are made of jobs; see the next section.
   with event `schedule` and records the run or why it could not start.
 - **Upgrade.** Migration 0009 turns each existing run into a one-job run; runs that were queued
   or running at upgrade time end as errors.
-- **Not yet:** sharing files between jobs (artifacts and caches come in phase 10), step-level
-  conditions, and `include` inside included files.
+- **Not yet:** step-level conditions, and `include` inside included files.
 
 ## Data model (phase 1)
 

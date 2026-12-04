@@ -124,7 +124,7 @@ export function NewPull({ repo }: { repo: Repo }) {
   const branches = useQuery({ queryKey: ['branches', repo.project, repo.slug], queryFn: () => api.branches(repo.project, repo.slug) })
   const names = (branches.data ?? []).map((b) => b.name)
   const [target, setTarget] = useState(repo.defaultBranch)
-  const [source, setSource] = useState<string | null>(null)
+  const [source, setSource] = useState<string | null>(() => new URLSearchParams(window.location.search).get('source'))
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const navigate = useNavigate()

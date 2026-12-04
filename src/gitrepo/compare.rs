@@ -609,3 +609,111 @@ impl GitManager {
 
 /// Git's well-known empty tree, used to diff a commit with no shared history.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+impl GitManager {
+    /// The object id of the file at `path` in `git_ref`, or None if there is no such file.
+    pub async fn blob_id(&self, repo_id: i64, git_ref: &str, path: &str) -> Result<Option<String>> {
+        valid_ref(git_ref)?;
+        let path = super::clean_path(path)?;
+        let out = self
+            .output(
+                repo_id,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{git_ref}:{path}"),
+                ],
+            )
+            .await?;
+        Ok((out.status == 0).then(|| out.stdout.trim().to_string()))
+    }
+
+    /// Makes a commit on top of `parent` (None for a first commit) that writes `content` to
+    /// `path`, without moving any branch. Returns the new commit.
+    pub async fn commit_file(
+        &self,
+        repo_id: i64,
+        parent: Option<&str>,
+        path: &str,
+        content: &[u8],
+        message: &str,
+        who: &Signature<'_>,
+    ) -> Result<String> {
+        let path = super::clean_path(path)?;
+        if path.is_empty() || path.starts_with(".git/") || path == ".git" {
+            return Err(GitError::Invalid(path));
+        }
+        if let Some(p) = parent {
+            valid_ref(p)?;
+        }
+        let repo_dir = self.path(repo_id);
+        // Write the blob.
+        let mut cmd = self.command();
+        cmd.args(["hash-object", "-w", "--stdin"])
+            .current_dir(&repo_dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn()?;
+        {
+            use tokio::io::AsyncWriteExt;
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            stdin.write_all(content).await?;
+        }
+        let out = child.wait_with_output().await?;
+        if !out.status.success() {
+            return Err(GitError::Failed {
+                cmd: "hash-object".into(),
+                msg: String::from_utf8_lossy(&out.stderr).trim().into(),
+            });
+        }
+        let blob = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        // Build the tree in a private index, so concurrent edits never share one.
+        let mut name = [0u8; 8];
+        rand::fill(&mut name);
+        let index = std::env::temp_dir().join(format!("bytewharf-index-{}", hex::encode(name)));
+        let run = |args: Vec<String>| {
+            let mut cmd = self.command();
+            cmd.args(&args)
+                .current_dir(&repo_dir)
+                .env("GIT_INDEX_FILE", &index)
+                .stdin(std::process::Stdio::null());
+            async move {
+                let out = cmd.output().await?;
+                if !out.status.success() {
+                    return Err(GitError::Failed {
+                        cmd: args[0].clone(),
+                        msg: String::from_utf8_lossy(&out.stderr).trim().into(),
+                    });
+                }
+                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            }
+        };
+        let tree = async {
+            match parent {
+                Some(p) => run(vec!["read-tree".into(), p.into()]).await?,
+                None => run(vec!["read-tree".into(), "--empty".into()]).await?,
+            };
+            run(vec![
+                "update-index".into(),
+                "--add".into(),
+                "--cacheinfo".into(),
+                format!("100644,{blob},{path}"),
+            ])
+            .await?;
+            run(vec!["write-tree".into()]).await
+        }
+        .await;
+        let _ = tokio::fs::remove_file(&index).await;
+        let tree = tree?;
+        let parents: Vec<&str> = parent.into_iter().collect();
+        let author = Author {
+            name: who.name,
+            email: who.email,
+            date: None,
+        };
+        self.commit_tree(repo_id, &tree, &parents, message, &author, who)
+            .await
+    }
+}

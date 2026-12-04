@@ -15,7 +15,15 @@ pub struct Runner {
     pub name: String,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
+    /// Reported by the runner when it asks for work.
+    pub labels: Vec<String>,
+    pub paused: bool,
+    pub version: String,
+    pub capacity: i64,
 }
+
+const RUNNER_COLS: &str =
+    "id, name, created_at, last_seen_at, labels, paused, version, capacity FROM runners";
 
 fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
     Ok(Runner {
@@ -23,7 +31,42 @@ fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
         name: r.get(1)?,
         created_at: r.get(2)?,
         last_seen_at: r.get(3)?,
+        labels: split_labels(&r.get::<_, String>(4)?),
+        paused: r.get(5)?,
+        version: r.get(6)?,
+        capacity: r.get(7)?,
     })
+}
+
+fn split_labels(s: &str) -> Vec<String> {
+    s.split_whitespace().map(str::to_string).collect()
+}
+
+/// What a runner says about itself when it asks for work.
+#[derive(Debug, Clone, Default)]
+pub struct RunnerInfo {
+    pub labels: Vec<String>,
+    pub version: String,
+    pub capacity: i64,
+}
+
+/// A job a runner is running, for the runners page.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyJob {
+    pub runner_id: i64,
+    pub repo: String,
+    pub run_number: i64,
+    pub job: String,
+    pub started_at: Option<i64>,
+}
+
+/// A queued job, for the queue report autoscalers read.
+#[derive(Debug, Clone)]
+pub struct QueuedJob {
+    pub id: i64,
+    pub spec: String,
+    pub queued_at: Option<i64>,
 }
 
 impl Store {
@@ -40,17 +83,108 @@ impl Store {
                 params![name, token_hash, created_by, now],
             )
             .map_err(super::conflict)?;
-            Ok(Runner { id: conn.last_insert_rowid(), name, created_at: now, last_seen_at: None })
+            Ok(Runner {
+                id: conn.last_insert_rowid(),
+                name,
+                created_at: now,
+                last_seen_at: None,
+                labels: vec![],
+                paused: false,
+                version: String::new(),
+                capacity: 1,
+            })
         })
         .await
     }
 
     pub async fn list_runners(&self) -> Result<Vec<Runner>> {
         self.call(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT id, name, created_at, last_seen_at FROM runners ORDER BY name")?;
+            let mut stmt = conn.prepare(&format!("SELECT {RUNNER_COLS} ORDER BY name"))?;
             let rows = stmt.query_map([], runner_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Records the labels, version and capacity a runner reported.
+    pub async fn update_runner_info(&self, id: i64, info: RunnerInfo) -> Result<()> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE runners SET labels = ?1, version = ?2, capacity = ?3 WHERE id = ?4",
+                params![info.labels.join(" "), info.version, info.capacity, id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_runner_paused(&self, id: i64, paused: bool) -> Result<Runner> {
+        self.call(move |conn| {
+            if conn.execute(
+                "UPDATE runners SET paused = ?1 WHERE id = ?2",
+                params![paused, id],
+            )? == 0
+            {
+                return Err(StoreError::NotFound);
+            }
+            Ok(conn.query_row(
+                &format!("SELECT {RUNNER_COLS} WHERE id = ?1"),
+                [id],
+                runner_row,
+            )?)
+        })
+        .await
+    }
+
+    /// Jobs runners are running now.
+    pub async fn busy_jobs(&self) -> Result<Vec<BusyJob>> {
+        self.call(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT j.runner_id, p.slug || '/' || rp.slug, r.number, j.name, j.started_at
+                   FROM run_jobs j JOIN pipeline_runs r ON r.id = j.run_id
+                   JOIN repos rp ON rp.id = r.repo_id JOIN projects p ON p.id = rp.project_id
+                  WHERE j.status = 'running' AND j.runner_id IS NOT NULL ORDER BY j.started_at",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(BusyJob {
+                    runner_id: r.get(0)?,
+                    repo: r.get(1)?,
+                    run_number: r.get(2)?,
+                    job: r.get(3)?,
+                    started_at: r.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Jobs waiting for a runner, oldest first.
+    pub async fn queued_jobs(&self) -> Result<Vec<QueuedJob>> {
+        self.call(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT j.id, j.spec, j.queued_at FROM run_jobs j
+                   JOIN pipeline_runs r ON r.id = j.run_id
+                  WHERE j.status = 'queued' AND r.cancel_requested = 0
+                  ORDER BY j.queued_at, j.id LIMIT 1000",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(QueuedJob {
+                    id: r.get(0)?,
+                    spec: r.get(1)?,
+                    queued_at: r.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Marks every job of a run to run in debug mode.
+    pub async fn set_run_debug(&self, run_id: i64) -> Result<()> {
+        self.call(move |conn| {
+            conn.execute("UPDATE run_jobs SET debug = 1 WHERE run_id = ?1", [run_id])?;
+            Ok(())
         })
         .await
     }
@@ -70,7 +204,7 @@ impl Store {
         self.call(move |conn| {
             let runner = conn
                 .query_row(
-                    "SELECT id, name, created_at, last_seen_at FROM runners WHERE token_hash = ?1",
+                    &format!("SELECT {RUNNER_COLS} WHERE token_hash = ?1"),
                     [&token_hash],
                     runner_row,
                 )
@@ -480,7 +614,7 @@ impl Store {
 
     /// Starts again every job of a finished run that did not succeed (and those skipped because
     /// of them). Conflict if the run is still going or everything succeeded.
-    pub async fn rerun_unsuccessful(&self, run_id: i64, by: i64) -> Result<()> {
+    pub async fn rerun_unsuccessful(&self, run_id: i64, by: i64, debug: bool) -> Result<()> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             let n = tx.execute(
@@ -503,9 +637,10 @@ impl Store {
                 "UPDATE run_jobs
                     SET attempt = attempt + (started_at IS NOT NULL), status = 'pending', error = '',
                         runner_id = NULL, queued_at = NULL, started_at = NULL, finished_at = NULL,
-                        child_run_id = NULL, job_token_hash = NULL, registry_token_hash = NULL
+                        child_run_id = NULL, job_token_hash = NULL, registry_token_hash = NULL,
+                        debug = ?2
                   WHERE run_id = ?1 AND status != 'success'",
-                [run_id],
+                params![run_id, debug],
             )?;
             tx.execute(
                 "DELETE FROM job_approvals WHERE job_id IN (SELECT id FROM run_jobs WHERE run_id = ?1 AND status = 'pending')",
@@ -595,11 +730,13 @@ pub struct RunJob {
     pub queued_at: Option<i64>,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
+    pub debug: bool,
 }
 
 const JOB_SELECT: &str =
     "SELECT j.id, j.run_id, j.idx, j.name, j.grp, j.kind, j.spec, j.status, j.error,
-        j.attempt, rn.name, j.child_run_id, j.created_at, j.queued_at, j.started_at, j.finished_at
+        j.attempt, rn.name, j.child_run_id, j.created_at, j.queued_at, j.started_at, j.finished_at,
+        j.debug
    FROM run_jobs j LEFT JOIN runners rn ON rn.id = j.runner_id";
 
 fn job_row(r: &Row) -> rusqlite::Result<RunJob> {
@@ -620,6 +757,7 @@ fn job_row(r: &Row) -> rusqlite::Result<RunJob> {
         queued_at: r.get(13)?,
         started_at: r.get(14)?,
         finished_at: r.get(15)?,
+        debug: r.get(16)?,
     })
 }
 
@@ -742,23 +880,41 @@ impl Store {
     }
 
     /// Hands the longest-queued job to a runner. Atomic, so two runners never get the same job.
+    /// Gives the runner the oldest queued job whose labels it has. `fits(spec)` says whether a
+    /// job (by its stored spec) can run on this runner.
     pub async fn claim_job(
         &self,
         runner_id: i64,
         job_token_hash: String,
+        fits: impl Fn(&str) -> bool + Send + 'static,
     ) -> Result<Option<(Run, RunJob)>> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             let now = now_millis();
+            let candidate: Option<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT j.id, j.spec FROM run_jobs j JOIN pipeline_runs r ON r.id = j.run_id
+                      WHERE j.status = 'queued' AND r.cancel_requested = 0
+                      ORDER BY j.queued_at, j.id LIMIT 500",
+                )?;
+                let mut rows = stmt.query([])?;
+                let mut found = None;
+                while let Some(row) = rows.next()? {
+                    if fits(&row.get::<_, String>(1)?) {
+                        found = Some(row.get(0)?);
+                        break;
+                    }
+                }
+                found
+            };
+            let Some(candidate) = candidate else { return Ok(None) };
             let id: Option<i64> = tx
                 .query_row(
                     "UPDATE run_jobs
                         SET status = 'running', runner_id = ?1, job_token_hash = ?2, started_at = ?3, heartbeat_at = ?3
-                      WHERE id = (SELECT j.id FROM run_jobs j JOIN pipeline_runs r ON r.id = j.run_id
-                                   WHERE j.status = 'queued' AND r.cancel_requested = 0
-                                   ORDER BY j.queued_at, j.id LIMIT 1)
+                      WHERE id = ?4 AND status = 'queued'
                       RETURNING id",
-                    params![runner_id, job_token_hash, now],
+                    params![runner_id, job_token_hash, now, candidate],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -1294,7 +1450,12 @@ mod tests {
         );
 
         // Pending jobs are not claimed; queued ones are, oldest first, and in parallel.
-        assert!(s.claim_job(runner.id, "x".into()).await.unwrap().is_none());
+        assert!(
+            s.claim_job(runner.id, "x".into(), |_| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         for j in &jobs {
             assert!(
                 s.move_job(j.id, PENDING, JobStatus::Queued, String::new())
@@ -1307,15 +1468,28 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let (r, a) = s.claim_job(runner.id, "ja".into()).await.unwrap().unwrap();
+        let (r, a) = s
+            .claim_job(runner.id, "ja".into(), |_| true)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             (r.id, r.status, a.id),
             (run.id, RunStatus::Running, jobs[0].id)
         );
         assert_eq!(a.runner.as_deref(), Some("r1"));
-        let (_, b) = s.claim_job(runner.id, "jb".into()).await.unwrap().unwrap();
+        let (_, b) = s
+            .claim_job(runner.id, "jb".into(), |_| true)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(b.id, jobs[1].id);
-        assert!(s.claim_job(runner.id, "jc".into()).await.unwrap().is_none());
+        assert!(
+            s.claim_job(runner.id, "jc".into(), |_| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(s.job_by_token("ja".into()).await.unwrap().1.id, a.id);
 
         // Local step numbers map to run-wide ones.
@@ -1353,7 +1527,11 @@ mod tests {
                 .iter()
                 .all(|s| s.status == "pending")
         );
-        let (_, a2) = s.claim_job(runner.id, "ja2".into()).await.unwrap().unwrap();
+        let (_, a2) = s
+            .claim_job(runner.id, "ja2".into(), |_| true)
+            .await
+            .unwrap()
+            .unwrap();
         s.move_job(a2.id, RUNNING, JobStatus::Success, String::new())
             .await
             .unwrap();
@@ -1370,7 +1548,7 @@ mod tests {
         ));
 
         // Rerunning a finished run starts again what did not succeed.
-        s.rerun_unsuccessful(run.id, user).await.unwrap();
+        s.rerun_unsuccessful(run.id, user, false).await.unwrap();
         let jobs = s.run_jobs(run.id).await.unwrap();
         assert_eq!(
             jobs.iter()
@@ -1383,7 +1561,7 @@ mod tests {
             RunStatus::Running
         );
         assert!(matches!(
-            s.rerun_unsuccessful(run.id, user).await,
+            s.rerun_unsuccessful(run.id, user, false).await,
             Err(StoreError::Conflict)
         ));
     }
@@ -1400,7 +1578,11 @@ mod tests {
         s.move_job(jobs[0].id, PENDING, JobStatus::Queued, String::new())
             .await
             .unwrap();
-        let (_, a) = s.claim_job(runner.id, "j".into()).await.unwrap().unwrap();
+        let (_, a) = s
+            .claim_job(runner.id, "j".into(), |_| true)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!s.heartbeat(a.id).await.unwrap());
         s.cancel_run(run.id).await.unwrap();
         assert!(s.heartbeat(a.id).await.unwrap(), "runner is told to stop");
@@ -1422,7 +1604,10 @@ mod tests {
             .unwrap();
         s.cancel_run(other.id).await.unwrap();
         assert!(
-            s.claim_job(runner.id, "k".into()).await.unwrap().is_none(),
+            s.claim_job(runner.id, "k".into(), |_| true)
+                .await
+                .unwrap()
+                .is_none(),
             "cancelled runs are not claimed"
         );
     }

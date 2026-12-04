@@ -2,6 +2,7 @@
 
 mod api;
 mod branch_rules;
+mod builds;
 mod ci;
 mod events;
 mod git;
@@ -300,11 +301,50 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/admin/runners",
-            get(ci::list_runners).post(ci::create_runner),
+            get(builds::list_runners).post(ci::create_runner),
         )
+        .route("/admin/runners/queue", get(builds::admin_queue))
         .route(
             "/admin/runners/{id}",
-            axum::routing::delete(ci::delete_runner),
+            axum::routing::delete(ci::delete_runner).put(builds::update_runner),
+        )
+        .route("/user/notifications", get(builds::notifications))
+        .route("/user/notifications/read", post(builds::read_notifications))
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/artifacts",
+            get(builds::run_artifacts),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/artifacts/{id}",
+            get(builds::artifact_download),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/runs/{number}/tests",
+            get(builds::run_tests),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/tests",
+            get(builds::repo_tests),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/tests/history",
+            get(builds::test_history),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/caches",
+            get(builds::list_caches),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/caches/{id}",
+            axum::routing::delete(builds::delete_cache),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/pipeline/validate",
+            post(builds::validate_pipeline),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/files",
+            axum::routing::put(builds::commit_file),
         )
         .route(
             "/projects/{project}/images",
@@ -334,6 +374,22 @@ pub fn router(state: AppState) -> Router {
         .route("/runner/job/steps/{idx}/finish", post(ci::job_step_finish))
         .route("/runner/job/finish", post(ci::job_finish))
         .route("/runner/job/generated", post(ci::job_generated))
+        .route(
+            "/runner/job/artifacts/{index}",
+            axum::routing::put(builds::upload_artifact),
+        )
+        .route(
+            "/runner/job/reports/{index}",
+            axum::routing::put(builds::upload_report),
+        )
+        .route("/runner/job/cache", post(builds::begin_cache))
+        .route("/runner/job/cache/done", post(builds::finish_cache))
+        .route(
+            "/runner/job/cache/{index}",
+            axum::routing::put(builds::upload_cache),
+        )
+        .route("/runner/job/files/{id}", get(builds::download))
+        .route("/runner/queue", get(builds::runner_queue))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes));
 

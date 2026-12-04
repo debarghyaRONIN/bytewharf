@@ -3,10 +3,11 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-9 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
+**Status:** phases 1-10 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
 import and mirroring, code browsing, verified commit signatures, code owners, a merge queue,
 webhooks and URL-triggered pipelines, pipelines of parallel jobs (needs, matrices, conditions,
-retries, approvals, templates, chained and generated pipelines, schedules),
+retries, approvals, templates, chained and generated pipelines, schedules), artifacts, caches,
+test reports with history, runner labels and a pipeline editor,
 pull requests (diffs, comments, reviews, merge commit / squash / fast-forward, conflict detection),
 CI pipelines (Docker steps run by a separate runner, live logs, PR checks, encrypted secrets),
 a container registry (`docker push`/`pull`, multi-platform images, pushes from pipelines),
@@ -73,6 +74,8 @@ push mirrors: servers that receive every branch and tag after each change.
 | `BYTEWHARF_SSH_ADDR` | `127.0.0.1:2222` | Address for Git over SSH; `off` turns SSH off |
 | `BYTEWHARF_SSH_PUBLIC` | base URL's host with the SSH port | `host:port` shown in SSH clone URLs |
 | `BYTEWHARF_RUNNER_CONCURRENCY` | `1` | (runner) How many jobs a runner runs at once |
+| `BYTEWHARF_RUNNER_LABELS` | (none) | (runner) Comma-separated labels jobs can ask for with `runs_on` |
+| `BYTEWHARF_RUNNER_EPHEMERAL` | off | (runner) `1`: run one job and exit, for autoscaled runners |
 | `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports, mirrors and webhooks reach loopback and private-network servers |
 
 ## Code review and events
@@ -143,7 +146,26 @@ jobs:
 ```
 
 A job with `generate: path.yaml` adds the jobs in that file (written by its steps) to the run.
-Failed jobs can be retried from the run page, which also shows the jobs as stages.
+Failed jobs can be retried from the run page (also with debug output), which also shows the jobs as
+stages, their test results and artifacts. **Edit pipeline** on the Pipelines tab edits the file with a live
+graph.
+
+Jobs can also keep files, use caches, report tests and pick runners:
+
+```yaml
+jobs:
+  build:
+    runs_on: [linux, x64]                 # only runners with these labels
+    resources: {cpus: "2", memory: 4g}
+    cache: {key: "cargo-${{ hashFiles('Cargo.lock') }}", paths: [.cargo], restore_keys: [cargo-]}
+    artifacts: {paths: [target/release/app], expire_in_days: 7}
+    steps: [{name: build, run: cargo build --release}]
+  test:
+    needs: [build]                        # gets build's artifacts in its workspace
+    parallel: 4                           # BYTEWHARF_NODE_INDEX / BYTEWHARF_NODE_TOTAL
+    reports: {junit: [reports]}           # JUnit XML files or directories
+    steps: [{name: test, run: ./run-tests --shard $BYTEWHARF_NODE_INDEX/$BYTEWHARF_NODE_TOTAL}]
+```
 
 Pipelines need a runner on a machine with Docker. A site admin registers one under Settings → Runners,
 then starts it with the token:
