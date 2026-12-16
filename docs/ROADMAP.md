@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 264 done, 4 partly done, 217 planned, of 485.
+Status: 277 done, 4 partly done, 204 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -39,7 +39,7 @@ against the real services needs accounts there.
 | 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | done |
 | 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | done |
 | 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | done |
-| 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | planned |
+| 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | done |
 | 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | planned |
 | 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | planned |
 | 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | planned |
@@ -354,19 +354,19 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 251 | Database schema versioning | 24 | planned |
-| 252 | Database migration management | 24 | planned |
-| 253 | Database migration automation | 24 | planned |
-| 254 | Database deployment pipelines | 24 | planned |
-| 255 | Database change approvals | 24 | planned |
-| 256 | Database change validation | 24 | planned |
-| 257 | Database rollback workflows | 24 | planned |
-| 258 | Database drift detection | 24 | planned |
-| 259 | Database change tracking | 24 | planned |
-| 260 | Database deployment auditing | 24 | planned |
-| 261 | Database testing | 24 | planned |
-| 262 | Database environment management | 24 | planned |
-| 263 | Database release orchestration | 24 | planned |
+| 251 | Database schema versioning | 24 | done |
+| 252 | Database migration management | 24 | done |
+| 253 | Database migration automation | 24 | done |
+| 254 | Database deployment pipelines | 24 | done |
+| 255 | Database change approvals | 24 | done |
+| 256 | Database change validation | 24 | done |
+| 257 | Database rollback workflows | 24 | done |
+| 258 | Database drift detection | 24 | done |
+| 259 | Database change tracking | 24 | done |
+| 260 | Database deployment auditing | 24 | done |
+| 261 | Database testing | 24 | done |
+| 262 | Database environment management | 24 | done |
+| 263 | Database release orchestration | 24 | done |
 
 ### 11. Feature flags and experimentation
 

@@ -660,6 +660,26 @@ infrastructure lifecycles across **Terraform**, **OpenTofu**, **Terragrunt**, **
   deleted-out-of-band, and unmanaged resources across AWS, GCP, Azure, Kubernetes, and Ansible, and
   `remediate` restores desired state.
 
+## Database DevOps (phase 24)
+
+`src/db_devops.rs`, `src/server/db_devops.rs`, `src/store/db_devops.rs`, migration `0024`. Implements
+versioned database schema management, automated migration validation and testing, multi-stage
+release pipelines, approvals, rollback, and schema drift detection:
+
+- **Schema versioning & SQL validation (`validate_migration_sql`):** Tracks immutable `up_sql`,
+  `down_sql`, `test_sql`, and SHA-256 checksums (`db_schema_versions`); blocks unqualified `DELETE`/
+  `UPDATE` without `WHERE` and unacknowledged destructive `DROP`/`TRUNCATE` statements.
+- **Sandbox testing (`run_sandbox_migration_test`):** Clones each managed database into an isolated
+  temporary SQLite instance, runs `up_sql`, asserts every query in `test_sql`, and verifies
+  `down_sql` rollback succeeds before promotion.
+- **Release orchestration, approvals & rollback:** `db_pipelines` orchestrate sequential database
+  environment deployments (`db_environments`), halting on drifted targets or environments with
+  `requiresApproval`, executing transactions safely against `<data>/db-devops/<project_id>/env-<id>.db`,
+  and supporting `POST …/db/environments/{id}/rollback`.
+- **Schema introspection, drift detection & audit trail:** Introspects live `sqlite_master` tables,
+  columns, and indexes, diffs against the last applied snapshot (`diff_schemas`), and records all
+  lifecycle actions in `db_audit_events`.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

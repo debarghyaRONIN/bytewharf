@@ -33,6 +33,7 @@ import { PageState } from '../components/PageState'
 import { ProjectPackagesPanel } from '../components/PackagesPanel'
 import { RegistryOpsPanel } from '../components/RegistryOpsPanel'
 import { IacPanel } from '../components/IacPanel'
+import { DbDevOpsPanel } from '../components/DbDevOpsPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
 import { ProjectTargetsPanel } from '../components/TargetsPanel'
@@ -110,6 +111,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="iac" leftSection={<IconTerminal2 size={16} />}>
                     Infrastructure
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="databases" leftSection={<IconBox size={16} />}>
+                    Databases
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -208,6 +214,15 @@ export function ProjectPage() {
               {!p.limited && (
                 <Tabs.Panel value="iac" pt="md">
                   <IacPanel
+                    projectSlug={p.slug}
+                    canPush={has('registry.push') || has('code.write')}
+                    canApprove={has('pipelines.approve') || has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="databases" pt="md">
+                  <DbDevOpsPanel
                     projectSlug={p.slug}
                     canPush={has('registry.push') || has('code.write')}
                     canApprove={has('pipelines.approve') || has('project.manage')}

@@ -2475,6 +2475,58 @@ export const api = {
       driftedResources: number
       resources: IacResourceRecord[]
     }>('GET', `/projects/${enc(project)}/iac/resources`),
+
+  // Database DevOps (Phase 24)
+  dbEnvironments: (project: string) =>
+    request<DbEnvironment[]>('GET', `/projects/${enc(project)}/db/environments`),
+  createDbEnvironment: (
+    project: string,
+    body: { name: string; dialect: string; requiresApproval: boolean; autoRollback: boolean },
+  ) => request<DbEnvironment>('POST', `/projects/${enc(project)}/db/environments`, body),
+  deleteDbEnvironment: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/db/environments/${id}`),
+  dbSchema: (project: string, envId: number) =>
+    request<DbSchemaSnapshot>('GET', `/projects/${enc(project)}/db/environments/${envId}/schema`),
+  checkDbDrift: (project: string, envId: number) =>
+    request<{ drifted: boolean; diffs: unknown[]; liveSchema: DbSchemaSnapshot }>(
+      'POST',
+      `/projects/${enc(project)}/db/environments/${envId}/drift`,
+      {},
+    ),
+  rollbackDbEnv: (project: string, envId: number) =>
+    request<DbDeployment>('POST', `/projects/${enc(project)}/db/environments/${envId}/rollback`, {}),
+  validateDbSql: (project: string, body: { upSql: string; downSql: string; allowDestructive: boolean }) =>
+    request<SqlValidationReport>('POST', `/projects/${enc(project)}/db/validate`, body),
+  dbVersions: (project: string) =>
+    request<DbSchemaVersion[]>('GET', `/projects/${enc(project)}/db/versions`),
+  createDbVersion: (
+    project: string,
+    body: { version: string; name: string; upSql: string; downSql: string; testSql: string; allowDestructive: boolean },
+  ) => request<DbSchemaVersion>('POST', `/projects/${enc(project)}/db/versions`, body),
+  testDbVersion: (project: string, vid: number, dbEnvId?: number) =>
+    request<{ passed: boolean; rollbackVerified: boolean; error: string }>(
+      'POST',
+      `/projects/${enc(project)}/db/versions/${vid}/test`,
+      { dbEnvId },
+    ),
+  dbPipelines: (project: string) =>
+    request<DbPipeline[]>('GET', `/projects/${enc(project)}/db/pipelines`),
+  createDbPipeline: (
+    project: string,
+    body: { name: string; stages: number[]; requireTests: boolean; stopOnDrift: boolean },
+  ) => request<DbPipeline>('POST', `/projects/${enc(project)}/db/pipelines`, body),
+  orchestrateDbRelease: (project: string, pid: number, schemaVersionId: number) =>
+    request<DbDeployment[]>('POST', `/projects/${enc(project)}/db/pipelines/${pid}/orchestrate`, { schemaVersionId }),
+  deployDbMigration: (project: string, body: { dbEnvId: number; schemaVersionId: number }) =>
+    request<DbDeployment>('POST', `/projects/${enc(project)}/db/deploy`, body),
+  dbDeployments: (project: string) =>
+    request<DbDeployment[]>('GET', `/projects/${enc(project)}/db/deployments`),
+  approveDbDeployment: (project: string, id: number) =>
+    request<DbDeployment>('POST', `/projects/${enc(project)}/db/deployments/${id}/approve`, {}),
+  rejectDbDeployment: (project: string, id: number) =>
+    request<DbDeployment>('POST', `/projects/${enc(project)}/db/deployments/${id}/reject`, {}),
+  dbAudit: (project: string) =>
+    request<DbAuditEvent[]>('GET', `/projects/${enc(project)}/db/audit`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -2978,4 +3030,68 @@ export interface IacPolicy {
   blockDestroy: boolean
   forbidPublicIngress: boolean
   requireEncryption: boolean
+}
+
+export interface DbSchemaSnapshot {
+  tables: Record<string, { name: string; colType: string; notnull: boolean; pk: boolean }[]>
+  indexes: string[]
+}
+
+export interface DbEnvironment {
+  id: number
+  slug: string
+  name: string
+  dialect: 'sqlite' | 'postgres' | 'mysql' | 'sqlserver'
+  requiresApproval: boolean
+  autoRollback: boolean
+  currentVersion: string
+  status: string
+}
+
+export interface SqlValidationReport {
+  status: 'valid' | 'warnings' | 'blocked'
+  statementCount: number
+  hasRollback: boolean
+  hasDestructive: boolean
+  issues: { severity: string; rule: string; message: string }[]
+}
+
+export interface DbSchemaVersion {
+  id: number
+  version: string
+  name: string
+  upSql: string
+  downSql: string
+  testSql: string
+  checksumSha256: string
+  validationStatus: string
+  createdAt: number
+}
+
+export interface DbPipeline {
+  id: number
+  name: string
+  stages: number[]
+  requireTests: boolean
+  stopOnDrift: boolean
+}
+
+export interface DbDeployment {
+  id: number
+  dbEnvId: number
+  version: string
+  direction: string
+  status: string
+  rowsAffected: number
+  durationMs: number
+  errorMessage: string
+  startedAt: number
+}
+
+export interface DbAuditEvent {
+  id: number
+  actorUsername: string
+  action: string
+  targetVersion: string
+  createdAt: number
 }

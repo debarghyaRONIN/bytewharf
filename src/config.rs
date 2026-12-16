@@ -261,6 +261,10 @@ impl Config {
         self.data_dir.join("packages")
     }
 
+    pub fn db_devops_dir(&self) -> PathBuf {
+        self.data_dir.join("db-devops")
+    }
+
     /// A configuration for tests, rooted in `dir`.
     pub fn for_tests(dir: &Path, base_url: &str, open_signup: bool) -> Self {
         Self {

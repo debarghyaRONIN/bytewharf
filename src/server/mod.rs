@@ -7,6 +7,7 @@ mod builds;
 mod cd;
 mod ci;
 mod connectors;
+mod db_devops;
 mod events;
 mod git;
 mod gitops;
@@ -1244,6 +1245,67 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/iac/resources",
             get(iac::project_iac_resources),
+        )
+        // Database DevOps (Phase 24)
+        .route(
+            "/projects/{project}/db/environments",
+            get(db_devops::list_db_environments).post(db_devops::create_db_environment),
+        )
+        .route(
+            "/projects/{project}/db/environments/{id}",
+            delete(db_devops::delete_db_environment),
+        )
+        .route(
+            "/projects/{project}/db/environments/{id}/schema",
+            get(db_devops::get_db_schema),
+        )
+        .route(
+            "/projects/{project}/db/environments/{id}/drift",
+            post(db_devops::check_db_drift),
+        )
+        .route(
+            "/projects/{project}/db/environments/{id}/rollback",
+            post(db_devops::rollback_db_environment),
+        )
+        .route(
+            "/projects/{project}/db/validate",
+            post(db_devops::validate_sql),
+        )
+        .route(
+            "/projects/{project}/db/versions",
+            get(db_devops::list_schema_versions).post(db_devops::create_schema_version),
+        )
+        .route(
+            "/projects/{project}/db/versions/{id}/test",
+            post(db_devops::test_schema_version),
+        )
+        .route(
+            "/projects/{project}/db/pipelines",
+            get(db_devops::list_db_pipelines).post(db_devops::create_db_pipeline),
+        )
+        .route(
+            "/projects/{project}/db/pipelines/{id}/orchestrate",
+            post(db_devops::orchestrate_db_release),
+        )
+        .route(
+            "/projects/{project}/db/deploy",
+            post(db_devops::deploy_db_migration),
+        )
+        .route(
+            "/projects/{project}/db/deployments",
+            get(db_devops::list_db_deployments),
+        )
+        .route(
+            "/projects/{project}/db/deployments/{id}/approve",
+            post(db_devops::approve_db_deployment),
+        )
+        .route(
+            "/projects/{project}/db/deployments/{id}/reject",
+            post(db_devops::reject_db_deployment),
+        )
+        .route(
+            "/projects/{project}/db/audit",
+            get(db_devops::list_db_audit),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
