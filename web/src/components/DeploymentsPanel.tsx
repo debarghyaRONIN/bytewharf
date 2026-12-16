@@ -1263,9 +1263,11 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
                 {(inspecting.verifications ?? []).map((v) => (
                   <Table.Tr key={v.id}>
                     <Table.Td>{v.checkName}</Table.Td>
-                    <Table.Td>{v.checkKind}</Table.Td>
-                    <Table.Td>
-                      <Badge color={v.status === 'pass' ? 'teal' : 'red'}>{v.status}</Badge>
+                    <Table.Td>{v.checkKind.replace(/_/g, ' ')}</Table.Td>
+                    <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                      <Badge color={v.status === 'pass' ? 'teal' : 'red'} style={{ flexShrink: 0 }}>
+                        {v.status}
+                      </Badge>
                     </Table.Td>
                     <Table.Td>
                       {v.value} {v.unit}

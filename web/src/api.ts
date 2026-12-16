@@ -1440,6 +1440,156 @@ export class ApiError extends Error {
   }
 }
 
+// ---- Supply chain ----------------------------------------------------------------------------
+
+export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'unknown'
+
+export interface SigningKeyInfo {
+  id: number
+  keyId: string
+  publicKey: string
+  pem: string
+  active: boolean
+  createdAt: number
+  retiredAt: number | null
+}
+
+export interface FindingCounts {
+  critical: number
+  high: number
+  medium: number
+  low: number
+  unknown: number
+}
+
+export interface Sbom {
+  id: number
+  subjectKind: 'repo' | 'package' | 'image' | 'artifact'
+  subjectName: string
+  subjectVersion: string
+  subjectDigest: string
+  source: 'generated' | 'uploaded'
+  format: 'cyclonedx' | 'spdx'
+  repoId: number | null
+  commitSha: string
+  componentCount: number
+  createdBy: string | null
+  createdAt: number
+  scannedAt: number | null
+  openFindings: FindingCounts
+}
+
+export interface SbomCreated {
+  sbom: Sbom
+  files: string[]
+  warnings: string[]
+  findings: number
+}
+
+export interface SbomComponent {
+  id: number
+  sbomId: number
+  ecosystem: string
+  name: string
+  version: string
+  purl: string
+  license: string
+  origin: string
+}
+
+export interface VulnerabilityFinding {
+  id: number
+  sbomId: number
+  subjectKind: string
+  subjectName: string
+  subjectVersion: string
+  advisoryId: string
+  aliases: string[]
+  summary: string
+  ecosystem: string
+  componentName: string
+  componentVersion: string
+  severity: Severity
+  fixedVersion: string
+  status: 'open' | 'ignored'
+  ignoreReason: string
+  ignoredBy: string | null
+  createdAt: number
+}
+
+export interface SbomDetail {
+  sbom: Sbom
+  components: SbomComponent[]
+  findings: VulnerabilityFinding[]
+  licenses: Record<string, number>
+}
+
+export interface ComponentUse {
+  sbomId: number
+  subjectKind: string
+  subjectName: string
+  subjectVersion: string
+  ecosystem: string
+  name: string
+  version: string
+  purl: string
+}
+
+export interface Advisory {
+  id: number
+  advisoryId: string
+  aliases: string[]
+  summary: string
+  details: string
+  severity: Severity
+  publishedAt: number | null
+  modifiedAt: number | null
+  importedAt: number
+  withdrawn: boolean
+  references: string[]
+  packages: { ecosystem: string; name: string; fixedVersion: string; versions: string[] }[]
+}
+
+export interface Attestation {
+  id: number
+  subjectName: string
+  subjectDigest: string
+  predicateType: string
+  statement: Record<string, unknown>
+  envelope: Record<string, unknown>
+  keyId: string
+  runId: number | null
+  sbomId: number | null
+  createdBy: string | null
+  createdAt: number
+}
+
+export interface VerifyPolicy {
+  requireProvenance?: boolean
+  requireSbom?: boolean
+  failOn?: 'critical' | 'high' | 'medium' | 'low' | 'none'
+}
+
+export interface VerifyResult {
+  digest: string
+  verified: boolean
+  attestations: {
+    id: number
+    predicateType: string
+    subjectName: string
+    keyId: string
+    signatureValid: boolean
+    builder: string | null
+    runId: number | null
+    createdAt: number
+  }[]
+  provenance: boolean
+  sbom: boolean
+  sboms: number
+  vulnerabilities: FindingCounts
+  reasons: string[]
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'X-Bytewharf-Request': '1' }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -2124,6 +2274,44 @@ export const api = {
     request<ArtifactMetadata>('PUT', `/projects/${enc(project)}/registry/metadata`, input),
   deleteArtifactMetadata: (project: string, id: number) =>
     request<void>('DELETE', `/projects/${enc(project)}/registry/metadata/${id}`),
+  // Supply chain
+  signingKeys: (project: string) => request<SigningKeyInfo[]>('GET', `/projects/${enc(project)}/supply-chain/keys`),
+  rotateSigningKey: (project: string) =>
+    request<SigningKeyInfo>('POST', `/projects/${enc(project)}/supply-chain/keys/rotate`),
+  sboms: (project: string) => request<Sbom[]>('GET', `/projects/${enc(project)}/sboms`),
+  sbom: (project: string, id: number) => request<SbomDetail>('GET', `/projects/${enc(project)}/sboms/${id}`),
+  sbomDocumentUrl: (project: string, id: number) => `/api/v1/projects/${enc(project)}/sboms/${id}/document`,
+  generateSbom: (project: string, input: { repo: string; ref?: string; subjectDigest?: string }) =>
+    request<SbomCreated>('POST', `/projects/${enc(project)}/sboms/generate`, input),
+  uploadSbom: (
+    project: string,
+    input: { subjectKind: string; subjectName: string; subjectVersion: string; subjectDigest: string; document: unknown },
+  ) => request<SbomCreated>('POST', `/projects/${enc(project)}/sboms`, input),
+  deleteSbom: (project: string, id: number) => request<void>('DELETE', `/projects/${enc(project)}/sboms/${id}`),
+  rescanSbom: (project: string, id: number) => request<Sbom>('POST', `/projects/${enc(project)}/sboms/${id}/scan`),
+  findComponents: (project: string, q: string) =>
+    request<ComponentUse[]>('GET', `/projects/${enc(project)}/components${query({ q })}`),
+  vulnerabilities: (project: string, filter: { status?: string; sbom?: string }) =>
+    request<VulnerabilityFinding[]>('GET', `/projects/${enc(project)}/vulnerabilities${query(filter)}`),
+  setVulnerabilityStatus: (project: string, id: number, status: 'open' | 'ignored', reason = '') =>
+    request<void>('PATCH', `/projects/${enc(project)}/vulnerabilities/${id}`, { status, reason }),
+  attestations: (project: string, filter: { digest?: string; run?: string }) =>
+    request<Attestation[]>('GET', `/projects/${enc(project)}/attestations${query(filter)}`),
+  attestationEnvelopeUrl: (project: string, id: number) =>
+    `/api/v1/projects/${enc(project)}/attestations/${id}/envelope`,
+  createAttestation: (
+    project: string,
+    input: { subjectName: string; subjectDigest: string; predicateType: string; predicate: unknown },
+  ) => request<Attestation>('POST', `/projects/${enc(project)}/attestations`, input),
+  verifyDigest: (project: string, digest: string, policy: VerifyPolicy) =>
+    request<VerifyResult>('POST', `/projects/${enc(project)}/supply-chain/verify`, { digest, policy }),
+  advisories: (q: string) =>
+    request<{ total: number; advisories: Advisory[] }>('GET', `/advisories${query({ q })}`),
+  importAdvisories: (doc: unknown) =>
+    request<{ imported: number; added: number }>('POST', '/advisories', doc),
+  syncAdvisories: (url: string) =>
+    request<{ imported: number; added: number }>('POST', '/advisories/sync', { url }),
+  deleteAdvisory: (id: number) => request<void>('DELETE', `/advisories/${id}`),
   artifactAudit: (project: string, filter: { format?: string; action?: string }) =>
     request<ArtifactAuditEvent[]>('GET', `/projects/${enc(project)}/registry/audit${query(filter)}`),
 

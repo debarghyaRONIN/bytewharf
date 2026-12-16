@@ -24,6 +24,7 @@ mod settings;
 mod sources;
 mod ssh;
 mod sso;
+pub mod supply_chain;
 mod targets;
 mod ui;
 mod workspaces;
@@ -43,7 +44,7 @@ use std::sync::{Arc, LazyLock};
 
 use tokio::sync::Notify;
 
-use axum::extract::{FromRequest, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -1017,6 +1018,69 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/registry/audit",
             get(registry_ops::list_artifact_audit),
         )
+        // Supply chain
+        .route(
+            "/projects/{project}/supply-chain/keys",
+            get(supply_chain::list_keys),
+        )
+        .route(
+            "/projects/{project}/supply-chain/keys/rotate",
+            post(supply_chain::rotate_key),
+        )
+        .route(
+            "/projects/{project}/supply-chain/verify",
+            post(supply_chain::verify),
+        )
+        .route(
+            "/projects/{project}/sboms",
+            get(supply_chain::list_sboms)
+                .post(supply_chain::upload_sbom)
+                .layer(DefaultBodyLimit::max(supply_chain::MAX_DOCUMENT_BYTES)),
+        )
+        .route(
+            "/projects/{project}/sboms/generate",
+            post(supply_chain::generate_sbom),
+        )
+        .route(
+            "/projects/{project}/sboms/{id}",
+            get(supply_chain::get_sbom).delete(supply_chain::delete_sbom),
+        )
+        .route(
+            "/projects/{project}/sboms/{id}/document",
+            get(supply_chain::sbom_document),
+        )
+        .route(
+            "/projects/{project}/sboms/{id}/scan",
+            post(supply_chain::rescan_sbom),
+        )
+        .route(
+            "/projects/{project}/components",
+            get(supply_chain::find_components),
+        )
+        .route(
+            "/projects/{project}/vulnerabilities",
+            get(supply_chain::list_findings),
+        )
+        .route(
+            "/projects/{project}/vulnerabilities/{id}",
+            axum::routing::patch(supply_chain::update_finding),
+        )
+        .route(
+            "/projects/{project}/attestations",
+            get(supply_chain::list_attestations).post(supply_chain::create_attestation),
+        )
+        .route(
+            "/projects/{project}/attestations/{id}/envelope",
+            get(supply_chain::attestation_envelope),
+        )
+        .route(
+            "/advisories",
+            get(supply_chain::list_advisories)
+                .post(supply_chain::import_advisories)
+                .layer(DefaultBodyLimit::max(supply_chain::MAX_DOCUMENT_BYTES)),
+        )
+        .route("/advisories/sync", post(supply_chain::sync_advisories))
+        .route("/advisories/{id}", delete(supply_chain::delete_advisory))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -1036,7 +1100,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v2", get(registry::root))
         .route("/v2/", get(registry::root))
         .route("/v2/{*rest}", any(registry::handle))
-        .route("/pkg/{project}/{*rest}", any(packages::dispatch))
+        .route(
+            "/pkg/{project}/{*rest}",
+            // Uploads are buffered: allow whole packages (base64 in npm and NuGet requests).
+            any(packages::dispatch).layer(DefaultBodyLimit::max(packages::MAX_REQUEST_BYTES)),
+        )
         .fallback(ui::serve)
         .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -1106,6 +1174,42 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
                 "invalid or expired token",
             )
                 .into_response(),
+        };
+    }
+    // A pipeline job's registry password works for its project's supply-chain uploads.
+    if path.starts_with("/pkg/")
+        && path.contains("/supply-chain/")
+        && let Some(token) = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| {
+                v.strip_prefix("Bearer ").map(str::to_string).or_else(|| {
+                    crate::auth::basic_credentials(req.headers()).map(|(_, secret)| secret)
+                })
+            })
+            .filter(|t| t.starts_with(registry::REGISTRY_TOKEN_PREFIX))
+    {
+        return match state
+            .store
+            .run_by_registry_token(crate::auth::hash_token(&token))
+            .await
+        {
+            Ok((run, project_id)) => {
+                req.extensions_mut().insert(CurrentUser(None));
+                req.extensions_mut().insert(supply_chain::PipelineRun {
+                    run_id: run.id,
+                    project_id,
+                });
+                next.run(req).await
+            }
+            Err(StoreError::NotFound) => (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, r#"Basic realm="Bytewharf""#)],
+                "invalid or expired pipeline token",
+            )
+                .into_response(),
+            Err(e) => ApiError::internal(e).into_response(),
         };
     }
     // Account passwords sent with HTTP Basic auth count towards the same throttle as the

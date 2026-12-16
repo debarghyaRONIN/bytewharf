@@ -36,6 +36,8 @@ use crate::store::{
 };
 
 const MAX_PACKAGE_BYTES: usize = 128 * 1024 * 1024;
+/// The largest request body: a package base64-encoded in a JSON publish request, with room.
+pub(super) const MAX_REQUEST_BYTES: usize = MAX_PACKAGE_BYTES / 3 * 4 + 1024 * 1024;
 
 // -------------------------------------------------------------------------------------------------
 // Storage, checksums, and multipart / archive helpers
@@ -1086,6 +1088,7 @@ async fn authorize_pkg(
     Ok(PkgContext { project, user })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn dispatch(
     State(state): State<AppState>,
     Extension(ext_user): Extension<CurrentUser>,
@@ -1093,8 +1096,23 @@ pub async fn dispatch(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    pipeline: Option<Extension<super::supply_chain::PipelineRun>>,
     body: Bytes,
 ) -> Response {
+    if let Some(tail) = rest.trim_start_matches('/').strip_prefix("supply-chain/") {
+        return super::supply_chain::pkg_route(
+            &state,
+            ext_user.0,
+            pipeline.map(|p| p.0),
+            &project_slug,
+            tail,
+            &method,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
     let write = matches!(method, Method::PUT | Method::POST | Method::DELETE);
     let ctx = match authorize_pkg(&state, ext_user.0, &headers, &project_slug, write).await {
         Ok(c) => c,

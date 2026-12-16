@@ -413,6 +413,37 @@ impl GitManager {
         })
     }
 
+    /// The commit a ref points at.
+    pub async fn resolve_commit(&self, repo_id: i64, git_ref: &str) -> Result<String> {
+        valid_ref(git_ref)?;
+        let spec = format!("{git_ref}^{{commit}}");
+        let out = self
+            .run_in(repo_id, &["rev-parse", "--verify", "--quiet", &spec])
+            .await
+            .map_err(|_| GitError::NotFound)?;
+        let sha = String::from_utf8_lossy(&out).trim().to_string();
+        if sha.is_empty() {
+            return Err(GitError::NotFound);
+        }
+        Ok(sha)
+    }
+
+    /// Every file path in a commit's tree.
+    pub async fn list_files(&self, repo_id: i64, git_ref: &str) -> Result<Vec<String>> {
+        valid_ref(git_ref)?;
+        let out = self
+            .run_in(
+                repo_id,
+                &["ls-tree", "-r", "-z", "--name-only", "--full-tree", git_ref],
+            )
+            .await?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
+    }
+
     /// Up to `limit` commits reachable from `git_ref`, newest first, optionally limited to a path.
     pub async fn commits(
         &self,

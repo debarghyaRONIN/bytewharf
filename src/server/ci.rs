@@ -670,6 +670,15 @@ pub async fn run_finished(state: &AppState, run_id: i64) {
         super::events::emit_run(state, &run, "completed").await;
         super::review::nudge(state, run.repo_id);
         super::builds::notify_run_finished(state, &run).await;
+        // What a successful run built gets signed provenance.
+        if run.status == RunStatus::Success {
+            let state = state.clone();
+            tokio::spawn(async move {
+                if let Err(e) = super::supply_chain::record_run_provenance(&state, run_id).await {
+                    tracing::warn!(run_id, error = %e.message(), "signing run provenance failed");
+                }
+            });
+        }
     }
 }
 

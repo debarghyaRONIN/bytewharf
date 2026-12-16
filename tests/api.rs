@@ -1779,6 +1779,201 @@ async fn pipelines_get_a_scoped_registry_token() {
     assert_eq!(reg.get("/v2/").await.0, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn pipelines_sign_provenance_and_upload_sboms() {
+    let env = start(true).await;
+    let root = env.signup("root").await;
+    let alice = env.signup("alice").await;
+    let runner_token = env
+        .call(&root, "POST", "/api/v1/admin/runners", Some(json!({"name": "r"})))
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    env.call(&alice, "POST", "/api/v1/projects", Some(json!({"slug": "proj"})))
+        .await;
+    env.call(&alice, "POST", "/api/v1/projects/proj/repos", Some(json!({"slug": "app"})))
+        .await;
+    let token = env
+        .call(&alice, "POST", "/api/v1/user/tokens", Some(json!({"name": "cli"})))
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let host = env.url.trim_start_matches("http://");
+    let work = tempfile::tempdir().unwrap();
+    git(work.path(), &["init", "-q", "-b", "main"]).unwrap();
+    std::fs::create_dir(work.path().join(".bytewharf")).unwrap();
+    commit_and_push(
+        work.path(),
+        &format!("http://alice:{token}@{host}/git/proj/app.git"),
+        "main",
+        &[(
+            ".bytewharf/pipeline.yaml",
+            "image: alpine\njobs:\n  build:\n    steps: [{name: build, run: make}]\n    artifacts: {paths: [dist]}\n",
+        )],
+        "pipeline",
+    )
+    .await;
+    wait_for(&env, &alice, "/api/v1/projects/proj/repos/app/runs", |b| {
+        b.as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
+    let (s, job) = runner_call(&env, &runner_token, "/claim", None).await;
+    assert_eq!(s, StatusCode::OK, "{job}");
+    let password = job["steps"][0]["secrets"]["BYTEWHARF_REGISTRY_PASSWORD"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let job_token = job["jobToken"].as_str().unwrap().to_string();
+
+    // The job pushes an image...
+    let reg = Registry {
+        env: &env,
+        auth: Some(("bytewharf-ci".into(), password.clone())),
+    };
+    let (config, layer) = (b"{\"os\":\"linux\"}".as_slice(), b"layer bytes".as_slice());
+    reg.push_blob("proj/built", config).await;
+    reg.push_blob("proj/built", layer).await;
+    let manifest = image_manifest(config, layer);
+    let digest = sha256(&manifest);
+    assert_eq!(reg.put_manifest("proj/built", "1.0", &manifest).await.0, StatusCode::CREATED);
+
+    // ...uploads its bill of materials with its own registry password...
+    let bom = json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "components": [
+            {"type": "library", "name": "lodash", "version": "4.17.20", "purl": "pkg:npm/lodash@4.17.20"},
+            {"type": "library", "name": "express", "version": "4.19.2", "purl": "pkg:npm/express@4.19.2"}
+        ]
+    });
+    let up = Client::new()
+        .put(format!(
+            "{}/pkg/proj/supply-chain/sbom?kind=image&name=proj/built&version=1.0&digest={digest}",
+            env.url
+        ))
+        .basic_auth("bytewharf-ci", Some(&password))
+        .body(bom.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up.status(), StatusCode::CREATED);
+    // ...which is no good for another project.
+    let other = Client::new()
+        .put(format!("{}/pkg/elsewhere/supply-chain/sbom?name=x", env.url))
+        .bearer_auth(&password)
+        .body(bom.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+
+    // ...keeps an artifact and succeeds.
+    let artifact = b"compiled program".to_vec();
+    let res = Client::new()
+        .put(format!("{}/api/v1/runner/job/artifacts/0", env.url))
+        .bearer_auth(&job_token)
+        .header("X-Bytewharf-Request", "1")
+        .body(artifact.clone())
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.text().await.unwrap());
+    runner_call(&env, &job_token, "/job/steps/0/start", None).await;
+    runner_call(
+        &env,
+        &job_token,
+        "/job/steps/0/finish",
+        Some(json!({"status": "success", "exitCode": 0})),
+    )
+    .await;
+    runner_call(&env, &job_token, "/job/finish", Some(json!({"status": "success"}))).await;
+
+    // Both get signed SLSA provenance naming the run and its commit.
+    let artifacts = wait_for(&env, &alice, "/api/v1/projects/proj/repos/app/runs/1/artifacts", |b| {
+        b.as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
+    let artifact_digest = format!("sha256:{}", artifacts[0]["sha256"].as_str().unwrap());
+    let path = format!("/api/v1/projects/proj/attestations?digest={artifact_digest}");
+    let atts = wait_for(&env, &alice, &path, |b| b.as_array().is_some_and(|a| !a.is_empty())).await;
+    let st = &atts[0]["statement"];
+    assert_eq!(st["predicateType"], "https://slsa.dev/provenance/v1");
+    assert_eq!(st["subject"][0]["name"], "dist");
+    let commit = &st["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"];
+    assert_eq!(commit.as_str().unwrap().len(), 40);
+    assert!(
+        st["predicate"]["runDetails"]["metadata"]["invocationId"]
+            .as_str()
+            .unwrap()
+            .ends_with("/proj/app/pipelines/1")
+    );
+    let path = format!("/api/v1/projects/proj/attestations?digest={digest}");
+    let atts = wait_for(&env, &alice, &path, |b| {
+        b.as_array().is_some_and(|a| {
+            a.iter().any(|x| x["predicateType"] == "https://slsa.dev/provenance/v1")
+                && a.iter().any(|x| x["predicateType"] == "https://cyclonedx.org/bom")
+        })
+    })
+    .await;
+    assert!(atts.as_array().unwrap().iter().all(|a| a["runId"].is_number()));
+
+    // The image verifies, until an advisory makes one of its dependencies vulnerable.
+    let verify = |fail_on: &'static str| {
+        let env = &env;
+        let alice = &alice;
+        let digest = digest.clone();
+        async move {
+            env.call(
+                alice,
+                "POST",
+                "/api/v1/projects/proj/supply-chain/verify",
+                Some(json!({"digest": digest, "policy": {"requireSbom": true, "failOn": fail_on}})),
+            )
+            .await
+            .1
+        }
+    };
+    let v = verify("high").await;
+    assert_eq!(v["verified"], true, "{v}");
+    assert_eq!(v["provenance"], true);
+    assert!(v["attestations"].as_array().unwrap().iter().all(|a| a["signatureValid"] == true));
+    let advisory = json!({
+        "id": "GHSA-35jh-r3h4-6jhm",
+        "aliases": ["CVE-2021-23337"],
+        "summary": "Command injection in lodash",
+        "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"ecosystem": "npm", "name": "lodash"},
+            "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}]}]
+    });
+    let (s, _) = env
+        .call(&alice, "POST", "/api/v1/advisories", Some(advisory.clone()))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "only administrators import advisories");
+    let (s, imported) = env.call(&root, "POST", "/api/v1/advisories", Some(advisory)).await;
+    assert_eq!(s, StatusCode::OK, "{imported}");
+    wait_for(&env, &alice, "/api/v1/projects/proj/vulnerabilities", |b| {
+        b.as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
+    let v = verify("high").await;
+    assert_eq!(v["verified"], false);
+    assert_eq!(v["vulnerabilities"]["high"], 1);
+    assert_eq!(verify("critical").await["verified"], true);
+    // Pipelines can ask too: a failed check answers 409 so a step can fail on it.
+    let res = Client::new()
+        .post(format!("{}/pkg/proj/supply-chain/verify", env.url))
+        .basic_auth("alice", Some(&token))
+        .body(json!({"digest": digest, "policy": {"failOn": "high"}}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Workspaces
 

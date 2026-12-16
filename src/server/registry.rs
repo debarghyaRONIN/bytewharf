@@ -84,6 +84,7 @@ enum Principal {
     /// A pipeline run, which may push to and pull from its own project only.
     Pipeline {
         project_id: i64,
+        run_id: i64,
     },
 }
 
@@ -106,7 +107,10 @@ async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principal, R
             .run_by_registry_token(hash_token(&password))
             .await
         {
-            Ok((_, project_id)) => Ok(Principal::Pipeline { project_id }),
+            Ok((run, project_id)) => Ok(Principal::Pipeline {
+                project_id,
+                run_id: run.id,
+            }),
             Err(StoreError::NotFound) => Err(unauthorized()),
             Err(e) => Err(internal(e)),
         };
@@ -140,7 +144,7 @@ async fn access(
     };
     let perms = match (&project, who) {
         (None, _) => Perms::NONE,
-        (Some(p), Principal::Pipeline { project_id }) if p.id == *project_id => {
+        (Some(p), Principal::Pipeline { project_id, .. }) if p.id == *project_id => {
             Perms::of(&[Perm::Read, Perm::RegistryPush])
         }
         (Some(p), Principal::Pipeline { .. }) => {
@@ -505,6 +509,21 @@ impl Ctx<'_> {
             })
             .await
             .map_err(internal)?;
+        // An image a pipeline job pushed gets signed provenance for its run.
+        if outcome.is_ok()
+            && let Principal::Pipeline { run_id, .. } = self.who
+        {
+            super::supply_chain::record_image_provenance(
+                self.state,
+                *run_id,
+                format!(
+                    "{}/{}",
+                    registry_host(&self.state.config.base_url),
+                    self.full_name()
+                ),
+                digest.clone(),
+            );
+        }
         match outcome {
             Ok(()) => Ok((
                 StatusCode::CREATED,
