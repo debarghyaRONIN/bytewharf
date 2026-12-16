@@ -1,6 +1,7 @@
 //! Wires Bytewharf's HTTP API, Git endpoints and web UI together.
 
 mod api;
+mod appsec;
 mod audit;
 mod branch_rules;
 mod builds;
@@ -1708,6 +1709,31 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/integrations/deliveries",
             get(integrations::list_deliveries),
+        )
+        // Application and AI security (Phase 34)
+        .route(
+            "/projects/{project}/appsec/posture",
+            get(appsec::posture_summary),
+        )
+        .route(
+            "/projects/{project}/appsec/dast",
+            get(appsec::list_dast).post(appsec::run_dast),
+        )
+        .route(
+            "/projects/{project}/appsec/api-endpoints",
+            get(appsec::list_api_posture).post(appsec::register_api_posture),
+        )
+        .route(
+            "/projects/{project}/appsec/ai-firewall",
+            axum::routing::put(appsec::upsert_ai_policy),
+        )
+        .route(
+            "/projects/{project}/appsec/inspect",
+            post(appsec::inspect_runtime),
+        )
+        .route(
+            "/projects/{project}/appsec/threats",
+            get(appsec::list_threats),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

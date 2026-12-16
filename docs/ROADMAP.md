@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 432 done, 4 partly done, 49 planned, of 485.
+Status: 440 done, 4 partly done, 41 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -49,7 +49,7 @@ against the real services needs accounts there.
 | 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | done |
 | 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | done |
 | 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | done |
-| 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | planned |
+| 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | done |
 | 35 | AI and autonomous delivery | 20, 284, 300, 396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428 | planned |
 | 36 | Scale and resilience | 451, 452, 453, 454, 455, 466 | planned |
 
@@ -256,7 +256,7 @@ against the real services needs accounts there.
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
 | 167 | Static Application Security Testing (SAST) | 22 | done |
-| 168 | Dynamic Application Security Testing (DAST) | 34 | planned |
+| 168 | Dynamic Application Security Testing (DAST) | 34 | done |
 | 169 | Software Composition Analysis (SCA) | 22 | done |
 | 170 | Dependency vulnerability scanning | 22 | done |
 | 171 | Container vulnerability scanning | 22 | done |
@@ -281,13 +281,13 @@ against the real services needs accounts there.
 | 190 | Security dashboards | 22 | done |
 | 191 | Security audit trails | 22 | done |
 | 192 | Security compliance reporting | 22 | done |
-| 193 | Runtime application protection | 34 | planned |
-| 194 | API security testing | 34 | planned |
-| 195 | API posture management | 34 | planned |
-| 196 | AI security posture management | 34 | planned |
-| 197 | AI firewall | 34 | planned |
-| 198 | Prompt injection detection | 34 | planned |
-| 199 | Runtime threat detection | 34 | planned |
+| 193 | Runtime application protection | 34 | done |
+| 194 | API security testing | 34 | done |
+| 195 | API posture management | 34 | done |
+| 196 | AI security posture management | 34 | done |
+| 197 | AI firewall | 34 | done |
+| 198 | Prompt injection detection | 34 | done |
+| 199 | Runtime threat detection | 34 | done |
 
 ### 8. Secrets and access management
 

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod access;
+mod appsec;
 mod audit;
 mod branch_rules;
 mod builds;
@@ -41,6 +42,7 @@ mod targets;
 mod testing;
 mod workspaces;
 pub use access::*;
+pub use appsec::*;
 pub use audit::*;
 pub use branch_rules::*;
 pub use builds::*;
@@ -245,6 +247,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0033_integrations",
         include_str!("../migrations/0033_integrations.sql"),
+    ),
+    (
+        "0034_app_ai_security",
+        include_str!("../migrations/0034_app_ai_security.sql"),
     ),
 ];
 

@@ -842,6 +842,21 @@ provider discovery:
   `/api/v1/graphql` (`execute_graphql_query`), `/.well-known/terraform.json` + provider resource
   schema, and the `bw` command-line binary (`src/bin/bw.rs`).
 
+## Application and AI security (phase 34)
+
+`src/appsec.rs`, `src/server/appsec.rs`, `src/store/appsec.rs`, migration `0034`. Covers runtime
+application, API, and LLM protection alongside active DAST:
+
+- **Dynamic Application Security Testing (`dast_scans`):** Runs SSRF-checked HTTP security probes
+  inspecting CSP/HSTS/XFO headers, permissive CORS wildcards, database error leaks, and reflected XSS
+  markers (`analyze_dast_response`).
+- **API security testing & posture management (`api_security_endpoints`):** Tracks endpoint auth,
+  TLS, rate limiting, schema validation, and PII exposure scores (`evaluate_api_posture`).
+- **RASP, AI firewall & runtime threat detection (`ai_firewall_policies`, `runtime_threats`):**
+  Detects and blocks SQLi, XSS, and path traversal payloads (`inspect_runtime_request`), evaluates
+  LLM prompt-injection jailbreaks, AWS/API secret leaks, and PII leakage (`inspect_ai_prompt`), and
+  logs actionable threat telemetry.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

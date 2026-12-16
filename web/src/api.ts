@@ -2826,6 +2826,18 @@ export const api = {
   ) => request<IntegrationDelivery>('POST', `/projects/${enc(project)}/integrations/${id}/dispatch`, body),
   platformIntegrationDeliveries: (project: string) =>
     request<IntegrationDelivery[]>('GET', `/projects/${enc(project)}/integrations/deliveries`),
+  appsecPosture: (project: string) =>
+    request<AppSecPosture>('GET', `/projects/${enc(project)}/appsec/posture`),
+  dastScans: (project: string) =>
+    request<DastScanRecord[]>('GET', `/projects/${enc(project)}/appsec/dast`),
+  runDastScan: (project: string, targetUrl: string, profile = 'standard') =>
+    request<DastScanRecord>('POST', `/projects/${enc(project)}/appsec/dast`, { targetUrl, profile }),
+  apiPostureEndpoints: (project: string) =>
+    request<ApiPostureEndpoint[]>('GET', `/projects/${enc(project)}/appsec/api-endpoints`),
+  inspectRuntimePayload: (project: string, kind: 'rasp' | 'ai_prompt', payload: string) =>
+    request<{ detected: boolean; threatType: string; severity: string; action: string; ruleMatched: string; sanitizedText: string }>('POST', `/projects/${enc(project)}/appsec/inspect`, { kind, payload }),
+  runtimeThreats: (project: string) =>
+    request<RuntimeThreatEvent[]>('GET', `/projects/${enc(project)}/appsec/threats`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3988,4 +4000,42 @@ export interface IntegrationDelivery {
   success: boolean
   durationMs: number
   createdAt: number
+}
+
+export interface AppSecPosture {
+  dastScans: number
+  avgApiPostureScore: number
+  blockedThreats: number
+  promptInjectionsBlocked: number
+  aiFirewallPoliciesActive: number
+  aiPostureScore: number
+}
+
+export interface DastScanRecord {
+  id: number
+  targetUrl: string
+  profile: string
+  findingsCount: number
+  criticalCount: number
+  highCount: number
+}
+
+export interface ApiPostureEndpoint {
+  id: number
+  method: string
+  pathPattern: string
+  postureScore: number
+  riskLevel: string
+  issues: string[]
+}
+
+export interface RuntimeThreatEvent {
+  id: number
+  sensorKind: string
+  threatType: string
+  severity: string
+  action: string
+  ruleMatched: string
+  excerpt: string
+  detectedAt: number
 }

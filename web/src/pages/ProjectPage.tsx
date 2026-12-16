@@ -42,6 +42,7 @@ import { CostPanel } from '../components/CostPanel'
 import { InsightsPanel } from '../components/InsightsPanel'
 import { ReleasesPanel } from '../components/ReleasesPanel'
 import { IntegrationsPanel } from '../components/IntegrationsPanel'
+import { AppSecPanel } from '../components/AppSecPanel'
 import { TestingPanel } from '../components/TestingPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
@@ -170,6 +171,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="integrations" leftSection={<IconWebhook size={16} />}>
                     Integrations
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="appsec" leftSection={<IconShieldCheck size={16} />}>
+                    App &amp; AI Sec
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -358,6 +364,14 @@ export function ProjectPage() {
                     projectSlug={p.slug}
                     canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
                     canManage={has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="appsec" pt="md">
+                  <AppSecPanel
+                    projectSlug={p.slug}
+                    canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
                   />
                 </Tabs.Panel>
               )}
