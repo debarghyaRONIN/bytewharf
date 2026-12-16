@@ -5,6 +5,7 @@ mod audit;
 mod branch_rules;
 mod builds;
 mod cd;
+mod chaos;
 mod ci;
 mod connectors;
 mod db_devops;
@@ -1441,6 +1442,49 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/testing/failures/{id}",
             patch(testing::update_failure),
+        )
+        // Chaos engineering (Phase 27)
+        .route(
+            "/projects/{project}/chaos/policy",
+            get(chaos::get_blast_policy).put(chaos::update_blast_policy),
+        )
+        .route(
+            "/projects/{project}/chaos/experiments",
+            get(chaos::list_experiments).post(chaos::create_experiment),
+        )
+        .route(
+            "/projects/{project}/chaos/experiments/{id}",
+            get(chaos::get_experiment).delete(chaos::delete_experiment),
+        )
+        .route(
+            "/projects/{project}/chaos/experiments/{id}/run",
+            post(chaos::run_experiment),
+        )
+        .route(
+            "/projects/{project}/chaos/experiments/{id}/schedule",
+            post(chaos::schedule_experiment),
+        )
+        .route("/projects/{project}/chaos/runs", get(chaos::list_runs))
+        .route("/projects/{project}/chaos/runs/{id}", get(chaos::get_run))
+        .route(
+            "/projects/{project}/chaos/runs/{id}/samples",
+            post(chaos::push_run_sample),
+        )
+        .route(
+            "/projects/{project}/chaos/runs/{id}/rollback",
+            post(chaos::rollback_run),
+        )
+        .route(
+            "/projects/{project}/chaos/gamedays",
+            get(chaos::list_gamedays).post(chaos::create_gameday),
+        )
+        .route(
+            "/projects/{project}/chaos/gamedays/{id}/run",
+            post(chaos::run_gameday),
+        )
+        .route(
+            "/projects/{project}/chaos/report",
+            get(chaos::resilience_report),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

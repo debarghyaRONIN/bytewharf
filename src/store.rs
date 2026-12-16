@@ -12,6 +12,7 @@ mod audit;
 mod branch_rules;
 mod builds;
 mod cd;
+mod chaos;
 mod ci;
 mod connectors;
 mod db_devops;
@@ -38,6 +39,7 @@ pub use audit::*;
 pub use branch_rules::*;
 pub use builds::*;
 pub use cd::*;
+pub use chaos::*;
 pub use ci::*;
 pub use connectors::*;
 pub use db_devops::*;
@@ -207,6 +209,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0026_testing_quality",
         include_str!("../migrations/0026_testing_quality.sql"),
     ),
+    ("0027_chaos", include_str!("../migrations/0027_chaos.sql")),
 ];
 
 #[derive(Clone)]

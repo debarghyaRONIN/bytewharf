@@ -2621,6 +2621,44 @@ export const api = {
     id: number,
     body: { status: string; issueRef?: string },
   ) => request<TestFailureCluster>('PATCH', `/projects/${enc(project)}/testing/failures/${id}`, body),
+  chaosPolicy: (project: string) =>
+    request<ChaosBlastPolicy>('GET', `/projects/${enc(project)}/chaos/policy`),
+  updateChaosPolicy: (project: string, body: Omit<ChaosBlastPolicy, 'projectId' | 'updatedAt'>) =>
+    request<ChaosBlastPolicy>('PUT', `/projects/${enc(project)}/chaos/policy`, body),
+  chaosExperiments: (project: string) =>
+    request<ChaosExperiment[]>('GET', `/projects/${enc(project)}/chaos/experiments`),
+  createChaosExperiment: (
+    project: string,
+    body: {
+      name: string
+      description?: string
+      targetKind: string
+      faultType: string
+      environmentName?: string
+      targetSelector?: Record<string, unknown>
+      faultParams?: Record<string, unknown>
+      hypothesis?: Record<string, unknown>
+      blastRadiusPct?: number
+      maxAffectedTargets?: number
+      scheduleCron?: string
+    },
+  ) => request<ChaosExperiment>('POST', `/projects/${enc(project)}/chaos/experiments`, body),
+  runChaosExperiment: (project: string, id: number, body: { approved?: boolean; keepRunning?: boolean }) =>
+    request<ChaosExperimentRun>('POST', `/projects/${enc(project)}/chaos/experiments/${id}/run`, body),
+  scheduleChaosExperiment: (project: string, id: number, scheduleCron: string) =>
+    request<ChaosExperiment>('POST', `/projects/${enc(project)}/chaos/experiments/${id}/schedule`, { scheduleCron }),
+  chaosRuns: (project: string) =>
+    request<ChaosExperimentRun[]>('GET', `/projects/${enc(project)}/chaos/runs`),
+  rollbackChaosRun: (project: string, id: number, reason?: string) =>
+    request<ChaosExperimentRun>('POST', `/projects/${enc(project)}/chaos/runs/${id}/rollback`, { reason: reason ?? '' }),
+  chaosGameDays: (project: string) =>
+    request<ChaosGameDay[]>('GET', `/projects/${enc(project)}/chaos/gamedays`),
+  createChaosGameDay: (project: string, body: { name: string; description?: string; experimentIds: number[] }) =>
+    request<ChaosGameDay>('POST', `/projects/${enc(project)}/chaos/gamedays`, body),
+  runChaosGameDay: (project: string, id: number) =>
+    request<{ gameday: ChaosGameDay; runs: ChaosExperimentRun[] }>('POST', `/projects/${enc(project)}/chaos/gamedays/${id}/run`, {}),
+  chaosReport: (project: string) =>
+    request<ChaosResilienceReport>('GET', `/projects/${enc(project)}/chaos/report`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3383,4 +3421,68 @@ export interface TestFailureCluster {
   remediationHint: string
   issueRef: string
   lastSeenAt: number
+}
+
+export interface ChaosBlastPolicy {
+  projectId: number
+  maxBlastRadiusPct: number
+  maxAffectedTargets: number
+  blockProductionWithoutApproval: boolean
+  requireSteadyStateHypothesis: boolean
+  updatedAt: number
+}
+
+export interface ChaosExperiment {
+  id: number
+  name: string
+  description: string
+  targetKind: 'kubernetes' | 'infrastructure' | 'network' | 'compute' | 'service'
+  faultType: string
+  environmentName: string
+  blastRadiusPct: number
+  maxAffectedTargets: number
+  abortOnBreach: boolean
+  scheduleCron: string
+  nextRunAt: number | null
+  enabled: boolean
+  updatedAt: number
+}
+
+export interface ChaosExperimentRun {
+  id: number
+  experimentId: number
+  triggerKind: string
+  status: 'running' | 'completed' | 'rolled_back' | 'failed'
+  preSteadyStateOk: boolean
+  duringSteadyStateOk: boolean
+  postSteadyStateOk: boolean
+  rollbackTriggered: boolean
+  rollbackReason: string
+  affectedTargets: number
+  resilienceScore: number
+  metrics: Record<string, unknown>[]
+  events: Record<string, unknown>[]
+  startedAt: number
+  finishedAt: number | null
+}
+
+export interface ChaosGameDay {
+  id: number
+  name: string
+  description: string
+  experimentIds: number[]
+  status: string
+}
+
+export interface ChaosResilienceReport {
+  totalExperiments: number
+  scheduledExperiments: number
+  totalRuns: number
+  completedRuns: number
+  rolledBackRuns: number
+  averageResilienceScore: number
+  resilienceGrade: string
+  steadyStatePassRatePct: number
+  byTargetKind: Record<string, number>
+  gamedaysCount: number
 }

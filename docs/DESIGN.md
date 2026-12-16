@@ -722,6 +722,25 @@ root-cause failure analysis:
   `http_5xx`, `auth_failure`, `assertion_mismatch`), attributes `first_commit_sha`, and tracks triage
   state.
 
+## Chaos engineering (phase 27)
+
+`src/chaos.rs`, `src/server/chaos.rs`, `src/store/chaos.rs`, migration `0027`. Enables controlled
+resilience testing with strict safety guardrails:
+
+- **Fault catalog (`chaos_experiments`):** Supports Kubernetes (`pod_kill`, `pod_network_delay`,
+  `container_kill`, `node_drain`), infrastructure (`disk_fill`, `host_reboot`, `zone_outage`,
+  `clock_skew`), network (`network_latency`, `packet_loss`, `dns_block`, `egress_blackhole`),
+  compute (`cpu_stress`, `memory_stress`, `io_stress`), and service (`service_503`,
+  `dependency_drop`, `rate_limit_throttle`) faults with concrete driver plans (`build_fault_plan`).
+- **Blast-radius control (`chaos_blast_policies`):** Caps maximum target percentages and concurrent
+  targets, mandates steady-state hypotheses, and blocks unapproved production experiments.
+- **Steady-state probing, scheduling & rollback (`chaos_experiment_runs`):** Evaluates HTTP health
+  and SLO thresholds before, during, and after fault injection, supports cron scheduling via
+  `crate::cron::Schedule`, ingests live monitoring samples (`POST …/samples`), and triggers
+  automatic or operator rollback (`POST …/rollback`) on breach.
+- **GameDays & resilience scorecards (`chaos_gamedays`):** Chains experiments into multi-fault
+  resilience drills and aggregates project resilience scores and letter grades (`A`–`F`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

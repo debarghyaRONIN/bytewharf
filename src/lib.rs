@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod auth;
+pub mod chaos;
 pub mod config;
 pub mod connectors;
 pub mod cron;

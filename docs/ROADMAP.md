@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 305 done, 4 partly done, 176 planned, of 485.
+Status: 320 done, 4 partly done, 161 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -42,7 +42,7 @@ against the real services needs accounts there.
 | 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | done |
 | 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | done |
 | 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | done |
-| 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | planned |
+| 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | done |
 | 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | planned |
 | 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | planned |
 | 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | planned |
@@ -419,21 +419,21 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 301 | Chaos experiment creation | 27 | planned |
-| 302 | Chaos experiment execution | 27 | planned |
-| 303 | Kubernetes chaos experiments | 27 | planned |
-| 304 | Infrastructure fault injection | 27 | planned |
-| 305 | Network fault injection | 27 | planned |
-| 306 | CPU stress testing | 27 | planned |
-| 307 | Memory stress testing | 27 | planned |
-| 308 | Service failure simulation | 27 | planned |
-| 309 | Resilience testing | 27 | planned |
-| 310 | Steady-state hypothesis validation | 27 | planned |
-| 311 | Chaos experiment scheduling | 27 | planned |
-| 312 | Experiment monitoring | 27 | planned |
-| 313 | Experiment rollback | 27 | planned |
-| 314 | Resilience reporting | 27 | planned |
-| 315 | Blast-radius control | 27 | planned |
+| 301 | Chaos experiment creation | 27 | done |
+| 302 | Chaos experiment execution | 27 | done |
+| 303 | Kubernetes chaos experiments | 27 | done |
+| 304 | Infrastructure fault injection | 27 | done |
+| 305 | Network fault injection | 27 | done |
+| 306 | CPU stress testing | 27 | done |
+| 307 | Memory stress testing | 27 | done |
+| 308 | Service failure simulation | 27 | done |
+| 309 | Resilience testing | 27 | done |
+| 310 | Steady-state hypothesis validation | 27 | done |
+| 311 | Chaos experiment scheduling | 27 | done |
+| 312 | Experiment monitoring | 27 | done |
+| 313 | Experiment rollback | 27 | done |
+| 314 | Resilience reporting | 27 | done |
+| 315 | Blast-radius control | 27 | done |
 
 ### 14. Monitoring, observability and reliability
 
