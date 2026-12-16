@@ -15,6 +15,7 @@ mod cd;
 mod chaos;
 mod ci;
 mod connectors;
+mod cost;
 mod db_devops;
 mod events;
 mod feature_flags;
@@ -44,6 +45,7 @@ pub use cd::*;
 pub use chaos::*;
 pub use ci::*;
 pub use connectors::*;
+pub use cost::*;
 pub use db_devops::*;
 pub use events::*;
 pub use feature_flags::*;
@@ -221,6 +223,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0029_developer_portal",
         include_str!("../migrations/0029_developer_portal.sql"),
+    ),
+    (
+        "0030_cost_management",
+        include_str!("../migrations/0030_cost_management.sql"),
     ),
 ];
 

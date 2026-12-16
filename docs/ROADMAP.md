@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 361 done, 4 partly done, 120 planned, of 485.
+Status: 385 done, 4 partly done, 96 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -45,7 +45,7 @@ against the real services needs accounts there.
 | 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | done |
 | 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | done |
 | 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | done |
-| 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | planned |
+| 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | done |
 | 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | planned |
 | 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | planned |
 | 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | planned |
@@ -489,30 +489,30 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 356 | Cloud cost monitoring | 30 | planned |
-| 357 | Cloud cost allocation | 30 | planned |
-| 358 | Cloud cost attribution | 30 | planned |
-| 359 | Cloud cost optimization | 30 | planned |
-| 360 | Kubernetes cost monitoring | 30 | planned |
-| 361 | Container cost allocation | 30 | planned |
-| 362 | AWS cost management | 30 | planned |
-| 363 | Azure cost management | 30 | planned |
-| 364 | GCP cost management | 30 | planned |
-| 365 | Multi-cloud cost reporting | 30 | planned |
-| 366 | Cost anomaly detection | 30 | planned |
-| 367 | Budget management | 30 | planned |
-| 368 | Budget alerts | 30 | planned |
-| 369 | Cost forecasting | 30 | planned |
-| 370 | Resource utilization analysis | 30 | planned |
-| 371 | Idle resource detection | 30 | planned |
-| 372 | Automated resource shutdown | 30 | planned |
-| 373 | Cloud resource optimization | 30 | planned |
-| 374 | Cost chargeback | 30 | planned |
-| 375 | Cost showback | 30 | planned |
-| 376 | AI infrastructure cost monitoring | 30 | planned |
-| 377 | LLM token cost tracking | 30 | planned |
-| 378 | AI model cost attribution | 30 | planned |
-| 379 | Engineering cost analytics | 30 | planned |
+| 356 | Cloud cost monitoring | 30 | done |
+| 357 | Cloud cost allocation | 30 | done |
+| 358 | Cloud cost attribution | 30 | done |
+| 359 | Cloud cost optimization | 30 | done |
+| 360 | Kubernetes cost monitoring | 30 | done |
+| 361 | Container cost allocation | 30 | done |
+| 362 | AWS cost management | 30 | done |
+| 363 | Azure cost management | 30 | done |
+| 364 | GCP cost management | 30 | done |
+| 365 | Multi-cloud cost reporting | 30 | done |
+| 366 | Cost anomaly detection | 30 | done |
+| 367 | Budget management | 30 | done |
+| 368 | Budget alerts | 30 | done |
+| 369 | Cost forecasting | 30 | done |
+| 370 | Resource utilization analysis | 30 | done |
+| 371 | Idle resource detection | 30 | done |
+| 372 | Automated resource shutdown | 30 | done |
+| 373 | Cloud resource optimization | 30 | done |
+| 374 | Cost chargeback | 30 | done |
+| 375 | Cost showback | 30 | done |
+| 376 | AI infrastructure cost monitoring | 30 | done |
+| 377 | LLM token cost tracking | 30 | done |
+| 378 | AI model cost attribution | 30 | done |
+| 379 | Engineering cost analytics | 30 | done |
 
 ### 17. Engineering insights and analytics
 

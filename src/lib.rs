@@ -5,6 +5,7 @@ pub mod auth;
 pub mod chaos;
 pub mod config;
 pub mod connectors;
+pub mod cost;
 pub mod cron;
 pub mod crypto;
 pub mod db_devops;

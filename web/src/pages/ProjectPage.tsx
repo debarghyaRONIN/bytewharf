@@ -38,6 +38,7 @@ import { FeatureFlagsPanel } from '../components/FeatureFlagsPanel'
 import { ChaosPanel } from '../components/ChaosPanel'
 import { ObservabilityPanel } from '../components/ObservabilityPanel'
 import { PortalPanel } from '../components/PortalPanel'
+import { CostPanel } from '../components/CostPanel'
 import { TestingPanel } from '../components/TestingPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
@@ -146,6 +147,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="portal" leftSection={<IconBook2 size={16} />}>
                     Portal
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="cost" leftSection={<IconGauge size={16} />}>
+                    Cost
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -299,6 +305,15 @@ export function ProjectPage() {
                   <PortalPanel
                     projectSlug={p.slug}
                     canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="cost" pt="md">
+                  <CostPanel
+                    projectSlug={p.slug}
+                    canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                    canManage={has('project.manage')}
                   />
                 </Tabs.Panel>
               )}

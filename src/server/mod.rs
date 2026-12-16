@@ -8,6 +8,7 @@ mod cd;
 mod chaos;
 mod ci;
 mod connectors;
+mod cost;
 mod db_devops;
 mod events;
 mod feature_flags;
@@ -1605,6 +1606,36 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/portal/onboarding/{id}",
             patch(portal::update_onboarding),
+        )
+        // Cost management (Phase 30)
+        .route("/projects/{project}/cost/dashboard", get(cost::dashboard))
+        .route(
+            "/projects/{project}/cost/records",
+            get(cost::list_records).post(cost::ingest_record),
+        )
+        .route(
+            "/projects/{project}/cost/ai",
+            get(cost::list_ai_costs).post(cost::record_ai_cost),
+        )
+        .route(
+            "/projects/{project}/cost/budgets",
+            get(cost::list_budgets).post(cost::create_budget),
+        )
+        .route(
+            "/projects/{project}/cost/budgets/evaluate",
+            post(cost::evaluate_budgets),
+        )
+        .route(
+            "/projects/{project}/cost/anomalies",
+            get(cost::list_anomalies),
+        )
+        .route(
+            "/projects/{project}/cost/recommendations",
+            get(cost::list_recommendations),
+        )
+        .route(
+            "/projects/{project}/cost/recommendations/{id}/apply",
+            post(cost::apply_recommendation),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

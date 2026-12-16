@@ -2751,6 +2751,34 @@ export const api = {
     request<OnboardingTask>('POST', `/projects/${enc(project)}/portal/onboarding`, { title, category }),
   toggleOnboardingTask: (project: string, id: number, completed: boolean) =>
     request<OnboardingTask>('PATCH', `/projects/${enc(project)}/portal/onboarding/${id}`, { completed }),
+  costDashboard: (project: string) =>
+    request<CostDashboard>('GET', `/projects/${enc(project)}/cost/dashboard`),
+  costRecords: (project: string) =>
+    request<CostRecord[]>('GET', `/projects/${enc(project)}/cost/records`),
+  ingestCostRecord: (
+    project: string,
+    body: { provider: string; serviceName: string; team?: string; amountUsd: number; cpuPct?: number; memoryPct?: number; resourceId?: string; periodDate?: string },
+  ) => request<CostRecord>('POST', `/projects/${enc(project)}/cost/records`, body),
+  aiUsageCosts: (project: string) =>
+    request<AiUsageCost[]>('GET', `/projects/${enc(project)}/cost/ai`),
+  recordAiCost: (
+    project: string,
+    body: { provider: string; model: string; featureName?: string; team?: string; promptTokens: number; completionTokens: number; gpuHours?: number },
+  ) => request<AiUsageCost>('POST', `/projects/${enc(project)}/cost/ai`, body),
+  costBudgets: (project: string) =>
+    request<CostBudget[]>('GET', `/projects/${enc(project)}/cost/budgets`),
+  createCostBudget: (
+    project: string,
+    body: { name: string; scopeKind: string; scopeValue?: string; monthlyLimitUsd: number; alertAtPct?: number },
+  ) => request<CostBudget>('POST', `/projects/${enc(project)}/cost/budgets`, body),
+  evaluateCostBudgets: (project: string, dayOfMonth?: number) =>
+    request<{ alerts: CostBudgetAlert[]; budgets: CostBudget[] }>('POST', `/projects/${enc(project)}/cost/budgets/evaluate`, { dayOfMonth: dayOfMonth ?? 15 }),
+  costAnomalies: (project: string) =>
+    request<CostAnomaly[]>('GET', `/projects/${enc(project)}/cost/anomalies`),
+  costRecommendations: (project: string) =>
+    request<CostRecommendation[]>('GET', `/projects/${enc(project)}/cost/recommendations`),
+  applyCostRecommendation: (project: string, id: number, action?: string) =>
+    request<CostRecommendation>('POST', `/projects/${enc(project)}/cost/recommendations/${id}/apply`, { action: action ?? '' }),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3758,4 +3786,76 @@ export interface OnboardingTask {
   category: string
   description: string
   completed: boolean
+}
+
+export interface CostDashboard {
+  totalCloudSpendUsd: number
+  totalAiSpendUsd: number
+  combinedSpendUsd: number
+  forecastedMonthUsd: number
+  potentialSavingsUsd: number
+  openAnomalies: number
+  activeBudgetAlerts: number
+  byProvider: Record<string, number>
+  byTeam: Record<string, number>
+  byAiModel: Record<string, number>
+  chargebackRows: { team: string; spendUsd: number; sharePct: number }[]
+}
+
+export interface CostRecord {
+  id: number
+  provider: string
+  serviceName: string
+  team: string
+  amountUsd: number
+  cpuPct: number
+  memoryPct: number
+  resourceId: string
+  periodDate: string
+}
+
+export interface AiUsageCost {
+  id: number
+  provider: string
+  model: string
+  featureName: string
+  team: string
+  promptTokens: number
+  completionTokens: number
+  costUsd: number
+}
+
+export interface CostBudget {
+  id: number
+  name: string
+  scopeKind: string
+  monthlyLimitUsd: number
+  currentSpendUsd: number
+  forecastUsd: number
+  status: string
+}
+
+export interface CostBudgetAlert {
+  id: number
+  message: string
+  severity: string
+}
+
+export interface CostAnomaly {
+  id: number
+  provider: string
+  serviceName: string
+  expectedUsd: number
+  actualUsd: number
+  deviationPct: number
+}
+
+export interface CostRecommendation {
+  id: number
+  resourceId: string
+  provider: string
+  kind: string
+  summary: string
+  estimatedSaveUsd: number
+  status: string
 }

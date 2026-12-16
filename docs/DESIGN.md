@@ -777,6 +777,23 @@ developer portal unifies service ownership, self-service templates, and engineer
   linked repos, live SLO presence, and open critical/high security findings (`gold`/`silver`/
   `bronze`), tracks onboarding checklists, and computes platform engineering productivity metrics.
 
+## Cost management (phase 30)
+
+`src/cost.rs`, `src/server/cost.rs`, `src/store/cost.rs`, migration `0030`. Provides unified
+multi-cloud, Kubernetes, and AI FinOps visibility and automated savings:
+
+- **Multi-cloud, Kubernetes & team chargeback (`cost_records`):** Tracks AWS, Azure, GCP,
+  Kubernetes namespace/cluster, and shared resource spend with CPU/memory utilization and automatic
+  team chargeback/showback percentages (`GET …/cost/dashboard`).
+- **AI infrastructure & LLM token costs (`ai_usage_costs`):** Records prompt/completion tokens,
+  model names, GPU hours, and automated token cost estimation (`estimate_llm_cost_usd`).
+- **Anomaly detection, budgets & forecasting (`cost_anomalies`, `cost_budgets`):** Compares new
+  service spend against historical baselines to flag spikes (`detect_cost_anomaly`), evaluates
+  monthly burn forecasts (`forecast_monthly_spend`), and fires threshold/exceeded budget alerts.
+- **Utilization optimization & idle shutdown (`cost_recommendations`):** Detects idle or
+  over-provisioned cloud/container resources (`recommend_for_utilization`) and records automated
+  shutdown or right-sizing remediation actions (`POST …/apply`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and
