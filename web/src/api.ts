@@ -1096,6 +1096,95 @@ export interface DeploymentView {
   approvals: DeploymentApproval[]
 }
 
+export type TargetKind = 'kubernetes' | 'docker' | 'ssh' | 'cloud'
+
+export interface DeploymentTarget {
+  id: number
+  projectId: number | null
+  slug: string
+  name: string
+  kind: TargetKind
+  description: string
+  config: Record<string, unknown>
+  labels: string[]
+  hasCredentials: boolean
+  status: 'unknown' | 'healthy' | 'unreachable'
+  statusMessage: string
+  lastCheckedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface HelmRelease {
+  id: number
+  projectId: number
+  environmentId: number | null
+  targetId: number
+  name: string
+  namespace: string
+  chart: string
+  version: string
+  valuesYaml: string
+  envValues: Record<string, string>
+  revision: number
+  status: string
+  notes: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface HelmRevision {
+  id: number
+  releaseId: number
+  revision: number
+  chart: string
+  version: string
+  valuesYaml: string
+  manifestRendered: string
+  action: string
+  status: string
+  createdAt: number
+}
+
+export interface HelmReleaseDetail extends HelmRelease {
+  mergedValuesYaml: string
+  revisions: HelmRevision[]
+}
+
+export interface ManifestIssue {
+  document: number
+  severity: string
+  message: string
+}
+
+export interface KubeManifest {
+  id: number
+  projectId: number
+  environmentId: number | null
+  targetId: number | null
+  slug: string
+  name: string
+  namespace: string
+  manifestYaml: string
+  validationOk: boolean
+  validationErrors: ManifestIssue[]
+  lastAppliedAt: number | null
+  lastAppliedStatus: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MultiDeployResponse {
+  allOk: boolean
+  results: {
+    targetId: number
+    targetName: string
+    kind: string
+    ok: boolean
+    message: string
+  }[]
+}
+
 export interface ProjectOverrides {
   defaultBranch?: string | null
   workspacesEnabled?: boolean | null
@@ -1655,4 +1744,81 @@ export const api = {
     request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/promote`, {}),
   rollbackDeployment: (project: string, id: number, targetDeploymentId?: number) =>
     request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/rollback`, { targetDeploymentId }),
+
+  orgTargets: () => request<DeploymentTarget[]>('GET', '/admin/targets'),
+  createOrgTarget: (t: {
+    name: string
+    kind: TargetKind
+    description: string
+    config: Record<string, unknown>
+    labels: string[]
+    credentials?: Record<string, unknown>
+  }) => request<DeploymentTarget>('POST', '/admin/targets', t),
+  deleteOrgTarget: (id: number) => request<void>('DELETE', `/admin/targets/${id}`),
+  testOrgTarget: (id: number) => request<DeploymentTarget>('POST', `/admin/targets/${id}/test`, {}),
+
+  projectTargets: (project: string) => request<DeploymentTarget[]>('GET', `/projects/${enc(project)}/targets`),
+  createProjectTarget: (
+    project: string,
+    t: {
+      name: string
+      kind: TargetKind
+      description: string
+      config: Record<string, unknown>
+      labels: string[]
+      credentials?: Record<string, unknown>
+    },
+  ) => request<DeploymentTarget>('POST', `/projects/${enc(project)}/targets`, t),
+  deleteProjectTarget: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/targets/${id}`),
+  testProjectTarget: (project: string, id: number) =>
+    request<DeploymentTarget>('POST', `/projects/${enc(project)}/targets/${id}/test`, {}),
+  multiTargetDeploy: (
+    project: string,
+    body: { targetIds: number[]; releaseRef: string; manifestId?: number; environment?: string },
+  ) => request<MultiDeployResponse>('POST', `/projects/${enc(project)}/targets/deploy`, body),
+
+  helmReleases: (project: string) => request<HelmRelease[]>('GET', `/projects/${enc(project)}/helm-releases`),
+  helmReleaseDetail: (project: string, id: number, environment?: string) =>
+    request<HelmReleaseDetail>('GET', `/projects/${enc(project)}/helm-releases/${id}${query({ environment })}`),
+  installHelmRelease: (
+    project: string,
+    body: {
+      targetId: number
+      environment?: string
+      name: string
+      namespace: string
+      chart: string
+      version: string
+      valuesYaml: string
+      envValues: Record<string, string>
+      notes?: string
+      applyToCluster?: boolean
+    },
+  ) => request<HelmReleaseDetail>('POST', `/projects/${enc(project)}/helm-releases`, body),
+  upgradeHelmRelease: (
+    project: string,
+    id: number,
+    body: { version?: string; valuesYaml?: string; envValues?: Record<string, string>; notes?: string },
+  ) => request<HelmReleaseDetail>('POST', `/projects/${enc(project)}/helm-releases/${id}/upgrade`, body),
+  rollbackHelmRelease: (project: string, id: number, toRevision?: number) =>
+    request<HelmReleaseDetail>('POST', `/projects/${enc(project)}/helm-releases/${id}/rollback`, { toRevision }),
+  deleteHelmRelease: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/helm-releases/${id}`),
+
+  validateKubeManifest: (project: string, manifestYaml: string) =>
+    request<{ ok: boolean; resourceCount: number; issues: ManifestIssue[] }>(
+      'POST',
+      `/projects/${enc(project)}/kube-manifests/validate`,
+      { manifestYaml },
+    ),
+  kubeManifests: (project: string) => request<KubeManifest[]>('GET', `/projects/${enc(project)}/kube-manifests`),
+  createKubeManifest: (
+    project: string,
+    body: { name: string; namespace: string; targetId?: number | null; manifestYaml: string },
+  ) => request<KubeManifest>('POST', `/projects/${enc(project)}/kube-manifests`, body),
+  applyKubeManifest: (project: string, id: number, targetIds: number[]) =>
+    request<MultiDeployResponse>('POST', `/projects/${enc(project)}/kube-manifests/${id}/apply`, { targetIds }),
+  deleteKubeManifest: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/kube-manifests/${id}`),
 }

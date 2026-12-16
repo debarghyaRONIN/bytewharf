@@ -15,5 +15,6 @@ pub mod runner;
 pub mod server;
 pub mod sso;
 pub mod store;
+pub mod targets;
 pub mod totp;
 pub mod workspace;

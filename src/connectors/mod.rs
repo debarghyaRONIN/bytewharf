@@ -20,7 +20,7 @@ const CONNECTOR_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ConnectorError(pub String);
 
 /// Builds an HTTP client pinned to the URL's resolved public addresses (unless `allow_private`).
-pub(crate) async fn pinned_client(
+pub async fn pinned_client(
     url: &str,
     allow_private: bool,
 ) -> Result<reqwest::Client, ConnectorError> {

@@ -53,6 +53,7 @@ import { CopyField } from '../components/CopyField'
 import { DeploymentTemplatesPanel, FreezeWindowsPanel } from '../components/DeploymentsPanel'
 import { AdminOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
+import { DeploymentTargetsPanel } from '../components/TargetsPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
 
@@ -125,6 +126,7 @@ export function AdminPage() {
               {has('org.settings.manage') && (
                 <Tabs.Panel value="cd" pt="md">
                   <Stack gap="lg">
+                    <DeploymentTargetsPanel canManage />
                     <FreezeWindowsPanel canManage />
                     <DeploymentTemplatesPanel canManage />
                   </Stack>

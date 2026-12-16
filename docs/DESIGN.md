@@ -478,4 +478,23 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   claimed steps. Lifecycle changes emit `deployment` webhooks (`X-Bytewharf-Signature-256`) and
   in-app notifications to approvers and initiators.
 
+## Deployment targets (phase 16)
+
+- **Target adapters and credentials (`src/targets.rs`, `src/server/targets.rs`):** Organization
+  (`/admin/targets`) and project (`/projects/{project}/targets`) targets support **Kubernetes**
+  clusters, **Docker Engine** HTTP hosts, **SSH** hosts (real `russh::client` execution), and
+  **Cloud** deployment endpoints. Credentials (tokens, SSH keys/passwords, cloud API keys) are
+  encrypted with `SecretBox` under `deployment-target:<id>`, HTTP/SSH calls enforce private-network
+  SSRF checks unless `BYTEWHARF_REMOTES_ALLOW_PRIVATE` is set, and `POST …/targets/deploy`
+  orchestrates multi-cluster / multi-target rollouts.
+- **Helm release lifecycle (`helm_releases`, `helm_release_revisions`):** Installs, upgrades, and
+  rolls back Helm releases with immutable revision snapshots, deep-merges base `values.yaml` with
+  environment-specific YAML overrides (`envValues`), renders release ConfigMaps, and optionally
+  applies them to Kubernetes targets.
+- **Kubernetes manifests and validation (`kubernetes_manifests`):** Pure-Rust multi-document YAML
+  validator (`validate_kubernetes_manifest`) verifies `apiVersion`, `kind`, DNS-1123 metadata
+  names, container definitions, and service ports before persisting or applying resources via the
+  Kubernetes REST API across one or multiple clusters.
+
+
 

@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 151 done, 4 partly done, 330 planned, of 485.
+Status: 166 done, 4 partly done, 315 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -31,7 +31,7 @@ against the real services needs accounts there.
 | 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | done |
 | 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | done |
 | 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | done |
-| 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | planned |
+| 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | done |
 | 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | planned |
 | 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | planned |
 | 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | planned |
@@ -131,11 +131,11 @@ against the real services needs accounts there.
 | --- | --- | --- | --- |
 | 61 | Deployment pipelines | 15 | done |
 | 62 | Deployment orchestration | 15 | done |
-| 63 | Kubernetes deployments | 16 | planned |
-| 64 | Docker deployments | 16 | planned |
-| 65 | SSH deployments | 16 | planned |
-| 66 | Cloud deployments | 16 | planned |
-| 67 | Helm deployments | 16 | planned |
+| 63 | Kubernetes deployments | 16 | done |
+| 64 | Docker deployments | 16 | done |
+| 65 | SSH deployments | 16 | done |
+| 66 | Cloud deployments | 16 | done |
+| 67 | Helm deployments | 16 | done |
 | 68 | Blue-green deployments | 17 | planned |
 | 69 | Canary deployments | 17 | planned |
 | 70 | Rolling deployments | 17 | planned |
@@ -160,7 +160,7 @@ against the real services needs accounts there.
 | 89 | Deployment templates | 15 | done |
 | 90 | Release orchestration | 32 | planned |
 | 91 | Multi-environment deployments | 15 | done |
-| 92 | Multi-cluster deployments | 16 | planned |
+| 92 | Multi-cluster deployments | 16 | done |
 | 93 | Deployment notifications | 15 | done |
 | 94 | Deployment analytics | 31 | planned |
 
@@ -204,12 +204,12 @@ against the real services needs accounts there.
 | 123 | Helm chart dependency management | 19 | planned |
 | 124 | Helm chart validation | 19 | planned |
 | 125 | Helm chart linting | 19 | planned |
-| 126 | Helm chart installation | 16 | planned |
-| 127 | Helm chart upgrades | 16 | planned |
-| 128 | Helm release management | 16 | planned |
-| 129 | Helm release rollback | 16 | planned |
-| 130 | Helm values management | 16 | planned |
-| 131 | Environment-specific Helm values | 16 | planned |
+| 126 | Helm chart installation | 16 | done |
+| 127 | Helm chart upgrades | 16 | done |
+| 128 | Helm release management | 16 | done |
+| 129 | Helm release rollback | 16 | done |
+| 130 | Helm values management | 16 | done |
+| 131 | Environment-specific Helm values | 16 | done |
 | 132 | Kubernetes CRD packaging | 18 | planned |
 | 133 | CRD publishing | 18 | planned |
 | 134 | CRD versioning | 18 | planned |
@@ -218,10 +218,10 @@ against the real services needs accounts there.
 | 137 | CRD installation and upgrades | 18 | planned |
 | 138 | CRD dependency management | 18 | planned |
 | 139 | Custom Resource deployment | 18 | planned |
-| 140 | Kubernetes manifest management | 16 | planned |
-| 141 | Kubernetes manifest validation | 16 | planned |
+| 140 | Kubernetes manifest management | 16 | done |
+| 141 | Kubernetes manifest validation | 16 | done |
 | 142 | Kubernetes manifest remediation | 18 | planned |
-| 143 | Kubernetes cluster management | 16 | planned |
+| 143 | Kubernetes cluster management | 16 | done |
 | 144 | Kubernetes deployment verification | 17 | planned |
 
 ### 6. Workspaces (cloud development environments)

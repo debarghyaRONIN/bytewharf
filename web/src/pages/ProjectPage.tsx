@@ -30,6 +30,7 @@ import { AuditLogPanel } from '../components/AuditLogPanel'
 import { ProjectCdPanel } from '../components/DeploymentsPanel'
 import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
+import { ProjectTargetsPanel } from '../components/TargetsPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { WebhooksPanel } from './Automation'
 import { SecretsPanel } from './CiSettings'
@@ -69,6 +70,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="deployments" leftSection={<IconRocket size={16} />}>
                     Deployments
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="targets" leftSection={<IconBox size={16} />}>
+                    Targets &amp; Helm
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -122,6 +128,15 @@ export function ProjectPage() {
                     canDeploy={has('pipelines.run')}
                     canApprove={has('pipelines.approve')}
                     canManage={has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="targets" pt="md">
+                  <ProjectTargetsPanel
+                    projectSlug={p.slug}
+                    canManage={has('project.manage')}
+                    canDeploy={has('pipelines.run')}
                   />
                 </Tabs.Panel>
               )}

@@ -21,6 +21,7 @@ mod pulls;
 mod registry;
 mod review;
 mod sources;
+mod targets;
 mod workspaces;
 pub use access::*;
 pub use audit::*;
@@ -36,6 +37,7 @@ pub use pulls::*;
 pub use registry::*;
 pub use review::*;
 pub use sources::*;
+pub use targets::*;
 pub use workspaces::*;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
@@ -143,6 +145,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0015_continuous_delivery",
         include_str!("../migrations/0015_continuous_delivery.sql"),
+    ),
+    (
+        "0016_deployment_targets",
+        include_str!("../migrations/0016_deployment_targets.sql"),
     ),
 ];
 

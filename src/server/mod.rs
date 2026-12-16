@@ -19,6 +19,7 @@ mod settings;
 mod sources;
 mod ssh;
 mod sso;
+mod targets;
 mod ui;
 mod workspaces;
 
@@ -763,6 +764,63 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/deployments/{id}/rollback",
             post(cd::rollback_deployment),
+        )
+        .route(
+            "/admin/targets",
+            get(targets::list_org_targets).post(targets::create_org_target),
+        )
+        .route(
+            "/admin/targets/{id}",
+            put(targets::update_org_target).delete(targets::delete_org_target),
+        )
+        .route("/admin/targets/{id}/test", post(targets::test_org_target))
+        .route(
+            "/projects/{project}/targets",
+            get(targets::list_project_targets).post(targets::create_project_target),
+        )
+        .route(
+            "/projects/{project}/targets/deploy",
+            post(targets::multi_target_deploy),
+        )
+        .route(
+            "/projects/{project}/targets/{id}",
+            put(targets::update_project_target).delete(targets::delete_project_target),
+        )
+        .route(
+            "/projects/{project}/targets/{id}/test",
+            post(targets::test_project_target),
+        )
+        .route(
+            "/projects/{project}/helm-releases",
+            get(targets::list_helm_releases).post(targets::install_helm_release),
+        )
+        .route(
+            "/projects/{project}/helm-releases/{id}",
+            get(targets::get_helm_release).delete(targets::delete_helm_release),
+        )
+        .route(
+            "/projects/{project}/helm-releases/{id}/upgrade",
+            post(targets::upgrade_helm_release),
+        )
+        .route(
+            "/projects/{project}/helm-releases/{id}/rollback",
+            post(targets::rollback_helm_release),
+        )
+        .route(
+            "/projects/{project}/kube-manifests/validate",
+            post(targets::validate_manifest),
+        )
+        .route(
+            "/projects/{project}/kube-manifests",
+            get(targets::list_manifests).post(targets::create_manifest),
+        )
+        .route(
+            "/projects/{project}/kube-manifests/{id}",
+            put(targets::update_manifest).delete(targets::delete_manifest),
+        )
+        .route(
+            "/projects/{project}/kube-manifests/{id}/apply",
+            post(targets::apply_manifest),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
