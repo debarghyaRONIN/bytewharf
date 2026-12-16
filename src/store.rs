@@ -15,6 +15,7 @@ mod cd;
 mod ci;
 mod connectors;
 mod events;
+mod gitops;
 mod identity;
 mod operations;
 mod progressive;
@@ -32,6 +33,7 @@ pub use cd::*;
 pub use ci::*;
 pub use connectors::*;
 pub use events::*;
+pub use gitops::*;
 pub use identity::*;
 pub use operations::*;
 pub use progressive::*;
@@ -155,6 +157,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0017_progressive_delivery",
         include_str!("../migrations/0017_progressive_delivery.sql"),
+    ),
+    (
+        "0018_gitops_and_crds",
+        include_str!("../migrations/0018_gitops_and_crds.sql"),
     ),
 ];
 

@@ -6,6 +6,7 @@ pub mod config;
 pub mod connectors;
 pub mod cron;
 pub mod crypto;
+pub mod gitops;
 pub mod gitrepo;
 pub mod junit;
 pub mod pipeline;

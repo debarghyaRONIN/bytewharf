@@ -3,8 +3,9 @@ use std::time::Duration;
 use anyhow::Context;
 use bytewharf::config::Config;
 use bytewharf::server::{
-    AppState, init_signing, merge_queue_maintenance, pipeline_maintenance, registry_maintenance,
-    remote_maintenance, router, serve_ssh, webhook_maintenance, workspace_maintenance,
+    AppState, gitops_maintenance, init_signing, merge_queue_maintenance, pipeline_maintenance,
+    registry_maintenance, remote_maintenance, router, serve_ssh, webhook_maintenance,
+    workspace_maintenance,
 };
 use bytewharf::store::{Store, now_millis};
 use tracing_subscriber::EnvFilter;
@@ -40,6 +41,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(pipeline_maintenance(state.clone()));
     init_signing(&state).await;
     tokio::spawn(webhook_maintenance(state.clone()));
+    tokio::spawn(gitops_maintenance(state.clone()));
     tokio::spawn(merge_queue_maintenance(state.clone()));
     if let Some(addr) = &config.ssh_addr {
         let ssh = tokio::net::TcpListener::bind(addr)

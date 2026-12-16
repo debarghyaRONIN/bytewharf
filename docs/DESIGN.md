@@ -513,6 +513,24 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   back (`status = "rolled_back"`, traffic weight reset to `0%`, previous active slot preserved),
   marks the linked deployment `rolled_back`, and emits an `auto_rolled_back` deployment webhook.
 
+## GitOps and Kubernetes resources (phase 18)
+
+- **GitOps reconciliation (`src/gitops.rs`, `src/server/gitops.rs`):** `gitops_apps` bind a
+  repository, branch, and path to a Kubernetes target with configurable `autoSync`, `selfHeal`, and
+  reconciliation interval. `gitops_maintenance` and explicit `POST …/sync`, `POST …/drift`, and
+  `POST …/remediate` endpoints read manifests directly from Git trees, diff live Kubernetes API
+  objects (`spec`, `data`, `metadata.labels`) field-by-field (`diff_kubernetes_resource`), and
+  automatically re-apply drifted manifests when self-healing is enabled.
+- **CRD packaging, versioning, and dependencies (`crd_packages`, `crd_versions`, `crd_installations`):**
+  Validates `CustomResourceDefinition` YAML (`apiextensions.k8s.io/v1`), extracts served
+  `openAPIV3Schema` definitions, manages published versions and downloadable YAML packages, enforces
+  semver dependency constraints across target cluster installations (`409 Conflict` when missing or
+  outdated), and installs/upgrades CRDs directly via the Kubernetes API.
+- **Custom Resource validation and deployment (`custom_resources`):** Validates Custom Resource YAML
+  recursively against the installed CRD's `openAPIV3Schema` (`required` fields, types, nested objects,
+  arrays) before deploying to the target cluster's custom resource collection path.
+
+
 
 
 

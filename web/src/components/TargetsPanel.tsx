@@ -20,6 +20,7 @@ import {
   IconBox,
   IconCheck,
   IconFileCode,
+  IconGitBranch,
   IconPlayerPlay,
   IconPlugConnected,
   IconPlus,
@@ -32,6 +33,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 
 import { api, type DeploymentTarget, type HelmReleaseDetail, type TargetKind } from '../api'
+import { CrdManagementSection, GitopsAppsSection } from './GitopsPanel'
 import { PageState } from './PageState'
 
 const targetStatusColor: Record<string, string> = {
@@ -61,6 +63,12 @@ export function ProjectTargetsPanel({
         <Tabs.Tab value="manifests" leftSection={<IconFileCode size={16} />}>
           Kubernetes Manifests
         </Tabs.Tab>
+        <Tabs.Tab value="gitops" leftSection={<IconGitBranch size={16} />}>
+          GitOps Apps
+        </Tabs.Tab>
+        <Tabs.Tab value="crds" leftSection={<IconBox size={16} />}>
+          CRDs &amp; Custom Resources
+        </Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="targets" pt="md">
         <DeploymentTargetsPanel projectSlug={projectSlug} canManage={canManage} canDeploy={canDeploy} />
@@ -70,6 +78,12 @@ export function ProjectTargetsPanel({
       </Tabs.Panel>
       <Tabs.Panel value="manifests" pt="md">
         <KubeManifestsSection projectSlug={projectSlug} canManage={canManage} canDeploy={canDeploy} />
+      </Tabs.Panel>
+      <Tabs.Panel value="gitops" pt="md">
+        <GitopsAppsSection projectSlug={projectSlug} canManage={canManage} canDeploy={canDeploy} />
+      </Tabs.Panel>
+      <Tabs.Panel value="crds" pt="md">
+        <CrdManagementSection projectSlug={projectSlug} canManage={canManage} canDeploy={canDeploy} />
       </Tabs.Panel>
     </Tabs>
   )

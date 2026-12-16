@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 175 done, 4 partly done, 306 planned, of 485.
+Status: 188 done, 4 partly done, 293 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -33,7 +33,7 @@ against the real services needs accounts there.
 | 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | done |
 | 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | done |
 | 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | done |
-| 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | planned |
+| 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | done |
 | 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | planned |
 | 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | planned |
 | 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | planned |
@@ -152,10 +152,10 @@ against the real services needs accounts there.
 | 81 | Environment groups | 15 | done |
 | 82 | Environment configuration | 15 | done |
 | 83 | Infrastructure provisioning | 23 | planned |
-| 84 | GitOps workflows | 18 | planned |
-| 85 | GitOps repository synchronization | 18 | planned |
-| 86 | Drift detection | 18 | planned |
-| 87 | Continuous reconciliation | 18 | planned |
+| 84 | GitOps workflows | 18 | done |
+| 85 | GitOps repository synchronization | 18 | done |
+| 86 | Drift detection | 18 | done |
+| 87 | Continuous reconciliation | 18 | done |
 | 88 | Deployment freeze windows | 15 | done |
 | 89 | Deployment templates | 15 | done |
 | 90 | Release orchestration | 32 | planned |
@@ -210,17 +210,17 @@ against the real services needs accounts there.
 | 129 | Helm release rollback | 16 | done |
 | 130 | Helm values management | 16 | done |
 | 131 | Environment-specific Helm values | 16 | done |
-| 132 | Kubernetes CRD packaging | 18 | planned |
-| 133 | CRD publishing | 18 | planned |
-| 134 | CRD versioning | 18 | planned |
-| 135 | CRD schema validation | 18 | planned |
-| 136 | CRD lifecycle management | 18 | planned |
-| 137 | CRD installation and upgrades | 18 | planned |
-| 138 | CRD dependency management | 18 | planned |
-| 139 | Custom Resource deployment | 18 | planned |
+| 132 | Kubernetes CRD packaging | 18 | done |
+| 133 | CRD publishing | 18 | done |
+| 134 | CRD versioning | 18 | done |
+| 135 | CRD schema validation | 18 | done |
+| 136 | CRD lifecycle management | 18 | done |
+| 137 | CRD installation and upgrades | 18 | done |
+| 138 | CRD dependency management | 18 | done |
+| 139 | Custom Resource deployment | 18 | done |
 | 140 | Kubernetes manifest management | 16 | done |
 | 141 | Kubernetes manifest validation | 16 | done |
-| 142 | Kubernetes manifest remediation | 18 | planned |
+| 142 | Kubernetes manifest remediation | 18 | done |
 | 143 | Kubernetes cluster management | 16 | done |
 | 144 | Kubernetes deployment verification | 17 | done |
 

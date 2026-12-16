@@ -1264,6 +1264,97 @@ export interface RolloutView {
   verifications?: DeploymentVerification[]
 }
 
+export interface DriftItem {
+  resource: string
+  kind: string
+  namespace: string
+  reason: string
+  fields: string[]
+}
+
+export interface GitopsApp {
+  id: number
+  projectId: number
+  repoId: number
+  targetId: number
+  environmentId: number | null
+  slug: string
+  name: string
+  branch: string
+  path: string
+  namespace: string
+  autoSync: boolean
+  prune: boolean
+  selfHeal: boolean
+  intervalSeconds: number
+  syncStatus: string
+  healthStatus: string
+  lastCommitSha: string
+  lastSyncedAt: number | null
+  lastCheckedAt: number | null
+  lastError: string
+  driftSummary: DriftItem[]
+}
+
+export interface GitopsSyncEvent {
+  id: number
+  appId: number
+  commitSha: string
+  action: string
+  status: string
+  resourceCount: number
+  driftedResources: DriftItem[]
+  details: string
+  createdAt: number
+}
+
+export interface CrdPackage {
+  id: number
+  projectId: number
+  slug: string
+  name: string
+  groupName: string
+  kind: string
+  plural: string
+  scope: 'Namespaced' | 'Cluster'
+  description: string
+  latestVersion: string
+}
+
+export interface CrdVersion {
+  id: number
+  crdId: number
+  version: string
+  crdYaml: string
+  dependencies: { crdSlug: string; minVersion: string }[]
+  validationOk: boolean
+  published: boolean
+  createdAt: number
+}
+
+export interface CrdInstallation {
+  id: number
+  crdId: number
+  crdSlug: string
+  targetId: number
+  version: string
+  status: string
+  lastMessage: string
+}
+
+export interface CustomResourceRecord {
+  id: number
+  crdId: number
+  targetId: number
+  namespace: string
+  name: string
+  crYaml: string
+  validationOk: boolean
+  validationErrors: string[]
+  status: string
+  lastMessage: string
+}
+
 export interface ProjectOverrides {
   defaultBranch?: string | null
   workspacesEnabled?: boolean | null
@@ -1944,4 +2035,51 @@ export const api = {
     request<RolloutView>('POST', `/projects/${enc(project)}/rollouts/${id}/pause`, {}),
   rollbackRollout: (project: string, id: number) =>
     request<RolloutView>('POST', `/projects/${enc(project)}/rollouts/${id}/rollback`, {}),
+
+  gitopsApps: (project: string) => request<GitopsApp[]>('GET', `/projects/${enc(project)}/gitops-apps`),
+  gitopsAppDetail: (project: string, id: number) =>
+    request<GitopsApp & { events: GitopsSyncEvent[] }>('GET', `/projects/${enc(project)}/gitops-apps/${id}`),
+  createGitopsApp: (
+    project: string,
+    body: {
+      name: string
+      repoId: number
+      targetId: number
+      branch: string
+      path: string
+      namespace: string
+      autoSync: boolean
+      selfHeal: boolean
+      intervalSeconds: number
+    },
+  ) => request<GitopsApp>('POST', `/projects/${enc(project)}/gitops-apps`, body),
+  deleteGitopsApp: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/gitops-apps/${id}`),
+  syncGitopsApp: (project: string, id: number) =>
+    request<{ app: GitopsApp; event: GitopsSyncEvent }>('POST', `/projects/${enc(project)}/gitops-apps/${id}/sync`, {}),
+  driftGitopsApp: (project: string, id: number) =>
+    request<{ app: GitopsApp; event: GitopsSyncEvent }>('POST', `/projects/${enc(project)}/gitops-apps/${id}/drift`, {}),
+  remediateGitopsApp: (project: string, id: number) =>
+    request<{ app: GitopsApp; event: GitopsSyncEvent }>('POST', `/projects/${enc(project)}/gitops-apps/${id}/remediate`, {}),
+
+  crds: (project: string) => request<CrdPackage[]>('GET', `/projects/${enc(project)}/crds`),
+  crdDetail: (project: string, id: number) =>
+    request<CrdPackage & { versions: CrdVersion[] }>('GET', `/projects/${enc(project)}/crds/${id}`),
+  createCrd: (
+    project: string,
+    body: { name: string; description: string; version: string; crdYaml: string; publish: boolean },
+  ) => request<{ package: CrdPackage; version: CrdVersion }>('POST', `/projects/${enc(project)}/crds`, body),
+  publishCrdVersion: (project: string, id: number, ver: string) =>
+    request<CrdVersion>('POST', `/projects/${enc(project)}/crds/${id}/versions/${enc(ver)}/publish`, {}),
+  installCrd: (project: string, id: number, targetId: number, version?: string) =>
+    request<CrdInstallation>('POST', `/projects/${enc(project)}/crds/${id}/install`, { targetId, version }),
+  crdInstallations: (project: string) =>
+    request<CrdInstallation[]>('GET', `/projects/${enc(project)}/crds/installations`),
+  deleteCrd: (project: string, id: number) => request<void>('DELETE', `/projects/${enc(project)}/crds/${id}`),
+  customResources: (project: string) =>
+    request<CustomResourceRecord[]>('GET', `/projects/${enc(project)}/custom-resources`),
+  deployCustomResource: (
+    project: string,
+    body: { crdId: number; targetId: number; namespace: string; crYaml: string },
+  ) => request<CustomResourceRecord>('POST', `/projects/${enc(project)}/custom-resources`, body),
 }

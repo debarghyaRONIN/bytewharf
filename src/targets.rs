@@ -229,7 +229,7 @@ pub fn render_helm_release_manifest(
     )
 }
 
-fn kube_collection_path(doc: &Value, default_ns: &str) -> Result<(String, String), String> {
+pub fn kube_collection_path(doc: &Value, default_ns: &str) -> Result<(String, String), String> {
     let api_ver = doc
         .get("apiVersion")
         .and_then(|v| v.as_str())

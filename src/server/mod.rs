@@ -9,6 +9,7 @@ mod ci;
 mod connectors;
 mod events;
 mod git;
+mod gitops;
 mod identity;
 mod lfs;
 mod operations;
@@ -26,6 +27,7 @@ mod workspaces;
 
 pub use ci::maintenance as pipeline_maintenance;
 pub use events::maintenance as webhook_maintenance;
+pub use gitops::maintenance as gitops_maintenance;
 pub use registry::maintenance as registry_maintenance;
 pub use review::init_signing;
 pub use review::maintenance as merge_queue_maintenance;
@@ -854,6 +856,54 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/rollouts/{id}/rollback",
             post(progressive::rollback_rollout),
+        )
+        .route(
+            "/projects/{project}/gitops-apps",
+            get(gitops::list_apps).post(gitops::create_app),
+        )
+        .route(
+            "/projects/{project}/gitops-apps/{id}",
+            get(gitops::get_app).delete(gitops::delete_app),
+        )
+        .route(
+            "/projects/{project}/gitops-apps/{id}/sync",
+            post(gitops::sync_app),
+        )
+        .route(
+            "/projects/{project}/gitops-apps/{id}/drift",
+            post(gitops::check_app_drift),
+        )
+        .route(
+            "/projects/{project}/gitops-apps/{id}/remediate",
+            post(gitops::remediate_app),
+        )
+        .route(
+            "/projects/{project}/crds",
+            get(gitops::list_crds).post(gitops::create_or_add_crd_version),
+        )
+        .route(
+            "/projects/{project}/crds/installations",
+            get(gitops::list_crd_installations),
+        )
+        .route(
+            "/projects/{project}/crds/{id}",
+            get(gitops::get_crd).delete(gitops::delete_crd),
+        )
+        .route(
+            "/projects/{project}/crds/{id}/install",
+            post(gitops::install_crd),
+        )
+        .route(
+            "/projects/{project}/crds/{id}/versions/{ver}/publish",
+            post(gitops::publish_crd_version),
+        )
+        .route(
+            "/projects/{project}/crds/{id}/versions/{ver}/download",
+            get(gitops::download_crd_version),
+        )
+        .route(
+            "/projects/{project}/custom-resources",
+            get(gitops::list_custom_resources).post(gitops::deploy_custom_resource),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
