@@ -54,6 +54,7 @@ import { DeploymentTemplatesPanel, FreezeWindowsPanel } from '../components/Depl
 import { AdminOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { DeploymentTargetsPanel } from '../components/TargetsPanel'
+import { IacTemplatesPanel } from '../components/IacPanel'
 import { ContainerRegistriesPanel } from '../components/PackagesPanel'
 import { ScannerIntegrationsPanel } from '../components/SecurityPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
@@ -131,6 +132,7 @@ export function AdminPage() {
                     <DeploymentTargetsPanel canManage />
                     <ContainerRegistriesPanel canManage />
                     <ScannerIntegrationsPanel canManage />
+                    <IacTemplatesPanel canManage />
                     <FreezeWindowsPanel canManage />
                     <DeploymentTemplatesPanel canManage />
                   </Stack>

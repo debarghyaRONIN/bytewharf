@@ -2400,6 +2400,81 @@ export const api = {
     request<SecurityComplianceReport[]>('GET', `/projects/${enc(project)}/security/compliance-reports`),
   generateComplianceReport: (project: string, framework: string) =>
     request<SecurityComplianceReport>('POST', `/projects/${enc(project)}/security/compliance-reports`, { framework }),
+
+  // Infrastructure as code (Phase 23)
+  adminIacTemplates: () => request<IacTemplate[]>('GET', '/admin/iac/templates'),
+  adminCreateIacTemplate: (body: { name: string; engine: string; cloudProvider: string; definitionHcl: string }) =>
+    request<IacTemplate>('POST', '/admin/iac/templates', body),
+  adminDeleteIacTemplate: (id: number) => request<void>('DELETE', `/admin/iac/templates/${id}`),
+  projectIacTemplates: (project: string) =>
+    request<IacTemplate[]>('GET', `/projects/${enc(project)}/iac/templates`),
+  createProjectIacTemplate: (project: string, body: { name: string; engine: string; cloudProvider: string; definitionHcl: string }) =>
+    request<IacTemplate>('POST', `/projects/${enc(project)}/iac/templates`, body),
+  deleteProjectIacTemplate: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/iac/templates/${id}`),
+  iacModules: (project: string) =>
+    request<IacModule[]>('GET', `/projects/${enc(project)}/iac/modules`),
+  publishIacModule: (
+    project: string,
+    body: { namespace: string; name: string; provider: string; engine: string; version: string; definitionHcl: string },
+  ) => request<unknown>('POST', `/projects/${enc(project)}/iac/modules`, body),
+  iacPolicies: (project: string) =>
+    request<IacPolicy[]>('GET', `/projects/${enc(project)}/iac/policies`),
+  createIacPolicy: (
+    project: string,
+    body: {
+      name: string
+      maxMonthlyCostUsd: number
+      maxMonthlyDeltaUsd: number
+      blockDestroy: boolean
+      forbidPublicIngress: boolean
+      requireEncryption: boolean
+      allowedClouds: string[]
+    },
+  ) => request<IacPolicy>('POST', `/projects/${enc(project)}/iac/policies`, body),
+  iacWorkspaces: (project: string) =>
+    request<IacWorkspace[]>('GET', `/projects/${enc(project)}/iac/workspaces`),
+  createIacWorkspace: (
+    project: string,
+    body: {
+      name: string
+      engine: string
+      cloudProviders: string[]
+      inlineHcl: string
+      requiresApproval: boolean
+      autoApply: boolean
+    },
+  ) => request<IacWorkspace>('POST', `/projects/${enc(project)}/iac/workspaces`, body),
+  iacWorkspaceDetail: (project: string, id: number) =>
+    request<{
+      workspace: IacWorkspace
+      runs: IacRun[]
+      states: { id: number; serial: number; resourcesCount: number }[]
+      resources: IacResourceRecord[]
+    }>('GET', `/projects/${enc(project)}/iac/workspaces/${id}`),
+  runIacPlanOrApply: (project: string, id: number, body: { apply: boolean; destroy: boolean }) =>
+    request<IacRun>('POST', `/projects/${enc(project)}/iac/workspaces/${id}/plan`, body),
+  approveIacRun: (project: string, runId: number) =>
+    request<IacRun>('POST', `/projects/${enc(project)}/iac/runs/${runId}/approve`, {}),
+  rejectIacRun: (project: string, runId: number) =>
+    request<IacRun>('POST', `/projects/${enc(project)}/iac/runs/${runId}/reject`, {}),
+  rollbackIacWorkspace: (project: string, id: number, targetSerial: number) =>
+    request<IacRun>('POST', `/projects/${enc(project)}/iac/workspaces/${id}/rollback`, { targetSerial }),
+  checkIacDrift: (project: string, id: number) =>
+    request<{ drifted: boolean; items: unknown[]; run: IacRun }>('POST', `/projects/${enc(project)}/iac/workspaces/${id}/drift`, {}),
+  remediateIacDrift: (project: string, id: number) =>
+    request<IacRun>('POST', `/projects/${enc(project)}/iac/workspaces/${id}/remediate`, {}),
+  lockIacWorkspace: (project: string, id: number) =>
+    request<IacWorkspace>('POST', `/projects/${enc(project)}/iac/workspaces/${id}/lock`, {}),
+  unlockIacWorkspace: (project: string, id: number) =>
+    request<IacWorkspace>('POST', `/projects/${enc(project)}/iac/workspaces/${id}/unlock`, {}),
+  projectIacResources: (project: string) =>
+    request<{
+      totalResources: number
+      totalMonthlyCostUsd: number
+      driftedResources: number
+      resources: IacResourceRecord[]
+    }>('GET', `/projects/${enc(project)}/iac/resources`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -2832,4 +2907,75 @@ export interface SecurityComplianceReport {
     }[]
   }
   createdAt: number
+}
+
+export interface IacModule {
+  id: number
+  namespace: string
+  name: string
+  provider: string
+  engine: string
+  description: string
+  updatedAt: number
+}
+
+export interface IacTemplate {
+  id: number
+  projectId: number | null
+  slug: string
+  name: string
+  engine: string
+  cloudProvider: string
+  definitionHcl: string
+}
+
+export interface IacWorkspace {
+  id: number
+  slug: string
+  name: string
+  engine: string
+  cloudProviders: string[]
+  status: string
+  lockId: string
+  lockedBy: string
+  currentStateSerial: number
+  requiresApproval: boolean
+  autoApply: boolean
+}
+
+export interface IacRun {
+  id: number
+  workspaceId: number
+  operation: string
+  engine: string
+  status: string
+  addCount: number
+  changeCount: number
+  destroyCount: number
+  monthlyCostBefore: number
+  monthlyCostAfter: number
+  monthlyCostDelta: number
+  policyPassed: boolean
+  logText: string
+}
+
+export interface IacResourceRecord {
+  id: number
+  workspaceId: number
+  address: string
+  resourceType: string
+  cloudProvider: string
+  region: string
+  status: string
+  estimatedMonthlyCost: number
+}
+
+export interface IacPolicy {
+  id: number
+  name: string
+  maxMonthlyCostUsd: number
+  maxMonthlyDeltaUsd: number
+  blockDestroy: boolean
+  forbidPublicIngress: boolean
+  requireEncryption: boolean
 }

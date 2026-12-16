@@ -32,6 +32,7 @@ import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { ProjectPackagesPanel } from '../components/PackagesPanel'
 import { RegistryOpsPanel } from '../components/RegistryOpsPanel'
+import { IacPanel } from '../components/IacPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
 import { ProjectTargetsPanel } from '../components/TargetsPanel'
@@ -104,6 +105,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="security" leftSection={<IconShieldCheck size={16} />}>
                     Security
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="iac" leftSection={<IconTerminal2 size={16} />}>
+                    Infrastructure
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -196,6 +202,15 @@ export function ProjectPage() {
                   <SecurityPanel
                     projectSlug={p.slug}
                     canPush={has('registry.push') || has('code.write')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="iac" pt="md">
+                  <IacPanel
+                    projectSlug={p.slug}
+                    canPush={has('registry.push') || has('code.write')}
+                    canApprove={has('pipelines.approve') || has('project.manage')}
                   />
                 </Tabs.Panel>
               )}

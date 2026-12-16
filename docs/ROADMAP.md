@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 242 done, 4 partly done, 239 planned, of 485.
+Status: 264 done, 4 partly done, 217 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -38,7 +38,7 @@ against the real services needs accounts there.
 | 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | done |
 | 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | done |
 | 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | done |
-| 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | planned |
+| 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | done |
 | 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | planned |
 | 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | planned |
 | 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | planned |
@@ -151,7 +151,7 @@ against the real services needs accounts there.
 | 80 | Environment management | 15 | done |
 | 81 | Environment groups | 15 | done |
 | 82 | Environment configuration | 15 | done |
-| 83 | Infrastructure provisioning | 23 | planned |
+| 83 | Infrastructure provisioning | 23 | done |
 | 84 | GitOps workflows | 18 | done |
 | 85 | GitOps repository synchronization | 18 | done |
 | 86 | Drift detection | 18 | done |
@@ -328,27 +328,27 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 230 | Terraform integration | 23 | planned |
-| 231 | OpenTofu integration | 23 | planned |
-| 232 | Terragrunt integration | 23 | planned |
-| 233 | AWS CDK integration | 23 | planned |
-| 234 | Infrastructure provisioning | 23 | planned |
-| 235 | Infrastructure planning | 23 | planned |
-| 236 | Infrastructure execution | 23 | planned |
-| 237 | Infrastructure workspaces | 23 | planned |
-| 238 | Infrastructure templates | 23 | planned |
-| 239 | Infrastructure modules | 23 | planned |
-| 240 | Infrastructure versioning | 23 | planned |
-| 241 | Infrastructure drift detection | 23 | planned |
-| 242 | Infrastructure drift remediation | 23 | planned |
-| 243 | Infrastructure approval workflows | 23 | planned |
-| 244 | Infrastructure policy enforcement | 23 | planned |
-| 245 | Infrastructure cost estimation | 23 | planned |
-| 246 | Infrastructure change management | 23 | planned |
-| 247 | Infrastructure rollback workflows | 23 | planned |
-| 248 | Ansible integration | 23 | planned |
-| 249 | Infrastructure resource tracking | 23 | planned |
-| 250 | Multi-cloud infrastructure management | 23 | planned |
+| 230 | Terraform integration | 23 | done |
+| 231 | OpenTofu integration | 23 | done |
+| 232 | Terragrunt integration | 23 | done |
+| 233 | AWS CDK integration | 23 | done |
+| 234 | Infrastructure provisioning | 23 | done |
+| 235 | Infrastructure planning | 23 | done |
+| 236 | Infrastructure execution | 23 | done |
+| 237 | Infrastructure workspaces | 23 | done |
+| 238 | Infrastructure templates | 23 | done |
+| 239 | Infrastructure modules | 23 | done |
+| 240 | Infrastructure versioning | 23 | done |
+| 241 | Infrastructure drift detection | 23 | done |
+| 242 | Infrastructure drift remediation | 23 | done |
+| 243 | Infrastructure approval workflows | 23 | done |
+| 244 | Infrastructure policy enforcement | 23 | done |
+| 245 | Infrastructure cost estimation | 23 | done |
+| 246 | Infrastructure change management | 23 | done |
+| 247 | Infrastructure rollback workflows | 23 | done |
+| 248 | Ansible integration | 23 | done |
+| 249 | Infrastructure resource tracking | 23 | done |
+| 250 | Multi-cloud infrastructure management | 23 | done |
 
 ### 10. Database DevOps
 

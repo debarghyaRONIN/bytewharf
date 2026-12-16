@@ -10,6 +10,7 @@ mod connectors;
 mod events;
 mod git;
 mod gitops;
+mod iac;
 mod identity;
 mod lfs;
 mod operations;
@@ -1159,6 +1160,91 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/security/compliance-reports/{id}/export",
             get(scanners::export_compliance_report),
         )
+        // Infrastructure as code (Phase 23)
+        .route(
+            "/admin/iac/templates",
+            get(iac::admin_list_templates).post(iac::admin_create_template),
+        )
+        .route(
+            "/admin/iac/templates/{id}",
+            delete(iac::admin_delete_template),
+        )
+        .route(
+            "/projects/{project}/iac/templates",
+            get(iac::list_project_templates).post(iac::create_project_template),
+        )
+        .route(
+            "/projects/{project}/iac/templates/{id}",
+            delete(iac::delete_project_template),
+        )
+        .route(
+            "/projects/{project}/iac/modules",
+            get(iac::list_modules).post(iac::publish_module),
+        )
+        .route(
+            "/projects/{project}/iac/modules/{id}",
+            get(iac::get_module).delete(iac::delete_module),
+        )
+        .route(
+            "/projects/{project}/iac/policies",
+            get(iac::list_iac_policies).post(iac::create_iac_policy),
+        )
+        .route(
+            "/projects/{project}/iac/policies/{id}",
+            delete(iac::delete_iac_policy),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces",
+            get(iac::list_workspaces).post(iac::create_workspace),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}",
+            get(iac::get_workspace).delete(iac::delete_workspace),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/variables",
+            get(iac::list_variables).put(iac::upsert_variable),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/variables/{vid}",
+            delete(iac::delete_variable),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/lock",
+            post(iac::lock_workspace),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/unlock",
+            post(iac::unlock_workspace),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/plan",
+            post(iac::run_workspace_plan_or_apply),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/rollback",
+            post(iac::rollback_workspace),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/drift",
+            post(iac::check_workspace_drift),
+        )
+        .route(
+            "/projects/{project}/iac/workspaces/{id}/remediate",
+            post(iac::remediate_workspace_drift),
+        )
+        .route(
+            "/projects/{project}/iac/runs/{run_id}/approve",
+            post(iac::approve_iac_run),
+        )
+        .route(
+            "/projects/{project}/iac/runs/{run_id}/reject",
+            post(iac::reject_iac_run),
+        )
+        .route(
+            "/projects/{project}/iac/resources",
+            get(iac::project_iac_resources),
+        )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -1178,6 +1264,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v2", get(registry::root))
         .route("/v2/", get(registry::root))
         .route("/v2/{*rest}", any(registry::handle))
+        .route(
+            "/iac-registry/{project}/modules/{ns}/{name}/{provider}/versions",
+            get(iac::native_module_versions),
+        )
+        .route(
+            "/pkg/{project}/tfstate/{workspace}",
+            any(iac::tf_http_state_handler),
+        )
         .route(
             "/pkg/{project}/{*rest}",
             // Uploads are buffered: allow whole packages (base64 in npm and NuGet requests).

@@ -636,6 +636,30 @@ compliance reporting, and external scanner integrations:
   evaluates **SOC 2**, **ISO 27001**, **OWASP Top 10**, **NIST 800-53**, and **PCI-DSS** with
   JSON and Markdown export.
 
+## Infrastructure as code (phase 23)
+
+`src/iac.rs`, `src/server/iac.rs`, `src/store/iac.rs`, migration `0023`. Manages declarative multi-cloud
+infrastructure lifecycles across **Terraform**, **OpenTofu**, **Terragrunt**, **AWS CDK**, and
+**Ansible**:
+
+- **Private module registry, templates & versioning:** Publishes versioned HCL modules
+  (`iac_modules`, `iac_module_versions`) with native Terraform registry discovery at
+  `/iac-registry/{project}/modules/{ns}/{name}/{provider}/versions`, plus reusable org and project
+  `iac_templates`.
+- **Workspaces, variables & HTTP remote state:** `iac_workspaces` support Git repository sources or
+  inline definitions, `SecretBox`-encrypted secret variables (`iac-var:<ws_id>:<key>`), explicit
+  workspace locking, immutable Terraform v4 JSON state snapshots (`iac_state_versions`), and a
+  native HTTP remote state backend at `/pkg/{project}/tfstate/{workspace}` (`GET`, `POST`, `LOCK`,
+  `UNLOCK`).
+- **Planning, cost estimation, policies, approvals & rollback:** Computes deterministic add/change/destroy
+  diffs (`plan_changes`), estimates monthly multi-cloud run rates (`estimate_resource_monthly_cost`),
+  enforces `iac_policies` (budget caps, delta limits, `blockDestroy`, `forbidPublicIngress`,
+  `requireEncryption`, `allowedClouds`), gates applies behind approvals, and rolls back to prior
+  state serials.
+- **Drift detection, remediation & multi-cloud tracking:** `detect_drift` identifies modified,
+  deleted-out-of-band, and unmanaged resources across AWS, GCP, Azure, Kubernetes, and Ansible, and
+  `remediate` restores desired state.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

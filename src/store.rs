@@ -16,6 +16,7 @@ mod ci;
 mod connectors;
 mod events;
 mod gitops;
+mod iac;
 mod identity;
 mod operations;
 mod packages;
@@ -38,6 +39,7 @@ pub use ci::*;
 pub use connectors::*;
 pub use events::*;
 pub use gitops::*;
+pub use iac::*;
 pub use identity::*;
 pub use operations::*;
 pub use packages::*;
@@ -186,6 +188,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0022_security_scanning",
         include_str!("../migrations/0022_security_scanning.sql"),
     ),
+    ("0023_iac", include_str!("../migrations/0023_iac.sql")),
 ];
 
 #[derive(Clone)]
