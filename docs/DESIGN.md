@@ -456,3 +456,26 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   toggles maintenance mode, and `deploy/` + `/admin/deployment` provide Docker Compose, Kubernetes,
   systemd, private-cloud air-gap templates, and remote runner manifests.
 
+## Continuous delivery (phase 15)
+
+- **Environments and groups (`src/server/cd.rs`, `src/store/cd.rs`):** Projects define
+  `environment_groups` and `environments` (`development`, `staging`, `production`, `other`) with
+  deployment URLs, protection rules (`minApprovals`, `requiredApprovers`, `allowedBranches`),
+  non-secret key/value variables, and per-environment encrypted secrets (`environment_secrets`,
+  sealed via `SecretBox` under `env-secret:<id>:<name>`).
+- **Freeze windows and deployment templates:** Organization (`/admin/freeze-windows`) and project
+  (`/projects/{project}/freeze-windows`) freeze windows block matching deployments with `423 Locked`
+  (and gate CI jobs targeting those environments) during `[starts_at, ends_at]`. Reusable
+  `deployment_templates` define default strategy, script, variables, and minimum approval gates.
+- **Orchestration, approvals, history, and rollback:** `deployments` and `deployment_approvals`
+  track deployment state (`pending_approval` -> `in_progress`/`queued` -> `succeeded`/`failed`/
+  `cancelled`/`rolled_back`). Multi-environment `deployment_pipelines` promote releases across
+  ordered stages (automatically when `autoPromote` is enabled, or manually via `POST …/promote`),
+  and `POST …/rollback` restores any earlier succeeded deployment for that environment.
+- **CI integration and notifications:** Pipeline jobs in `.bytewharf/pipeline.yaml` may specify
+  `environment: <slug>` to enforce branch/freeze rules, automatically record tracked deployments,
+  and inject `BYTEWHARF_ENVIRONMENT*`, environment variables, and decrypted environment secrets into
+  claimed steps. Lifecycle changes emit `deployment` webhooks (`X-Bytewharf-Signature-256`) and
+  in-app notifications to approvers and initiators.
+
+

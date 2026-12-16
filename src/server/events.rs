@@ -34,12 +34,13 @@ use crate::store::{
 };
 
 /// Events webhooks can subscribe to.
-pub const EVENTS: [&str; 5] = [
+pub const EVENTS: [&str; 6] = [
     "push",
     "pull_request",
     "pull_request_review",
     "pull_request_comment",
     "pipeline",
+    "deployment",
 ];
 pub const TRIGGER_TOKEN_PREFIX: &str = "bwh_";
 const MAX_ATTEMPTS: i64 = 5;
@@ -173,6 +174,41 @@ pub async fn emit_run(state: &AppState, run: &Run, action: &str) {
         None,
         json!({ "run": run_json(state, &label, run) }),
     );
+}
+
+/// Emits a `deployment` webhook event for a project's deployment lifecycle change.
+pub fn emit_deployment(state: &AppState, deployment: &crate::store::Deployment, action: &str) {
+    let state = state.clone();
+    let d = deployment.clone();
+    let action = action.to_string();
+    tokio::spawn(async move {
+        let project_slug = state
+            .store
+            .project_by_id(d.project_id)
+            .await
+            .map(|p| p.slug)
+            .unwrap_or_default();
+        let payload = json!({
+            "event": "deployment",
+            "action": action,
+            "project": project_slug,
+            "deployment": d,
+        });
+        match state
+            .store
+            .queue_deliveries(
+                d.project_id,
+                d.repo_id,
+                "deployment".into(),
+                payload.to_string(),
+            )
+            .await
+        {
+            Ok(ids) if !ids.is_empty() => state.deliveries.0.notify_one(),
+            Ok(_) => {}
+            Err(e) => tracing::error!(deployment_id = d.id, "queue deployment deliveries: {e}"),
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------

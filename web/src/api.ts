@@ -195,7 +195,7 @@ export interface QueueEntry {
   enqueuedAt: number
 }
 
-export const WEBHOOK_EVENTS = ['push', 'pull_request', 'pull_request_review', 'pull_request_comment', 'pipeline'] as const
+export const WEBHOOK_EVENTS = ['push', 'pull_request', 'pull_request_review', 'pull_request_comment', 'pipeline', 'deployment'] as const
 
 export interface Webhook {
   id: number
@@ -978,6 +978,124 @@ export interface DeploymentManifestsView {
   remoteRunner: string
 }
 
+export interface EnvironmentGroup {
+  id: number
+  projectId: number
+  slug: string
+  name: string
+  description: string
+  createdAt: number
+}
+
+export interface EnvironmentProtectionRules {
+  minApprovals: number
+  requiredApprovers: string[]
+  allowedBranches: string[]
+}
+
+export interface FreezeWindow {
+  id: number
+  projectId: number | null
+  name: string
+  description: string
+  environmentPattern: string
+  startsAt: number
+  endsAt: number
+  active: boolean
+  createdBy: number | null
+  createdAt: number
+}
+
+export interface EnvironmentView {
+  id: number
+  projectId: number
+  groupId: number | null
+  slug: string
+  name: string
+  tier: 'development' | 'staging' | 'production' | 'other'
+  url: string
+  description: string
+  protectionRules: EnvironmentProtectionRules
+  variables: Record<string, string>
+  createdAt: number
+  updatedAt: number
+  secretNames: { name: string; updatedAt: number }[]
+  activeFreeze: FreezeWindow | null
+  latestDeployment: DeploymentView | null
+}
+
+export interface DeploymentTemplate {
+  id: number
+  projectId: number | null
+  slug: string
+  name: string
+  description: string
+  strategy: 'basic' | 'rolling' | 'multi_env'
+  stepsScript: string
+  variables: Record<string, string>
+  minApprovals: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PipelineStage {
+  environmentSlug: string
+  autoPromote: boolean
+  templateId?: number | null
+}
+
+export interface DeploymentPipeline {
+  id: number
+  projectId: number
+  slug: string
+  name: string
+  repoId: number | null
+  description: string
+  stages: PipelineStage[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface DeploymentApproval {
+  id: number
+  deploymentId: number
+  userId: number
+  username: string
+  decision: 'approved' | 'rejected'
+  comment: string
+  createdAt: number
+}
+
+export interface DeploymentView {
+  id: number
+  projectId: number
+  repoId: number | null
+  environmentId: number
+  environmentSlug: string
+  environmentName: string
+  environmentTier: string
+  templateId: number | null
+  pipelineId: number | null
+  stageIndex: number
+  runId: number | null
+  jobId: number | null
+  number: number
+  releaseRef: string
+  commitSha: string
+  strategy: string
+  status: string
+  summary: string
+  variables: Record<string, string>
+  rolledBackFromId: number | null
+  triggeredBy: number | null
+  triggeredByUsername: string | null
+  createdAt: number
+  startedAt: number | null
+  finishedAt: number | null
+  requiredApprovals: number
+  approvals: DeploymentApproval[]
+}
+
 export interface ProjectOverrides {
   defaultBranch?: string | null
   workspacesEnabled?: boolean | null
@@ -1451,4 +1569,90 @@ export const api = {
   vacuumDb: () =>
     request<{ integrityOk: boolean; dbSizeBytes: number }>('POST', '/admin/system/vacuum', {}),
   adminDeployment: () => request<DeploymentManifestsView>('GET', '/admin/deployment'),
+
+  orgFreezes: () => request<FreezeWindow[]>('GET', '/admin/freeze-windows'),
+  createOrgFreeze: (f: { name: string; description: string; environmentPattern: string; startsAt: number; endsAt: number; active: boolean }) =>
+    request<FreezeWindow>('POST', '/admin/freeze-windows', f),
+  deleteOrgFreeze: (id: number) => request<void>('DELETE', `/admin/freeze-windows/${id}`),
+
+  orgDeploymentTemplates: () => request<DeploymentTemplate[]>('GET', '/admin/deployment-templates'),
+  createOrgDeploymentTemplate: (t: { slug?: string; name: string; description: string; strategy: string; stepsScript: string; variables: Record<string, string>; minApprovals: number }) =>
+    request<DeploymentTemplate>('POST', '/admin/deployment-templates', t),
+  deleteOrgDeploymentTemplate: (id: number) => request<void>('DELETE', `/admin/deployment-templates/${id}`),
+
+  environmentGroups: (project: string) => request<EnvironmentGroup[]>('GET', `/projects/${enc(project)}/environment-groups`),
+  createEnvironmentGroup: (project: string, body: { slug?: string; name: string; description: string }) =>
+    request<EnvironmentGroup>('POST', `/projects/${enc(project)}/environment-groups`, body),
+  deleteEnvironmentGroup: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/environment-groups/${id}`),
+
+  environments: (project: string) => request<EnvironmentView[]>('GET', `/projects/${enc(project)}/environments`),
+  createEnvironment: (
+    project: string,
+    body: {
+      slug?: string
+      name: string
+      tier: string
+      url: string
+      description: string
+      groupId?: number | null
+      protectionRules: EnvironmentProtectionRules
+      variables: Record<string, string>
+    },
+  ) => request<EnvironmentView>('POST', `/projects/${enc(project)}/environments`, body),
+  deleteEnvironment: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/environments/${id}`),
+  setEnvSecret: (project: string, envId: number, name: string, value: string) =>
+    request<void>('PUT', `/projects/${enc(project)}/environments/${envId}/secrets/${enc(name)}`, { value }),
+  deleteEnvSecret: (project: string, envId: number, name: string) =>
+    request<void>('DELETE', `/projects/${enc(project)}/environments/${envId}/secrets/${enc(name)}`),
+
+  projectFreezes: (project: string) => request<FreezeWindow[]>('GET', `/projects/${enc(project)}/freeze-windows`),
+  createProjectFreeze: (
+    project: string,
+    f: { name: string; description: string; environmentPattern: string; startsAt: number; endsAt: number; active: boolean },
+  ) => request<FreezeWindow>('POST', `/projects/${enc(project)}/freeze-windows`, f),
+  deleteProjectFreeze: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/freeze-windows/${id}`),
+
+  projectDeploymentTemplates: (project: string) =>
+    request<DeploymentTemplate[]>('GET', `/projects/${enc(project)}/deployment-templates`),
+  createProjectDeploymentTemplate: (
+    project: string,
+    t: { slug?: string; name: string; description: string; strategy: string; stepsScript: string; variables: Record<string, string>; minApprovals: number },
+  ) => request<DeploymentTemplate>('POST', `/projects/${enc(project)}/deployment-templates`, t),
+  deleteProjectDeploymentTemplate: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/deployment-templates/${id}`),
+
+  deploymentPipelines: (project: string) =>
+    request<DeploymentPipeline[]>('GET', `/projects/${enc(project)}/deployment-pipelines`),
+  createDeploymentPipeline: (
+    project: string,
+    p: { slug?: string; name: string; repoId?: number | null; description: string; stages: PipelineStage[] },
+  ) => request<DeploymentPipeline>('POST', `/projects/${enc(project)}/deployment-pipelines`, p),
+  deleteDeploymentPipeline: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/deployment-pipelines/${id}`),
+  triggerDeploymentPipeline: (project: string, id: number, releaseRef: string, commitSha = '', summary = '') =>
+    request<DeploymentView>('POST', `/projects/${enc(project)}/deployment-pipelines/${id}/trigger`, {
+      releaseRef,
+      commitSha,
+      summary,
+    }),
+
+  deployments: (project: string, environment?: string) =>
+    request<DeploymentView[]>('GET', `/projects/${enc(project)}/deployments${query({ environment })}`),
+  createDeployment: (
+    project: string,
+    body: { environment: string; releaseRef: string; commitSha?: string; strategy?: string; summary?: string; templateId?: number | null },
+  ) => request<DeploymentView>('POST', `/projects/${enc(project)}/deployments`, body),
+  approveDeployment: (project: string, id: number, comment = '') =>
+    request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/approve`, { comment }),
+  rejectDeployment: (project: string, id: number, comment = '') =>
+    request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/reject`, { comment }),
+  completeDeployment: (project: string, id: number, status: 'succeeded' | 'failed' | 'cancelled', summary?: string) =>
+    request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/complete`, { status, summary }),
+  promoteDeployment: (project: string, id: number) =>
+    request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/promote`, {}),
+  rollbackDeployment: (project: string, id: number, targetDeploymentId?: number) =>
+    request<DeploymentView>('POST', `/projects/${enc(project)}/deployments/${id}/rollback`, { targetDeploymentId }),
 }

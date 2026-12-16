@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 135 done, 4 partly done, 346 planned, of 485.
+Status: 151 done, 4 partly done, 330 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -30,7 +30,7 @@ against the real services needs accounts there.
 | 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | done |
 | 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | done |
 | 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | done |
-| 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | planned |
+| 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | done |
 | 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | planned |
 | 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | planned |
 | 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | planned |
@@ -129,8 +129,8 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 61 | Deployment pipelines | 15 | planned |
-| 62 | Deployment orchestration | 15 | planned |
+| 61 | Deployment pipelines | 15 | done |
+| 62 | Deployment orchestration | 15 | done |
 | 63 | Kubernetes deployments | 16 | planned |
 | 64 | Docker deployments | 16 | planned |
 | 65 | SSH deployments | 16 | planned |
@@ -139,29 +139,29 @@ against the real services needs accounts there.
 | 68 | Blue-green deployments | 17 | planned |
 | 69 | Canary deployments | 17 | planned |
 | 70 | Rolling deployments | 17 | planned |
-| 71 | Basic deployments | 15 | planned |
+| 71 | Basic deployments | 15 | done |
 | 72 | Progressive delivery | 17 | planned |
-| 73 | Deployment approvals | 15 | planned |
+| 73 | Deployment approvals | 15 | done |
 | 74 | Deployment verification | 17 | planned |
 | 75 | Deployment health checks | 17 | planned |
 | 76 | Automated rollback | 17 | planned |
-| 77 | Manual rollback | 15 | planned |
-| 78 | Deployment history | 15 | planned |
-| 79 | Deployment tracking | 15 | planned |
-| 80 | Environment management | 15 | planned |
-| 81 | Environment groups | 15 | planned |
-| 82 | Environment configuration | 15 | planned |
+| 77 | Manual rollback | 15 | done |
+| 78 | Deployment history | 15 | done |
+| 79 | Deployment tracking | 15 | done |
+| 80 | Environment management | 15 | done |
+| 81 | Environment groups | 15 | done |
+| 82 | Environment configuration | 15 | done |
 | 83 | Infrastructure provisioning | 23 | planned |
 | 84 | GitOps workflows | 18 | planned |
 | 85 | GitOps repository synchronization | 18 | planned |
 | 86 | Drift detection | 18 | planned |
 | 87 | Continuous reconciliation | 18 | planned |
-| 88 | Deployment freeze windows | 15 | planned |
-| 89 | Deployment templates | 15 | planned |
+| 88 | Deployment freeze windows | 15 | done |
+| 89 | Deployment templates | 15 | done |
 | 90 | Release orchestration | 32 | planned |
-| 91 | Multi-environment deployments | 15 | planned |
+| 91 | Multi-environment deployments | 15 | done |
 | 92 | Multi-cluster deployments | 16 | planned |
-| 93 | Deployment notifications | 15 | planned |
+| 93 | Deployment notifications | 15 | done |
 | 94 | Deployment analytics | 31 | planned |
 
 ### 4. Artifact registry
@@ -617,7 +617,7 @@ against the real services needs accounts there.
 | 461 | Resource isolation | 14 | done |
 | 462 | Organization-level configuration | 11 | done |
 | 463 | Project-level configuration | 11 | done |
-| 464 | Environment-level configuration | 15 | planned |
+| 464 | Environment-level configuration | 15 | done |
 | 465 | Enterprise administration | 14 | done |
 | 466 | Compliance reporting | 36 | planned |
 | 467 | System health monitoring | 14 | done |
@@ -641,6 +641,6 @@ against the real services needs accounts there.
 | 480 | Release artifact association | 32 | planned |
 | 481 | Release status tracking | 32 | planned |
 | 482 | Release rollback | 32 | planned |
-| 483 | Deployment freeze management | 15 | planned |
+| 483 | Deployment freeze management | 15 | done |
 | 484 | Change management integrations | 32 | planned |
 | 485 | Change impact analysis | 32 | planned |

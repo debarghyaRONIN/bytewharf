@@ -32,6 +32,7 @@ import {
   IconPencil,
   IconPlugConnected,
   IconPlus,
+  IconRocket,
   IconServer,
   IconSettings,
   IconShield,
@@ -49,6 +50,7 @@ import { AccessBindings } from '../components/AccessBindings'
 import { AuditLogPanel } from '../components/AuditLogPanel'
 import { ConnectorsPanel } from '../components/ConnectorsPanel'
 import { CopyField } from '../components/CopyField'
+import { DeploymentTemplatesPanel, FreezeWindowsPanel } from '../components/DeploymentsPanel'
 import { AdminOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
@@ -67,6 +69,7 @@ export function AdminPage() {
     has('org.settings.manage') && { value: 'sso', label: 'Sign-in providers', icon: <IconKey size={16} /> },
     has('org.settings.manage') && { value: 'connectors', label: 'Secret connectors', icon: <IconPlugConnected size={16} /> },
     has('org.settings.manage') && { value: 'templates', label: 'Workspace templates', icon: <IconTerminal2 size={16} /> },
+    has('org.settings.manage') && { value: 'cd', label: 'Delivery governance', icon: <IconRocket size={16} /> },
     has('org.settings.manage') && { value: 'operations', label: 'Operations', icon: <IconGauge size={16} /> },
     has('org.settings.manage') && { value: 'settings', label: 'Settings', icon: <IconSettings size={16} /> },
     has('org.audit.read') && { value: 'audit', label: 'Audit log', icon: <IconFileSearch size={16} /> },
@@ -117,6 +120,14 @@ export function AdminPage() {
               {has('org.settings.manage') && (
                 <Tabs.Panel value="templates" pt="md">
                   <WorkspaceTemplatesPanel />
+                </Tabs.Panel>
+              )}
+              {has('org.settings.manage') && (
+                <Tabs.Panel value="cd" pt="md">
+                  <Stack gap="lg">
+                    <FreezeWindowsPanel canManage />
+                    <DeploymentTemplatesPanel canManage />
+                  </Stack>
                 </Tabs.Panel>
               )}
               {has('org.settings.manage') && (

@@ -117,6 +117,8 @@ struct RawJob {
     timeout_minutes: Option<u32>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Target CD environment slug (e.g. "staging" or "production").
+    environment: Option<String>,
     steps: Option<Vec<RawStep>>,
     generate: Option<String>,
     approval: Option<RawApproval>,
@@ -255,6 +257,8 @@ pub struct Job {
     pub matrix: BTreeMap<String, String>,
     #[serde(default)]
     pub node: Option<Node>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     #[serde(flatten)]
     pub kind: JobKind,
 }
@@ -374,7 +378,7 @@ impl Loader for NoFiles {
     }
 }
 
-fn valid_env_name(n: &str) -> bool {
+pub fn valid_env_name(n: &str) -> bool {
     let mut chars = n.chars();
     chars
         .next()
@@ -971,6 +975,13 @@ fn validate_job(
                 r.junit
             }
         };
+        if let Some(env_slug) = &raw.environment
+            && !valid_label(env_slug)
+        {
+            return Err(format!(
+                "{label}: environment {env_slug:?} must be a valid environment slug"
+            ));
+        }
         let mut steps = Vec::with_capacity(raw_steps.len());
         for (i, s) in raw_steps.into_iter().enumerate() {
             steps.push(validate_step(
@@ -1002,6 +1013,7 @@ fn validate_job(
         }
         only_steps("image", raw.image.is_some())?;
         only_steps("env", !raw.env.is_empty())?;
+        only_steps("environment", raw.environment.is_some())?;
         only_steps("generate", raw.generate.is_some())?;
         if retries > 0 {
             return Err(format!("{label}: retries only applies to jobs with steps"));
@@ -1049,6 +1061,7 @@ fn validate_job(
         timeout_minutes,
         matrix,
         node: None,
+        environment: raw.environment,
         kind,
     })
 }

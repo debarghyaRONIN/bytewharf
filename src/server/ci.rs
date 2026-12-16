@@ -381,6 +381,18 @@ async fn advance_one(state: &AppState, run_id: i64, todo: &mut VecDeque<i64>) ->
             }
             match &spec.kind {
                 JobKind::Steps { .. } => {
+                    if let Some(env_slug) = spec.environment.as_deref()
+                        && let Err(msg) = super::cd::check_and_track_job_deployment(
+                            state, &repo, &run, job, env_slug,
+                        )
+                        .await
+                    {
+                        state
+                            .store
+                            .move_job(job.id, &[JobStatus::Pending], JobStatus::Failure, msg)
+                            .await?;
+                        continue;
+                    }
                     state
                         .store
                         .move_job(
@@ -681,6 +693,14 @@ async fn job_ended(
         .store
         .move_job(job.id, &[JobStatus::Running], status, error)
         .await?;
+    let dep_status = if status == JobStatus::Success {
+        "succeeded"
+    } else if status == JobStatus::Cancelled {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    super::cd::on_ci_job_finished(state, job.id, dep_status).await;
     advance(state, run.id).await;
     Ok(())
 }
@@ -1693,6 +1713,16 @@ async fn build_job(
         }
         if let Some(p) = &run.payload {
             env.insert("BYTEWHARF_TRIGGER_PAYLOAD".into(), p.clone());
+        }
+        if let Some(env_slug) = spec.environment.as_deref() {
+            super::cd::inject_environment_context(
+                state,
+                project_id,
+                env_slug,
+                &mut env,
+                &mut secrets,
+            )
+            .await?;
         }
         out.push(JobStep {
             name: s.name,

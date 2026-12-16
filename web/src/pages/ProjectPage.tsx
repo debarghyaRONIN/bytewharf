@@ -19,7 +19,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconBox, IconFileSearch, IconGauge, IconGitBranch, IconKey, IconPlus, IconSettings, IconTerminal2, IconUsers, IconWebhook } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconFileSearch, IconGauge, IconGitBranch, IconKey, IconPlus, IconRocket, IconSettings, IconTerminal2, IconUsers, IconWebhook } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -27,6 +27,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, type ProjectSettingsView, type ProjectWithRole, type RemoteInput } from '../api'
 import { AccessBindings } from '../components/AccessBindings'
 import { AuditLogPanel } from '../components/AuditLogPanel'
+import { ProjectCdPanel } from '../components/DeploymentsPanel'
 import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
@@ -65,6 +66,11 @@ export function ProjectPage() {
                 <Tabs.Tab value="repos" leftSection={<IconBook2 size={16} />}>
                   Repositories
                 </Tabs.Tab>
+                {!p.limited && (
+                  <Tabs.Tab value="deployments" leftSection={<IconRocket size={16} />}>
+                    Deployments
+                  </Tabs.Tab>
+                )}
                 {!p.limited && (
                   <Tabs.Tab value="images" leftSection={<IconBox size={16} />}>
                     Images
@@ -109,6 +115,16 @@ export function ProjectPage() {
               <Tabs.Panel value="repos" pt="md">
                 <RepoList project={p} />
               </Tabs.Panel>
+              {!p.limited && (
+                <Tabs.Panel value="deployments" pt="md">
+                  <ProjectCdPanel
+                    projectSlug={p.slug}
+                    canDeploy={has('pipelines.run')}
+                    canApprove={has('pipelines.approve')}
+                    canManage={has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
               {!p.limited && (
                 <Tabs.Panel value="images" pt="md">
                   <ImagesPanel project={p} />

@@ -11,6 +11,7 @@ mod access;
 mod audit;
 mod branch_rules;
 mod builds;
+mod cd;
 mod ci;
 mod connectors;
 mod events;
@@ -25,6 +26,7 @@ pub use access::*;
 pub use audit::*;
 pub use branch_rules::*;
 pub use builds::*;
+pub use cd::*;
 pub use ci::*;
 pub use connectors::*;
 pub use events::*;
@@ -137,6 +139,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0014_platform_operations",
         include_str!("../migrations/0014_platform_operations.sql"),
+    ),
+    (
+        "0015_continuous_delivery",
+        include_str!("../migrations/0015_continuous_delivery.sql"),
     ),
 ];
 
@@ -532,6 +538,19 @@ impl Store {
             conn.query_row(
                 &format!("SELECT {PROJECT_COLUMNS} FROM projects p WHERE p.slug = ?1"),
                 [slug],
+                project_row,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)
+        })
+        .await
+    }
+
+    pub async fn project_by_id(&self, id: i64) -> Result<Project> {
+        self.call(move |conn| {
+            conn.query_row(
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects p WHERE p.id = ?1"),
+                [id],
                 project_row,
             )
             .optional()?
