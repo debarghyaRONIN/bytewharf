@@ -22,6 +22,7 @@ mod packages;
 mod progressive;
 mod pulls;
 mod registry;
+mod registry_ops;
 mod review;
 mod sources;
 mod targets;
@@ -41,6 +42,7 @@ pub use packages::*;
 pub use progressive::*;
 pub use pulls::*;
 pub use registry::*;
+pub use registry_ops::*;
 pub use review::*;
 pub use sources::*;
 pub use targets::*;
@@ -167,6 +169,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0019_registry_formats",
         include_str!("../migrations/0019_registry_formats.sql"),
+    ),
+    (
+        "0020_registry_operations",
+        include_str!("../migrations/0020_registry_operations.sql"),
     ),
 ];
 
