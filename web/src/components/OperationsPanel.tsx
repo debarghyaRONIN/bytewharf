@@ -40,6 +40,7 @@ import {
 } from '../api'
 import { CopyField } from './CopyField'
 import { PageState } from './PageState'
+import { ImageCachePanel } from './ImageCachePanel'
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
@@ -857,6 +858,7 @@ export function ProjectOperationsPanel({
               />
             </>
           )}
+          <ImageCachePanel projectSlug={projectSlug} canManage={canManage} />
         </Stack>
       )}
     </PageState>

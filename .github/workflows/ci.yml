@@ -46,7 +46,22 @@ jobs:
           git --version
           docker version --format '{{.Server.Version}}'
           cargo --version
+      # Docker Hub throttles anonymous pulls from shared runner IPs (429/401 on its token
+      # endpoint). Pull its images through Google's public mirror instead, and fetch the one
+      # base image the tests build on before they start.
+      - name: Use a Docker Hub mirror
+        run: |
+          cfg=/etc/docker/daemon.json
+          if [ -s "$cfg" ]; then current=$(sudo cat "$cfg"); else current='{}'; fi
+          echo "$current" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$cfg"
+          sudo systemctl restart docker
+          for i in 1 2 3; do docker pull -q alpine:3 && break; sleep 10; done
+          docker image inspect alpine:3 > /dev/null
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       # The end-to-end tests drive real git and Docker (workspaces); the runner has both.
-      - run: cargo test
+      # The classic builder builds from the pulled base image instead of asking Docker Hub
+      # again; --no-fail-fast reports every failing test file, not just the first.
+      - run: cargo test --no-fail-fast
+        env:
+          DOCKER_BUILDKIT: "0"

@@ -1,5 +1,5 @@
 import { Alert, Anchor, Badge, Breadcrumbs, Button, Card, Code, Group, Loader, Select, Stack, Tabs, Text, TextInput, Title } from '@mantine/core'
-import { IconArrowsExchange, IconCode, IconDatabaseExport, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconSettings, IconShieldLock, IconStack2, IconUsers } from '@tabler/icons-react'
+import { IconArrowsExchange, IconCode, IconDatabaseExport, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconLock, IconRocket, IconSettings, IconShieldLock, IconStack2, IconUsers } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -11,6 +11,7 @@ import { PageState } from '../components/PageState'
 import { SignatureBadge } from '../components/SignatureBadge'
 import { RepoAutomation } from './Automation'
 import { BranchRules } from './BranchRules'
+import { LfsLocksPanel } from '../components/LfsLocksPanel'
 import { CloneUrl, Remotes } from './Remotes'
 import { PipelineEditor, RepoTests } from './Builds'
 import { RunDetail, RunList } from './Pipelines'
@@ -122,8 +123,9 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const isBackups = view === 'backups'
   const isAccess = view === 'access'
   const isSettings = view === 'settings'
+  const isLocks = view === 'locks'
   const tab =
-    isPulls || isPipelines || isRules || isMirrors || isAutomation || isBackups || isAccess || isSettings
+    isPulls || isPipelines || isRules || isMirrors || isAutomation || isBackups || isAccess || isSettings || isLocks
       ? view
       : view === 'commits'
         ? 'commits'
@@ -137,7 +139,8 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
         v === 'automation' ||
         v === 'backups' ||
         v === 'access' ||
-        v === 'settings'
+        v === 'settings' ||
+        v === 'locks'
         ? `${base}/${v}`
         : withRef(v === 'commits' ? `${base}/commits` : base),
     )
@@ -177,6 +180,9 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
               Access
             </Tabs.Tab>
           )}
+          <Tabs.Tab value="locks" leftSection={<IconLock size={16} />}>
+            File locks
+          </Tabs.Tab>
           {canManageRepos && (
             <Tabs.Tab value="settings" leftSection={<IconSettings size={16} />}>
               Settings
@@ -184,7 +190,7 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           )}
         </Tabs.List>
       </Tabs>
-      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && !isBackups && !isAccess && !isSettings && !repo.empty && (
+      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && !isBackups && !isAccess && !isSettings && !isLocks && !repo.empty && (
         <Group justify="space-between" align="flex-end">
           <Select
             w={240}
@@ -208,7 +214,9 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           </div>
         </Group>
       )}
-      {isSettings ? (
+      {isLocks ? (
+        <LfsLocksPanel repo={repo} canForce={canManageAccess} />
+      ) : isSettings ? (
         <Card withBorder>
           <Stack>
             <Title order={4}>Delete this repository</Title>

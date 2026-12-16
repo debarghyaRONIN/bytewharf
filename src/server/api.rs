@@ -534,35 +534,44 @@ pub async fn create_repo(
         import.validate(&state).await?;
     }
 
-    let repo = state
-        .store
-        .create_repo_with(
-            project.id,
-            repo_slug,
-            input.description,
-            branch,
-            input.import.is_some(),
-        )
+    // The row, the bare repository and the import start together in a task of their own: if
+    // the client goes away mid-request, dropping this handler must not leave a repository row
+    // without its git directory.
+    let work = {
+        let state = state.clone();
+        let project_id = project.id;
+        let description = input.description;
+        let import = input.import;
+        tokio::spawn(async move {
+            let repo = state
+                .store
+                .create_repo_with(project_id, repo_slug, description, branch, import.is_some())
+                .await
+                .map_err(|e| match e {
+                    StoreError::Conflict => ApiError::new(
+                        StatusCode::CONFLICT,
+                        "a repository with that name already exists in this project",
+                    ),
+                    other => other.into(),
+                })?;
+            if let Err(e) = state.git.create(repo.id, &repo.default_branch).await {
+                let _ = state.store.delete_repo(repo.id).await;
+                let _ = state.git.delete(repo.id).await;
+                return Err(ApiError::from(e));
+            }
+            if let Some(import) = import
+                && let Err(e) = super::sources::start_import(&state, repo.clone(), import).await
+            {
+                let _ = state.store.delete_repo(repo.id).await;
+                let _ = state.git.delete(repo.id).await;
+                return Err(e);
+            }
+            Ok(repo)
+        })
+    };
+    let repo = work
         .await
-        .map_err(|e| match e {
-            StoreError::Conflict => ApiError::new(
-                StatusCode::CONFLICT,
-                "a repository with that name already exists in this project",
-            ),
-            other => other.into(),
-        })?;
-    if let Err(e) = state.git.create(repo.id, &repo.default_branch).await {
-        let _ = state.store.delete_repo(repo.id).await;
-        let _ = state.git.delete(repo.id).await;
-        return Err(e.into());
-    }
-    if let Some(import) = input.import
-        && let Err(e) = super::sources::start_import(&state, repo.clone(), import).await
-    {
-        let _ = state.store.delete_repo(repo.id).await;
-        let _ = state.git.delete(repo.id).await;
-        return Err(e);
-    }
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok((
         StatusCode::CREATED,
         Json(view_repo(&state, &project, repo).await?),

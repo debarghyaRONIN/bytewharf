@@ -5326,3 +5326,40 @@ async fn build_execution() {
     assert_eq!(s, StatusCode::CREATED, "{body}");
     assert_eq!(body["branch"], "docs");
 }
+
+/// A client that gives up on "create repository" mid-request must not leave a repository
+/// whose row exists without its git directory.
+#[tokio::test]
+async fn repository_creation_survives_abandoned_requests() {
+    let env = start(true).await;
+    let c = browser();
+    env.call(
+        &c,
+        "POST",
+        "/api/v1/auth/signup",
+        Some(json!({ "username": "ann", "email": "ann@example.com", "password": "correct horse battery staple" })),
+    )
+    .await;
+    env.call(&c, "POST", "/api/v1/projects", Some(json!({ "slug": "p" })))
+        .await;
+    let cookie = c.clone();
+    for i in 0..80u64 {
+        // Give up after a varying delay, often while the server is still creating it.
+        let _ = cookie
+            .post(format!("{}/api/v1/projects/p/repos", env.url))
+            .json(&json!({ "slug": format!("r{i}") }))
+            .timeout(std::time::Duration::from_micros(500 + i * 1000))
+            .send()
+            .await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (st, repos) = env.call(&c, "GET", "/api/v1/projects/p/repos", None).await;
+    assert_eq!(st, StatusCode::OK, "{repos}");
+    for r in repos.as_array().unwrap() {
+        let slug = r["slug"].as_str().unwrap();
+        let (st, v) = env
+            .call(&c, "GET", &format!("/api/v1/projects/p/repos/{slug}"), None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{slug}: {v}");
+    }
+}

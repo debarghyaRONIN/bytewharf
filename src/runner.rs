@@ -373,7 +373,15 @@ async fn execute(client: &Client, cfg: &RunnerConfig, job: Job) -> &'static str 
             }
         }
     } else {
-        match collect_outputs(cfg, &api, &job, &tag, &volume, status).await {
+        let mut collected = collect_outputs(cfg, &api, &job, &tag, &volume, status).await;
+        for attempt in 1..DOCKER_ATTEMPTS {
+            let Err(e) = &collected else { break };
+            tracing::warn!("collecting outputs failed (attempt {attempt}), retrying: {e:#}");
+            let _ = docker(cfg, &["rm", "-f", &format!("{tag}-out")]).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            collected = collect_outputs(cfg, &api, &job, &tag, &volume, status).await;
+        }
+        match collected {
             Ok(()) => (status, error),
             Err(e) if status == "success" => ("failure", format!("{e:#}")),
             Err(e) => {
@@ -411,9 +419,24 @@ async fn run_steps(
             .await
             .context("prepare the workspace")?;
     } else {
-        prepare_workspace(cfg, api, job, tag, volume)
-            .await
-            .context("prepare the workspace")?;
+        // The Docker CLI occasionally fails without a reason (seen with Docker Desktop under
+        // load); start the workspace again from scratch before giving up.
+        let mut attempt = 1;
+        loop {
+            match prepare_workspace(cfg, api, job, tag, volume).await {
+                Ok(()) => break,
+                Err(e) if attempt < DOCKER_ATTEMPTS => {
+                    tracing::warn!(
+                        "preparing the workspace failed (attempt {attempt}), retrying: {e:#}"
+                    );
+                    let _ = docker(cfg, &["rm", "-f", &format!("{tag}-init")]).await;
+                    let _ = docker(cfg, &["volume", "rm", "-f", volume]).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    attempt += 1;
+                }
+                Err(e) => return Err(e.context("prepare the workspace")),
+            }
+        }
     }
 
     for (idx, step) in job.steps.iter().enumerate() {
@@ -499,10 +522,7 @@ async fn send_generated(
         .output()
         .await?;
     if !out.status.success() {
-        bail!(
-            "could not read {path}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("could not read {path}: {}", failure(&out));
     }
     if out.stdout.len() > 64 * 1024 {
         bail!("{path} is larger than 64 KiB");
@@ -636,10 +656,7 @@ async fn load_shared_image(cfg: &RunnerConfig, api: &JobApi, image: &str) -> any
     drop(stdin);
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!(
-            "docker load: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("docker load: {}", failure(&out));
     }
     tracing::info!("loaded {image} from the shared image cache");
     Ok(true)
@@ -660,10 +677,7 @@ async fn publish_shared_image(cfg: &RunnerConfig, api: &JobApi, image: &str) -> 
         .await?;
     let result = async {
         if !saved.status.success() {
-            bail!(
-                "docker save: {}",
-                String::from_utf8_lossy(&saved.stderr).trim()
-            );
+            bail!("docker save: {}", failure(&saved));
         }
         let mut hasher = Sha256::new();
         let mut f = tokio::fs::File::open(&file).await?;
@@ -769,11 +783,7 @@ async fn unpack_downloads(
         drop(stdin);
         let out = child.wait_with_output().await?;
         if !out.status.success() {
-            bail!(
-                "unpacking {}: {}",
-                d.path,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+            bail!("unpacking {}: {}", d.path, failure(&out));
         }
     }
     Ok(())
@@ -792,7 +802,7 @@ async fn pipe_into(cfg: &RunnerConfig, dest: &str, data: Vec<u8>) -> anyhow::Res
     drop(stdin);
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!("docker cp: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("docker cp: {}", failure(&out));
     }
     Ok(())
 }
@@ -983,7 +993,7 @@ async fn upload_tar(api: &JobApi, mut cmd: Command, endpoint: &str) -> anyhow::R
         .await?;
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!("archive: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("archive: {}", failure(&out));
     }
     if !res.status().is_success() {
         bail!(
@@ -1021,10 +1031,13 @@ async fn copy_source(cfg: &RunnerConfig, api: &JobApi, holder: &str) -> anyhow::
     drop(stdin);
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!("docker cp: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("docker cp: {}", failure(&out));
     }
     Ok(())
 }
+
+/// How often workspace preparation and output collection are tried.
+const DOCKER_ATTEMPTS: u32 = 3;
 
 async fn docker(cfg: &RunnerConfig, args: &[&str]) -> anyhow::Result<()> {
     let out = Command::new(&cfg.docker)
@@ -1033,13 +1046,23 @@ async fn docker(cfg: &RunnerConfig, args: &[&str]) -> anyhow::Result<()> {
         .output()
         .await?;
     if !out.status.success() {
-        bail!(
-            "docker {}: {}",
-            args[0],
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("docker {}: {}", args[0], failure(&out));
     }
     Ok(())
+}
+
+/// Why a command failed: its error output, else its normal output, else its exit status
+/// (the Docker CLI sometimes fails without printing anything).
+fn failure(out: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !err.is_empty() {
+        return err;
+    }
+    let std = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !std.is_empty() {
+        return std;
+    }
+    format!("failed without output ({})", out.status)
 }
 
 enum StepOutcome {
@@ -1158,7 +1181,7 @@ async fn untar_into(res: reqwest::Response, dir: &std::path::Path) -> anyhow::Re
     drop(stdin);
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!("tar: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("tar: {}", failure(&out));
     }
     Ok(())
 }
