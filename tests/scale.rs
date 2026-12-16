@@ -166,7 +166,7 @@ async fn ha_autoscaling_multiregion_dr_failover_and_compliance_end_to_end() {
             &c,
             "POST",
             "/api/v1/admin/backups",
-            Some(json!({ "label": "pre-dr-drill" })),
+            Some(json!({ "notes": "pre-dr-drill" })),
         )
         .await;
     assert!(st.is_success(), "backup failed: {st}");
