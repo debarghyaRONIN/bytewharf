@@ -699,6 +699,29 @@ experimentation:
   relative uplift, two-proportion z-score, p-value, statistical significance, and 1-click winner
   rollout (`POST …/complete`).
 
+## Testing and quality (phase 26)
+
+`src/testing.rs`, `src/server/testing.rs`, `src/store/testing.rs`, migration `0026`. Extends
+pipeline `test_results` with full test orchestration, coverage gating, flakiness management, and
+root-cause failure analysis:
+
+- **Ephemeral test environments (`test_environments`):** TTL-managed preview sandboxes with branch,
+  commit, base URL, environment variables, automatic expiry, and teardown (`POST …/teardown`).
+- **API, Browser, UI & E2E suites (`test_suites`, `test_suite_runs`, `test_case_executions`):**
+  Structured test suites executing SSRF-checked HTTP API requests (status, headers, JSONPath,
+  regex, latency SLA), DOM/title/selector/accessibility checks on live or inline HTML across
+  browser/viewport configurations, multi-step E2E sequences, and automated retry execution.
+- **Coverage reporting (`coverage_reports`):** Ingests LCOV, Cobertura XML, and JSON coverage
+  reports, computes per-file and overall line/branch/function percentages, calculates PR/branch
+  deltas, and enforces minimum threshold gates.
+- **Flakiness detection & quarantine (`test_quarantines`):** Aggregates run-to-run pass/fail flip
+  rates across both `test_case_executions` and CI `test_results`, enabling 1-click test
+  quarantine and automatic skip during suite runs.
+- **Failure identification & analysis (`test_failure_clusters`):** Normalizes failure messages into
+  deterministic signatures, classifies root causes (`timeout`, `selector_missing`, `a11y_violation`,
+  `http_5xx`, `auth_failure`, `assertion_mismatch`), attributes `first_commit_sha`, and tracks triage
+  state.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

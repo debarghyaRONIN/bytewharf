@@ -31,6 +31,7 @@ mod scanners;
 mod sources;
 mod supply_chain;
 mod targets;
+mod testing;
 mod workspaces;
 pub use access::*;
 pub use audit::*;
@@ -56,6 +57,7 @@ pub use scanners::*;
 pub use sources::*;
 pub use supply_chain::*;
 pub use targets::*;
+pub use testing::*;
 pub use workspaces::*;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
@@ -200,6 +202,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0025_feature_flags",
         include_str!("../migrations/0025_feature_flags.sql"),
+    ),
+    (
+        "0026_testing_quality",
+        include_str!("../migrations/0026_testing_quality.sql"),
     ),
 ];
 

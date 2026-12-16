@@ -23,5 +23,6 @@ pub mod sso;
 pub mod store;
 pub mod supply_chain;
 pub mod targets;
+pub mod testing;
 pub mod totp;
 pub mod workspace;

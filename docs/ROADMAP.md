@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 296 done, 4 partly done, 185 planned, of 485.
+Status: 305 done, 4 partly done, 176 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -41,7 +41,7 @@ against the real services needs accounts there.
 | 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | done |
 | 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | done |
 | 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | done |
-| 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | planned |
+| 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | done |
 | 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | planned |
 | 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | planned |
 | 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | planned |
@@ -398,21 +398,21 @@ against the real services needs accounts there.
 | --- | --- | --- | --- |
 | 283 | Automated test execution | 10 | done |
 | 284 | AI-powered test generation | 35 | planned |
-| 285 | Browser automation | 26 | planned |
-| 286 | End-to-end testing | 26 | planned |
-| 287 | UI testing | 26 | planned |
-| 288 | API testing | 26 | planned |
+| 285 | Browser automation | 26 | done |
+| 286 | End-to-end testing | 26 | done |
+| 287 | UI testing | 26 | done |
+| 288 | API testing | 26 | done |
 | 289 | Test orchestration | 10 | done |
 | 290 | Test result aggregation | 10 | done |
 | 291 | Test reporting | 10 | done |
 | 292 | Test history | 10 | done |
-| 293 | Test failure analysis | 26 | planned |
+| 293 | Test failure analysis | 26 | done |
 | 294 | Test retries | 10 | done |
 | 295 | Test parallelization | 10 | done |
-| 296 | Test environment provisioning | 26 | planned |
-| 297 | Test coverage reporting | 26 | planned |
-| 298 | Test flakiness detection | 26 | planned |
-| 299 | Test failure identification | 26 | planned |
+| 296 | Test environment provisioning | 26 | done |
+| 297 | Test coverage reporting | 26 | done |
+| 298 | Test flakiness detection | 26 | done |
+| 299 | Test failure identification | 26 | done |
 | 300 | Automated test maintenance | 35 | planned |
 
 ### 13. Chaos engineering and resilience

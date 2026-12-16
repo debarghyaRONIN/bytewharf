@@ -2577,6 +2577,50 @@ export const api = {
     request<{ experiment: Experiment; comparison: ExperimentComparison }>('GET', `/projects/${enc(project)}/experiments/${id}`),
   completeExperiment: (project: string, id: number, winnerVariation: string) =>
     request<Experiment>('POST', `/projects/${enc(project)}/experiments/${id}/complete`, { winnerVariation, rolloutWinner: true }),
+  testingDashboard: (project: string) =>
+    request<TestingDashboardSummary>('GET', `/projects/${enc(project)}/testing/dashboard`),
+  testEnvironments: (project: string) =>
+    request<TestEnvironment[]>('GET', `/projects/${enc(project)}/testing/environments`),
+  createTestEnvironment: (
+    project: string,
+    body: { name: string; kind: string; baseUrl: string; branch?: string; commitSha?: string; ttlMinutes?: number; envVars?: Record<string, string> },
+  ) => request<TestEnvironment>('POST', `/projects/${enc(project)}/testing/environments`, body),
+  teardownTestEnvironment: (project: string, id: number) =>
+    request<TestEnvironment>('POST', `/projects/${enc(project)}/testing/environments/${id}/teardown`, {}),
+  testSuites: (project: string) =>
+    request<TestSuite[]>('GET', `/projects/${enc(project)}/testing/suites`),
+  createTestSuite: (
+    project: string,
+    body: { name: string; kind: string; description?: string; config: Record<string, unknown>; retries?: number; timeoutMs?: number },
+  ) => request<TestSuite>('POST', `/projects/${enc(project)}/testing/suites`, body),
+  runTestSuite: (
+    project: string,
+    id: number,
+    body: { testEnvId?: number; baseUrl?: string; branch?: string; commitSha?: string; browser?: string; viewport?: string; skipQuarantined?: boolean },
+  ) => request<{ run: TestSuiteRun; cases: TestCaseExecution[] }>('POST', `/projects/${enc(project)}/testing/suites/${id}/run`, body),
+  testRuns: (project: string) =>
+    request<TestSuiteRun[]>('GET', `/projects/${enc(project)}/testing/runs`),
+  testRunDetail: (project: string, id: number) =>
+    request<{ run: TestSuiteRun; cases: TestCaseExecution[] }>('GET', `/projects/${enc(project)}/testing/runs/${id}`),
+  coverageReports: (project: string) =>
+    request<CoverageReport[]>('GET', `/projects/${enc(project)}/testing/coverage`),
+  ingestCoverage: (
+    project: string,
+    body: { format: string; payload: string; branch?: string; commitSha?: string; minThresholdPct?: number },
+  ) => request<CoverageReport>('POST', `/projects/${enc(project)}/testing/coverage`, body),
+  flakyTests: (project: string) =>
+    request<FlakyTestEntry[]>('GET', `/projects/${enc(project)}/testing/flakiness`),
+  setTestQuarantine: (
+    project: string,
+    body: { testKey: string; suiteName?: string; reason?: string; flakeRate?: number; quarantined: boolean },
+  ) => request<unknown>('POST', `/projects/${enc(project)}/testing/quarantine`, body),
+  failureClusters: (project: string) =>
+    request<TestFailureCluster[]>('GET', `/projects/${enc(project)}/testing/failures`),
+  triageFailureCluster: (
+    project: string,
+    id: number,
+    body: { status: string; issueRef?: string },
+  ) => request<TestFailureCluster>('PATCH', `/projects/${enc(project)}/testing/failures/${id}`, body),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3225,4 +3269,118 @@ export interface ExperimentComparison {
   pValue: number
   statisticallySignificant: boolean
   recommendedWinner: string | null
+}
+
+export interface TestingDashboardSummary {
+  activeEnvironments: number
+  totalSuites: number
+  totalRuns: number
+  passRatePct: number
+  latestLineCoveragePct: number | null
+  latestCoverageGatePassed: boolean | null
+  openFailureClusters: number
+  flakyTestsCount: number
+  quarantinedCount: number
+}
+
+export interface TestEnvironment {
+  id: number
+  name: string
+  kind: string
+  baseUrl: string
+  branch: string
+  commitSha: string
+  status: string
+  ttlMinutes: number
+  expiresAt: number
+  createdAt: number
+}
+
+export interface TestSuite {
+  id: number
+  name: string
+  kind: 'api' | 'ui' | 'browser' | 'e2e'
+  description: string
+  config: Record<string, unknown>
+  timeoutMs: number
+  retries: number
+  enabled: boolean
+  updatedAt: number
+}
+
+export interface TestSuiteRun {
+  id: number
+  suiteId: number
+  testEnvId: number | null
+  branch: string
+  commitSha: string
+  browser: string
+  viewport: string
+  status: string
+  totalCases: number
+  passedCases: number
+  failedCases: number
+  skippedCases: number
+  durationMs: number
+  summary: Record<string, unknown>
+  trace: Record<string, unknown>[]
+  startedAt: number
+}
+
+export interface TestCaseExecution {
+  id: number
+  caseName: string
+  kind: string
+  status: string
+  attempt: number
+  durationMs: number
+  errorMessage: string
+  failureSignature: string
+  failureCategory: string
+}
+
+export interface CoverageReport {
+  id: number
+  branch: string
+  commitSha: string
+  format: string
+  linesTotal: number
+  linesCovered: number
+  linePct: number
+  branchPct: number
+  functionPct: number
+  minThresholdPct: number
+  gatePassed: boolean
+  deltaLinePct: number
+  files: { path: string; linesTotal: number; linesCovered: number; linePct: number }[]
+  createdAt: number
+}
+
+export interface FlakyTestEntry {
+  testKey: string
+  source: string
+  totalRuns: number
+  passes: number
+  failures: number
+  flipCount: number
+  flakeRate: number
+  lastStatus: string
+  quarantined: boolean
+  quarantineReason: string
+}
+
+export interface TestFailureCluster {
+  id: number
+  signature: string
+  category: string
+  sampleMessage: string
+  testName: string
+  suiteKind: string
+  occurrenceCount: number
+  firstCommitSha: string
+  lastCommitSha: string
+  status: 'open' | 'investigating' | 'known_issue' | 'resolved'
+  remediationHint: string
+  issueRef: string
+  lastSeenAt: number
 }

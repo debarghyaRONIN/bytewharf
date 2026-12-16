@@ -30,6 +30,7 @@ mod ssh;
 mod sso;
 pub mod supply_chain;
 mod targets;
+mod testing;
 mod ui;
 mod workspaces;
 
@@ -1380,6 +1381,66 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/experiments/{id}/complete",
             post(feature_flags::complete_experiment),
+        )
+        // Testing and quality (Phase 26)
+        .route(
+            "/projects/{project}/testing/dashboard",
+            get(testing::testing_dashboard),
+        )
+        .route(
+            "/projects/{project}/testing/environments",
+            get(testing::list_environments).post(testing::create_environment),
+        )
+        .route(
+            "/projects/{project}/testing/environments/{id}/teardown",
+            post(testing::teardown_environment),
+        )
+        .route(
+            "/projects/{project}/testing/environments/{id}",
+            delete(testing::delete_environment),
+        )
+        .route(
+            "/projects/{project}/testing/suites",
+            get(testing::list_suites).post(testing::create_suite),
+        )
+        .route(
+            "/projects/{project}/testing/suites/{id}",
+            get(testing::get_suite)
+                .patch(testing::update_suite)
+                .delete(testing::delete_suite),
+        )
+        .route(
+            "/projects/{project}/testing/suites/{id}/run",
+            post(testing::run_suite),
+        )
+        .route("/projects/{project}/testing/runs", get(testing::list_runs))
+        .route(
+            "/projects/{project}/testing/runs/{id}",
+            get(testing::get_run),
+        )
+        .route(
+            "/projects/{project}/testing/coverage",
+            get(testing::list_coverage).post(testing::ingest_coverage),
+        )
+        .route(
+            "/projects/{project}/testing/coverage/{id}",
+            get(testing::get_coverage),
+        )
+        .route(
+            "/projects/{project}/testing/flakiness",
+            get(testing::list_flakiness),
+        )
+        .route(
+            "/projects/{project}/testing/quarantine",
+            get(testing::list_quarantines).post(testing::set_quarantine),
+        )
+        .route(
+            "/projects/{project}/testing/failures",
+            get(testing::list_failures),
+        )
+        .route(
+            "/projects/{project}/testing/failures/{id}",
+            patch(testing::update_failure),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
