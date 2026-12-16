@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 277 done, 4 partly done, 204 planned, of 485.
+Status: 296 done, 4 partly done, 185 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -40,7 +40,7 @@ against the real services needs accounts there.
 | 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | done |
 | 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | done |
 | 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | done |
-| 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | planned |
+| 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | done |
 | 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | planned |
 | 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | planned |
 | 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | planned |
@@ -372,25 +372,25 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 264 | Feature flag creation | 25 | planned |
-| 265 | Feature flag management | 25 | planned |
-| 266 | Feature flag targeting | 25 | planned |
-| 267 | User segmentation | 25 | planned |
-| 268 | Environment-specific flags | 25 | planned |
-| 269 | Percentage-based rollouts | 25 | planned |
-| 270 | Progressive feature rollouts | 25 | planned |
-| 271 | Feature flag scheduling | 25 | planned |
-| 272 | Feature flag approval workflows | 25 | planned |
-| 273 | Feature flag rollback | 25 | planned |
-| 274 | Feature flag analytics | 25 | planned |
-| 275 | A/B testing | 25 | planned |
-| 276 | Experiment management | 25 | planned |
-| 277 | Experiment metrics | 25 | planned |
-| 278 | Experiment comparisons | 25 | planned |
-| 279 | Feature flag SDKs | 25 | planned |
-| 280 | Feature flag API | 25 | planned |
-| 281 | Feature flag lifecycle management | 25 | planned |
-| 282 | Feature flag cleanup | 25 | planned |
+| 264 | Feature flag creation | 25 | done |
+| 265 | Feature flag management | 25 | done |
+| 266 | Feature flag targeting | 25 | done |
+| 267 | User segmentation | 25 | done |
+| 268 | Environment-specific flags | 25 | done |
+| 269 | Percentage-based rollouts | 25 | done |
+| 270 | Progressive feature rollouts | 25 | done |
+| 271 | Feature flag scheduling | 25 | done |
+| 272 | Feature flag approval workflows | 25 | done |
+| 273 | Feature flag rollback | 25 | done |
+| 274 | Feature flag analytics | 25 | done |
+| 275 | A/B testing | 25 | done |
+| 276 | Experiment management | 25 | done |
+| 277 | Experiment metrics | 25 | done |
+| 278 | Experiment comparisons | 25 | done |
+| 279 | Feature flag SDKs | 25 | done |
+| 280 | Feature flag API | 25 | done |
+| 281 | Feature flag lifecycle management | 25 | done |
+| 282 | Feature flag cleanup | 25 | done |
 
 ### 12. Testing and quality engineering
 

@@ -9,6 +9,7 @@ mod ci;
 mod connectors;
 mod db_devops;
 mod events;
+mod feature_flags;
 mod git;
 mod gitops;
 mod iac;
@@ -1307,6 +1308,79 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/db/audit",
             get(db_devops::list_db_audit),
         )
+        // Feature flags & experiments (Phase 25)
+        .route(
+            "/projects/{project}/flags/segments",
+            get(feature_flags::list_segments).post(feature_flags::create_segment),
+        )
+        .route(
+            "/projects/{project}/flags/segments/{id}",
+            delete(feature_flags::delete_segment),
+        )
+        .route(
+            "/projects/{project}/flags",
+            get(feature_flags::list_flags).post(feature_flags::create_flag),
+        )
+        .route(
+            "/projects/{project}/flags/cleanup",
+            post(feature_flags::cleanup_stale_flags),
+        )
+        .route(
+            "/projects/{project}/flags/evaluate",
+            post(feature_flags::project_evaluate),
+        )
+        .route(
+            "/projects/{project}/flags/change-requests",
+            get(feature_flags::list_change_requests),
+        )
+        .route(
+            "/projects/{project}/flags/change-requests/{cr_id}/approve",
+            post(feature_flags::approve_change_request),
+        )
+        .route(
+            "/projects/{project}/flags/change-requests/{cr_id}/reject",
+            post(feature_flags::reject_change_request),
+        )
+        .route(
+            "/projects/{project}/flags/sdk-keys",
+            get(feature_flags::list_sdk_keys).post(feature_flags::create_sdk_key),
+        )
+        .route(
+            "/projects/{project}/flags/{id}",
+            get(feature_flags::get_flag).delete(feature_flags::delete_flag),
+        )
+        .route(
+            "/projects/{project}/flags/{id}/lifecycle",
+            patch(feature_flags::set_flag_lifecycle),
+        )
+        .route(
+            "/projects/{project}/flags/{id}/analytics",
+            get(feature_flags::flag_analytics),
+        )
+        .route(
+            "/projects/{project}/flags/{id}/environments/{env}",
+            put(feature_flags::update_flag_environment),
+        )
+        .route(
+            "/projects/{project}/flags/{id}/environments/{env}/advance",
+            post(feature_flags::advance_progressive_flag),
+        )
+        .route(
+            "/projects/{project}/flags/{id}/environments/{env}/rollback",
+            post(feature_flags::rollback_flag_env),
+        )
+        .route(
+            "/projects/{project}/experiments",
+            get(feature_flags::list_experiments).post(feature_flags::create_experiment),
+        )
+        .route(
+            "/projects/{project}/experiments/{id}",
+            get(feature_flags::get_experiment),
+        )
+        .route(
+            "/projects/{project}/experiments/{id}/complete",
+            post(feature_flags::complete_experiment),
+        )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -1334,6 +1408,9 @@ pub fn router(state: AppState) -> Router {
             "/pkg/{project}/tfstate/{workspace}",
             any(iac::tf_http_state_handler),
         )
+        .route("/sdk/flags/config", get(feature_flags::sdk_config))
+        .route("/sdk/flags/evaluate", post(feature_flags::sdk_evaluate))
+        .route("/sdk/flags/track", post(feature_flags::sdk_track))
         .route(
             "/pkg/{project}/{*rest}",
             // Uploads are buffered: allow whole packages (base64 in npm and NuGet requests).
@@ -1355,9 +1432,9 @@ pub fn router(state: AppState) -> Router {
 /// Resolves the request's user. Invalid credentials are rejected here, so no handler ever sees
 /// a request whose credentials failed.
 async fn authenticate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
-    // The registry authenticates its own requests, without cookies (see registry.rs).
+    // The registry and SDK endpoints authenticate their own requests, without cookies.
     let path = req.uri().path();
-    if path == "/v2" || path.starts_with("/v2/") {
+    if path == "/v2" || path.starts_with("/v2/") || path.starts_with("/sdk/") {
         return next.run(req).await;
     }
     // A workspace's Git token works for Git, on its own repository only.

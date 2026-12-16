@@ -2527,6 +2527,56 @@ export const api = {
     request<DbDeployment>('POST', `/projects/${enc(project)}/db/deployments/${id}/reject`, {}),
   dbAudit: (project: string) =>
     request<DbAuditEvent[]>('GET', `/projects/${enc(project)}/db/audit`),
+
+  // Feature flags & experiments (Phase 25)
+  flagSegments: (project: string) =>
+    request<FlagSegment[]>('GET', `/projects/${enc(project)}/flags/segments`),
+  createFlagSegment: (
+    project: string,
+    body: { key: string; name: string; rules: unknown[]; included: string[]; excluded: string[] },
+  ) => request<FlagSegment>('POST', `/projects/${enc(project)}/flags/segments`, body),
+  featureFlags: (project: string) => request<FeatureFlag[]>('GET', `/projects/${enc(project)}/flags`),
+  createFeatureFlag: (
+    project: string,
+    body: { key: string; name: string; kind: string; defaultVariation?: string },
+  ) => request<FeatureFlag>('POST', `/projects/${enc(project)}/flags`, body),
+  featureFlagDetail: (project: string, id: number) =>
+    request<FeatureFlagDetail>('GET', `/projects/${enc(project)}/flags/${id}`),
+  updateFlagEnv: (
+    project: string,
+    id: number,
+    env: string,
+    body: { enabled: boolean; fallthrough?: unknown; rules?: unknown[]; targets?: unknown[]; progressive?: unknown; requireApproval?: boolean; note?: string },
+  ) => request<{ applied: boolean; config?: FlagEnvConfig; changeRequest?: FlagChangeRequest }>('PUT', `/projects/${enc(project)}/flags/${id}/environments/${enc(env)}`, body),
+  advanceFlagRollout: (project: string, id: number, env: string) =>
+    request<FlagEnvConfig>('POST', `/projects/${enc(project)}/flags/${id}/environments/${enc(env)}/advance`, {}),
+  rollbackFlagEnv: (project: string, id: number, env: string, version: number) =>
+    request<FlagEnvConfig>('POST', `/projects/${enc(project)}/flags/${id}/environments/${enc(env)}/rollback`, { version }),
+  setFlagLifecycle: (project: string, id: number, status: string) =>
+    request<FeatureFlag>('PATCH', `/projects/${enc(project)}/flags/${id}/lifecycle`, { status }),
+  cleanupStaleFlags: (project: string, archive: boolean) =>
+    request<{ affected: number }>('POST', `/projects/${enc(project)}/flags/cleanup`, { archive }),
+  flagChangeRequests: (project: string) =>
+    request<FlagChangeRequest[]>('GET', `/projects/${enc(project)}/flags/change-requests`),
+  approveFlagChangeRequest: (project: string, crId: number) =>
+    request<FlagChangeRequest>('POST', `/projects/${enc(project)}/flags/change-requests/${crId}/approve`, {}),
+  flagSdkKeys: (project: string) =>
+    request<FlagSdkKey[]>('GET', `/projects/${enc(project)}/flags/sdk-keys`),
+  createFlagSdkKey: (project: string, environment: string, name: string) =>
+    request<{ sdkKey: FlagSdkKey; secret: string }>('POST', `/projects/${enc(project)}/flags/sdk-keys`, { environment, name }),
+  evaluateFlags: (project: string, body: { flagKey?: string; environment: string; userKey: string; attributes?: Record<string, string> }) =>
+    request<{ results: FlagEvalResult[] }>('POST', `/projects/${enc(project)}/flags/evaluate`, body),
+  flagAnalytics: (project: string, id: number) =>
+    request<{ flagKey: string; evaluationsCount: number; breakdown: Record<string, Record<string, number>> }>('GET', `/projects/${enc(project)}/flags/${id}/analytics`),
+  experiments: (project: string) => request<Experiment[]>('GET', `/projects/${enc(project)}/experiments`),
+  createExperiment: (
+    project: string,
+    body: { flagId: number; environment: string; key: string; name: string; hypothesis: string; primaryMetric: string },
+  ) => request<Experiment>('POST', `/projects/${enc(project)}/experiments`, body),
+  experimentDetail: (project: string, id: number) =>
+    request<{ experiment: Experiment; comparison: ExperimentComparison }>('GET', `/projects/${enc(project)}/experiments/${id}`),
+  completeExperiment: (project: string, id: number, winnerVariation: string) =>
+    request<Experiment>('POST', `/projects/${enc(project)}/experiments/${id}/complete`, { winnerVariation, rolloutWinner: true }),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3094,4 +3144,85 @@ export interface DbAuditEvent {
   action: string
   targetVersion: string
   createdAt: number
+}
+
+export interface FlagSegment {
+  id: number
+  key: string
+  name: string
+  rules: { attribute: string; op: string; values: string[] }[]
+  included: string[]
+  excluded: string[]
+}
+
+export interface FeatureFlag {
+  id: number
+  key: string
+  name: string
+  kind: string
+  defaultVariation: string
+  lifecycleStatus: 'active' | 'paused' | 'archived' | 'stale'
+  evaluationsCount: number
+  createdAt: number
+}
+
+export interface FlagEnvConfig {
+  id: number
+  environment: string
+  enabled: boolean
+  offVariation: string
+  fallthrough: Record<string, unknown>
+  progressive: Record<string, unknown>
+  version: number
+}
+
+export interface FlagChangeRequest {
+  id: number
+  flagId: number
+  environment: string
+  title: string
+  status: string
+}
+
+export interface FlagSdkKey {
+  id: number
+  environment: string
+  name: string
+  keyPrefix: string
+}
+
+export interface FeatureFlagDetail {
+  flag: FeatureFlag
+  environments: FlagEnvConfig[]
+  snapshots: { id: number; environment: string; version: number; note: string; createdAt: number }[]
+}
+
+export interface FlagEvalResult {
+  flagKey: string
+  variation: string
+  value: unknown
+  reason: string
+  bucket: number
+}
+
+export interface Experiment {
+  id: number
+  flagId: number
+  environment: string
+  key: string
+  name: string
+  hypothesis: string
+  primaryMetric: string
+  status: string
+  winnerVariation: string
+}
+
+export interface ExperimentComparison {
+  control: { variation: string; exposures: number; conversions: number; conversionRatePct: number }
+  treatment: { variation: string; exposures: number; conversions: number; conversionRatePct: number }
+  relativeUpliftPct: number
+  zScore: number
+  pValue: number
+  statisticallySignificant: boolean
+  recommendedWinner: string | null
 }

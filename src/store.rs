@@ -16,6 +16,7 @@ mod ci;
 mod connectors;
 mod db_devops;
 mod events;
+mod feature_flags;
 mod gitops;
 mod iac;
 mod identity;
@@ -40,6 +41,7 @@ pub use ci::*;
 pub use connectors::*;
 pub use db_devops::*;
 pub use events::*;
+pub use feature_flags::*;
 pub use gitops::*;
 pub use iac::*;
 pub use identity::*;
@@ -194,6 +196,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0024_db_devops",
         include_str!("../migrations/0024_db_devops.sql"),
+    ),
+    (
+        "0025_feature_flags",
+        include_str!("../migrations/0025_feature_flags.sql"),
     ),
 ];
 

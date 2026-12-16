@@ -24,6 +24,7 @@ import {
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
+  IconBug,
   IconFileSearch,
   IconFolderCode,
   IconGauge,
@@ -59,6 +60,7 @@ import { ContainerRegistriesPanel } from '../components/PackagesPanel'
 import { ScannerIntegrationsPanel } from '../components/SecurityPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
+import { AdvisoriesPanel } from '../components/SupplyChainPanel'
 
 export function AdminPage() {
   const me = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -74,6 +76,7 @@ export function AdminPage() {
     has('org.settings.manage') && { value: 'connectors', label: 'Secret connectors', icon: <IconPlugConnected size={16} /> },
     has('org.settings.manage') && { value: 'templates', label: 'Workspace templates', icon: <IconTerminal2 size={16} /> },
     has('org.settings.manage') && { value: 'cd', label: 'Delivery governance', icon: <IconRocket size={16} /> },
+    has('org.settings.manage') && { value: 'advisories', label: 'Advisories', icon: <IconBug size={16} /> },
     has('org.settings.manage') && { value: 'operations', label: 'Operations', icon: <IconGauge size={16} /> },
     has('org.settings.manage') && { value: 'settings', label: 'Settings', icon: <IconSettings size={16} /> },
     has('org.audit.read') && { value: 'audit', label: 'Audit log', icon: <IconFileSearch size={16} /> },
@@ -136,6 +139,11 @@ export function AdminPage() {
                     <FreezeWindowsPanel canManage />
                     <DeploymentTemplatesPanel canManage />
                   </Stack>
+                </Tabs.Panel>
+              )}
+              {has('org.settings.manage') && (
+                <Tabs.Panel value="advisories" pt="md">
+                  <AdvisoriesPanel />
                 </Tabs.Panel>
               )}
               {has('org.settings.manage') && (

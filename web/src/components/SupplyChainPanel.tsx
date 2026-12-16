@@ -1023,3 +1023,193 @@ function Keys({ project, canManage }: { project: string; canManage: boolean }) {
     </Stack>
   )
 }
+
+// -------------------------------------------------------------------------------------------------
+// Advisories (administration)
+
+/** The vulnerability database every project's SBOMs are checked against. */
+export function AdvisoriesPanel() {
+  const qc = useQueryClient()
+  const [search, setSearch] = useState('')
+  const [q, setQ] = useState('')
+  const list = useQuery({ queryKey: ['advisories', q], queryFn: () => api.advisories(q) })
+  const [url, setUrl] = useState('')
+  const [doc, setDoc] = useState('')
+  const done = (r: { imported: number; added: number }) => {
+    notifications.show({
+      color: 'teal',
+      message: `Imported ${r.imported} advisories (${r.added} new); every SBOM is being scanned again`,
+    })
+    setDoc('')
+    qc.invalidateQueries({ queryKey: ['advisories'] })
+  }
+  const importDoc = useMutation({
+    mutationFn: () => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(doc)
+      } catch {
+        throw new Error('That is not valid JSON')
+      }
+      return api.importAdvisories(parsed)
+    },
+    onSuccess: done,
+  })
+  const sync = useMutation({ mutationFn: () => api.syncAdvisories(url.trim()), onSuccess: done })
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteAdvisory(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['advisories'] }),
+  })
+  return (
+    <Stack>
+      <Text size="sm" c="dimmed">
+        Advisories in the OSV format: one record, a list, or an object with a <Code>vulns</Code> list. Importing them
+        rescans every bill of materials in every project.
+      </Text>
+      <SimpleGrid cols={{ base: 1, md: 2 }}>
+        <Card withBorder>
+          <Stack>
+            <Text fw={500}>Import</Text>
+            <Group>
+              <FileButton accept="application/json,.json" onChange={(f) => f?.text().then(setDoc)}>
+                {(props) => (
+                  <Button size="xs" variant="default" {...props}>
+                    Choose a file
+                  </Button>
+                )}
+              </FileButton>
+            </Group>
+            <Textarea
+              placeholder='{"id": "GHSA-…", "affected": [...]}'
+              autosize
+              minRows={4}
+              maxRows={10}
+              value={doc}
+              onChange={(e) => setDoc(e.currentTarget.value)}
+              styles={{ input: { fontFamily: 'monospace', fontSize: 12 } }}
+            />
+            {importDoc.isError && <Alert color="red">{importDoc.error.message}</Alert>}
+            <Group>
+              <Button onClick={() => importDoc.mutate()} loading={importDoc.isPending} disabled={!doc.trim()}>
+                Import
+              </Button>
+            </Group>
+          </Stack>
+        </Card>
+        <Card withBorder>
+          <Stack>
+            <Text fw={500}>Download from a feed</Text>
+            <TextInput
+              label="URL of an OSV JSON export"
+              placeholder="https://mirror.example.com/osv/npm.json"
+              value={url}
+              onChange={(e) => setUrl(e.currentTarget.value)}
+            />
+            {sync.isError && <Alert color="red">{sync.error.message}</Alert>}
+            <Group>
+              <Button onClick={() => sync.mutate()} loading={sync.isPending} disabled={!url.trim()}>
+                Download and import
+              </Button>
+            </Group>
+          </Stack>
+        </Card>
+      </SimpleGrid>
+      <form
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault()
+          setQ(search.trim())
+        }}
+      >
+        <Group align="end">
+          <TextInput
+            label="Search"
+            placeholder="ID, CVE, package or words in the summary"
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            style={{ flex: 1 }}
+          />
+          <Button type="submit" variant="default">
+            Search
+          </Button>
+        </Group>
+      </form>
+      <PageState query={list}>
+        {(r) =>
+          r.advisories.length === 0 ? (
+            <Text c="dimmed" size="sm" ta="center" py="md">
+              {r.total === 0 ? 'No advisories imported yet.' : 'No advisory matches.'}
+            </Text>
+          ) : (
+            <Stack gap="xs">
+              <Text size="xs" c="dimmed">
+                {r.advisories.length} shown of {r.total} in the database
+              </Text>
+              <Table striped>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Severity</Table.Th>
+                    <Table.Th>Advisory</Table.Th>
+                    <Table.Th>Packages</Table.Th>
+                    <Table.Th>Published</Table.Th>
+                    <Table.Th />
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {r.advisories.map((a) => (
+                    <Table.Tr key={a.id}>
+                      <Table.Td>
+                        <SeverityBadge severity={a.severity} />
+                      </Table.Td>
+                      <Table.Td>
+                        <Group gap="xs">
+                          <Text size="sm" fw={500}>
+                            {a.advisoryId}
+                          </Text>
+                          {a.withdrawn && (
+                            <Badge color="gray" size="xs">
+                              withdrawn
+                            </Badge>
+                          )}
+                        </Group>
+                        {a.aliases.length > 0 && (
+                          <Text size="xs" c="dimmed">
+                            {a.aliases.join(', ')}
+                          </Text>
+                        )}
+                        <Text size="xs">{a.summary}</Text>
+                      </Table.Td>
+                      <Table.Td>
+                        {a.packages.map((p) => (
+                          <Text key={`${p.ecosystem}/${p.name}`} size="xs">
+                            {p.ecosystem}/{p.name}
+                            {p.fixedVersion && ` (fixed in ${p.fixedVersion})`}
+                          </Text>
+                        ))}
+                      </Table.Td>
+                      <Table.Td>
+                        <Text size="sm">{timeAgo(a.publishedAt ?? a.importedAt)}</Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <ActionIcon
+                          variant="subtle"
+                          color="red"
+                          aria-label="Delete advisory"
+                          onClick={() => {
+                            if (window.confirm(`Delete ${a.advisoryId}? Its findings go away at the next scan.`))
+                              remove.mutate(a.id)
+                          }}
+                        >
+                          <IconTrash size={16} />
+                        </ActionIcon>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </Stack>
+          )
+        }
+      </PageState>
+    </Stack>
+  )
+}

@@ -7,6 +7,7 @@ pub mod connectors;
 pub mod cron;
 pub mod crypto;
 pub mod db_devops;
+pub mod feature_flags;
 pub mod gitops;
 pub mod gitrepo;
 pub mod iac;

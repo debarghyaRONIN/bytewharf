@@ -680,6 +680,25 @@ release pipelines, approvals, rollback, and schema drift detection:
   columns, and indexes, diffs against the last applied snapshot (`diff_schemas`), and records all
   lifecycle actions in `db_audit_events`.
 
+## Feature flags and experiments (phase 25)
+
+`src/feature_flags.rs`, `src/server/feature_flags.rs`, `src/store/feature_flags.rs`, migration
+`0025`. Provides progressive feature delivery, user segmentation, SDK endpoints, analytics, and A/B
+experimentation:
+
+- **Flags, segments & environment targeting:** Boolean/string/number/JSON `feature_flags` with
+  per-environment rules (`flag_environment_configs`), reusable attribute/include/exclude segments
+  (`flag_segments`), individual user targets, and deterministic SHA-256 percentage bucketing
+  (`consistent_bucket`).
+- **Progressive rollouts, scheduling, approvals & snapshot rollback:** Stepped rollout increments
+  (`POST …/advance`), scheduled/approval-gated `flag_change_requests`, immutable versioned
+  `flag_config_snapshots` with 1-click rollback, and stale-flag archival/cleanup.
+- **SDKs & analytics (`bwsdk_...`):** Environment-scoped SDK keys power `/sdk/flags/config`,
+  `/sdk/flags/evaluate`, and `/sdk/flags/track`, recording exposure and conversion `flag_events`.
+- **A/B experiments & comparisons (`experiments`):** Tracks control vs treatment conversions, computes
+  relative uplift, two-proportion z-score, p-value, statistical significance, and 1-click winner
+  rollout (`POST …/complete`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and
