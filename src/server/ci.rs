@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use super::api::{ApiResult, load_project, load_repo, require_user};
+use super::api::{ApiResult, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
 use crate::access::{Access, Perm};
 use crate::auth::{hash_token, new_token};
@@ -1358,72 +1358,7 @@ pub async fn maintenance(state: AppState) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Secrets (project admins)
-
-fn secret_context(project_id: i64, name: &str) -> String {
-    format!("bytewharf secret / project {project_id} / {name}")
-}
-
-pub async fn list_secrets(
-    State(state): State<AppState>,
-    Extension(user): Extension<CurrentUser>,
-    Path(project): Path<String>,
-) -> ApiResult<Response> {
-    let (project, _) = load_project(&state, &user, &project, Perm::SecretsManage).await?;
-    Ok(Json(state.store.list_secrets(project.id).await?).into_response())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SecretInput {
-    value: String,
-}
-
-pub async fn set_secret(
-    State(state): State<AppState>,
-    Extension(user): Extension<CurrentUser>,
-    Path((project, name)): Path<(String, String)>,
-    JsonBody(input): JsonBody<SecretInput>,
-) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Perm::SecretsManage).await?;
-    let valid_name = name.len() <= 128
-        && name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid_name {
-        return Err(ApiError::bad_request(
-            "secret names use letters, digits and _, and do not start with a digit",
-        ));
-    }
-    if input.value.is_empty() || input.value.len() > 64 * 1024 {
-        return Err(ApiError::bad_request("a secret must be 1 byte to 64 KiB"));
-    }
-    let sealed = state
-        .secrets
-        .seal(input.value.as_bytes(), &secret_context(project.id, &name));
-    state.store.set_secret(project.id, name, sealed).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn delete_secret(
-    State(state): State<AppState>,
-    Extension(user): Extension<CurrentUser>,
-    Path((project, name)): Path<(String, String)>,
-) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Perm::SecretsManage).await?;
-    state
-        .store
-        .delete_secret(project.id, name)
-        .await
-        .map_err(|e| match e {
-            StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "secret not found"),
-            other => other.into(),
-        })?;
-    Ok(StatusCode::NO_CONTENT)
-}
+// Secrets moved to super::connectors.
 
 // ---------------------------------------------------------------------------------------------
 // Runner management (site admins)
@@ -1679,16 +1614,18 @@ async fn build_job(
     let (cache, mut downloads) = super::builds::prepare_cache(state, run, cache).await?;
     downloads.extend(super::builds::needed_artifacts(state, run, &spec).await?);
     let project_id = state.store.repo_project_id(run.repo_id).await?;
-    let wanted: Vec<String> = steps.iter().flat_map(|s| s.secrets.clone()).collect();
-    let mut values: HashMap<String, String> = HashMap::new();
-    for (name, sealed) in state.store.secret_values(project_id, wanted).await? {
-        let plain = state
-            .secrets
-            .open(&sealed, &secret_context(project_id, &name))
-            .map_err(ApiError::internal)?;
-        values.insert(name, String::from_utf8_lossy(&plain).into_owned());
-    }
     let repo_label = state.store.repo_label(run.repo_id).await?;
+    let repo_slug = repo_label.split('/').nth(1).unwrap_or_default();
+    let wanted: Vec<String> = steps.iter().flat_map(|s| s.secrets.clone()).collect();
+    let values = super::connectors::resolve_job_secrets(
+        state,
+        project_id,
+        repo_slug,
+        &run.branch,
+        &run.event,
+        wanted,
+    )
+    .await?;
 
     let mut out = Vec::new();
     for s in steps {

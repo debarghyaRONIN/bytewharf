@@ -3,6 +3,7 @@
 pub mod access;
 pub mod auth;
 pub mod config;
+pub mod connectors;
 pub mod cron;
 pub mod crypto;
 pub mod gitrepo;

@@ -410,10 +410,74 @@ export interface LogChunk {
   complete: boolean
 }
 
+export interface SecretPolicy {
+  repos: string[]
+  branches: string[]
+  events: string[]
+  allowPullRequests: boolean
+}
+
 export interface SecretMeta {
   name: string
+  currentVersion: number
+  versionCount: number
+  rotateEveryDays: number | null
+  rotatedAt: number | null
+  nextRotationAt: number | null
+  rotationDue: boolean
+  connector: string | null
+  connectorId: number | null
+  externalRef: string
+  policy: SecretPolicy
   createdAt: number
   updatedAt: number
+}
+
+export interface SecretVersion {
+  version: number
+  note: string
+  createdBy: string
+  createdAt: number
+  active: boolean
+}
+
+export interface SecretUpsertInput {
+  value?: string
+  note?: string
+  rotateEveryDays?: number | null
+  connector?: string | null
+  externalRef?: string
+  policy?: SecretPolicy
+}
+
+export type ConnectorKind = 'vault' | 'aws_secrets_manager' | 'azure_key_vault'
+
+export interface SecretConnector {
+  id: number
+  projectId: number | null
+  scope: 'org' | 'project'
+  slug: string
+  name: string
+  kind: ConnectorKind
+  authMode: string
+  config: Record<string, unknown>
+  hasSecret: boolean
+  enabled: boolean
+  lastTestedAt: number | null
+  lastStatus: 'ok' | 'error' | null
+  lastError: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ConnectorInput {
+  slug: string
+  name: string
+  kind: ConnectorKind
+  authMode: string
+  config: Record<string, unknown>
+  secret?: string
+  enabled: boolean
 }
 
 export interface Runner {
@@ -991,9 +1055,32 @@ export const api = {
     request<LogChunk>('GET', `${repoPath(project, repo)}/runs/${n}/steps/${idx}/log?offset=${offset}`),
 
   secrets: (project: string) => request<SecretMeta[]>('GET', `/projects/${enc(project)}/secrets`),
-  setSecret: (project: string, name: string, value: string) =>
-    request<void>('PUT', `/projects/${enc(project)}/secrets/${enc(name)}`, { value }),
+  setSecret: (project: string, name: string, input: SecretUpsertInput) =>
+    request<void>('PUT', `/projects/${enc(project)}/secrets/${enc(name)}`, input),
   deleteSecret: (project: string, name: string) => request<void>('DELETE', `/projects/${enc(project)}/secrets/${enc(name)}`),
+  secretVersions: (project: string, name: string) =>
+    request<SecretVersion[]>('GET', `/projects/${enc(project)}/secrets/${enc(name)}/versions`),
+  rollbackSecret: (project: string, name: string, version: number) =>
+    request<SecretMeta>('POST', `/projects/${enc(project)}/secrets/${enc(name)}/rollback`, { version }),
+  rotateSecret: (project: string, name: string, body: { value?: string; generate?: boolean; note?: string }) =>
+    request<SecretMeta>('POST', `/projects/${enc(project)}/secrets/${enc(name)}/rotate`, body),
+
+  orgConnectors: () => request<SecretConnector[]>('GET', '/admin/connectors'),
+  createOrgConnector: (c: ConnectorInput) => request<SecretConnector>('POST', '/admin/connectors', c),
+  updateOrgConnector: (id: number, c: ConnectorInput) => request<SecretConnector>('PUT', `/admin/connectors/${id}`, c),
+  deleteOrgConnector: (id: number) => request<void>('DELETE', `/admin/connectors/${id}`),
+  testOrgConnector: (id: number) =>
+    request<{ ok: boolean; error: string; connector: SecretConnector }>('POST', `/admin/connectors/${id}/test`, {}),
+
+  projectConnectors: (project: string) => request<SecretConnector[]>('GET', `/projects/${enc(project)}/connectors`),
+  createProjectConnector: (project: string, c: ConnectorInput) =>
+    request<SecretConnector>('POST', `/projects/${enc(project)}/connectors`, c),
+  updateProjectConnector: (project: string, id: number, c: ConnectorInput) =>
+    request<SecretConnector>('PUT', `/projects/${enc(project)}/connectors/${id}`, c),
+  deleteProjectConnector: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/connectors/${id}`),
+  testProjectConnector: (project: string, id: number) =>
+    request<{ ok: boolean; error: string; connector: SecretConnector }>('POST', `/projects/${enc(project)}/connectors/${id}/test`, {}),
 
   images: (project: string) =>
     request<{ registry: string; images: ImageSummary[] }>('GET', `/projects/${enc(project)}/images`),

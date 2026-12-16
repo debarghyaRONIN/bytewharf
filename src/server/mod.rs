@@ -5,6 +5,7 @@ mod audit;
 mod branch_rules;
 mod builds;
 mod ci;
+mod connectors;
 mod events;
 mod git;
 mod identity;
@@ -231,6 +232,18 @@ pub fn router(state: AppState) -> Router {
             "/admin/sso-providers/{id}",
             put(sso::update_provider).delete(sso::delete_provider),
         )
+        .route(
+            "/admin/connectors",
+            get(connectors::list_org_connectors).post(connectors::create_org_connector),
+        )
+        .route(
+            "/admin/connectors/{id}",
+            put(connectors::update_org_connector).delete(connectors::delete_org_connector),
+        )
+        .route(
+            "/admin/connectors/{id}/test",
+            post(connectors::test_org_connector),
+        )
         .route("/admin/audit", get(audit::org_audit))
         .route("/admin/audit/verify", get(audit::verify))
         .route("/admin/audit/export", get(audit::export))
@@ -441,10 +454,34 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/repos/{repo}/runs/{number}/steps/{idx}/log",
             get(ci::step_log),
         )
-        .route("/projects/{project}/secrets", get(ci::list_secrets))
+        .route("/projects/{project}/secrets", get(connectors::list_secrets))
         .route(
             "/projects/{project}/secrets/{name}",
-            put(ci::set_secret).delete(ci::delete_secret),
+            put(connectors::set_secret).delete(connectors::delete_secret),
+        )
+        .route(
+            "/projects/{project}/secrets/{name}/versions",
+            get(connectors::list_secret_versions),
+        )
+        .route(
+            "/projects/{project}/secrets/{name}/rollback",
+            post(connectors::rollback_secret),
+        )
+        .route(
+            "/projects/{project}/secrets/{name}/rotate",
+            post(connectors::rotate_secret),
+        )
+        .route(
+            "/projects/{project}/connectors",
+            get(connectors::list_project_connectors).post(connectors::create_project_connector),
+        )
+        .route(
+            "/projects/{project}/connectors/{id}",
+            put(connectors::update_project_connector).delete(connectors::delete_project_connector),
+        )
+        .route(
+            "/projects/{project}/connectors/{id}/test",
+            post(connectors::test_project_connector),
         )
         .route(
             "/admin/runners",

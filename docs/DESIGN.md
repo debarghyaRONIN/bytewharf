@@ -50,8 +50,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 9. Pipeline model | Jobs with needs, parallel and matrix jobs, conditions, retries, approvals, templates and includes, chained pipelines, generated jobs, cron schedules | A run fans out into parallel jobs, waits for an approval, starts another repository's pipeline and retries what failed |
 | 10. Build execution | Runner labels, pausing and queue reports, ephemeral runners, per-job CPU and memory, artifacts passed between jobs, keyed caches, JUnit test reports with history and flakiness, parallel test shards, debug reruns, notifications, a pipeline editor | A build uploads an artifact and a cache, parallel test jobs get the artifact, failures show in the run's Tests tab and notify the pusher |
 | 11. Identity and access | Custom roles, user groups, resource groups, org/project/repo role bindings, OIDC/OAuth2/SAML/LDAP SSO, TOTP two-factor authentication, organization & project settings, hash-chained audit trail | Teams sign in with SSO and 2FA, hold custom roles across scopes, and every change is recorded in a verifiable audit log |
+| 12. Secrets and connectors | Versioned secrets with rollback, rotation schedules and generators, secret access policies, Vault (Token/AppRole), AWS Secrets Manager (SigV4), and Azure Key Vault (OAuth2) connectors with auth checks | Secrets have version history and access policies, and a pipeline fetches live values from Vault, AWS, or Azure |
 
-Phases 1-11 are done. Phases 12-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-12 are done. Phases 13-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -381,3 +382,26 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   Mutating API requests and sign-in events are recorded in `audit_events` with SQLite triggers
   forbidding `UPDATE`/`DELETE` and a SHA-256 hash chain verifiable via `/admin/audit/verify` and
   exportable as CSV or JSON Lines.
+
+## Secrets and connectors (phase 12)
+
+- **Versioning and rotation:** Local secrets keep an encrypted history in `secret_versions`
+  (never exposing plaintext or ciphertext through the API). Updating or rotating appends a new
+  version; `POST …/rollback` activates any earlier version. Rotation can use a provided value,
+  a generated 32-byte URL-safe token, or an external connector sync, updating `rotated_at` and
+  `next_rotation_at` according to `rotate_every_days`.
+- **Access policies:** Each secret holds a `SecretPolicy` restricting which repository slugs
+  (`repos`), branch patterns (`branches`), and pipeline trigger `events` may read it, plus an
+  `allow_pull_requests` guard. `resolve_job_secrets` enforces the policy when a runner claims a
+  job; denied claims fail the job immediately.
+- **External connectors (`crate::connectors`):** Organization-wide (`/admin/connectors`) and
+  project-scoped (`/projects/{project}/connectors`) connectors store encrypted authentication
+  credentials (`SecretBox`) and support connection/authentication testing (`POST …/test`):
+  - **HashiCorp Vault:** KV v1/v2 with Token or AppRole (`/v1/auth/approle/login`) and optional
+    `X-Vault-Namespace`.
+  - **AWS Secrets Manager:** Real AWS SigV4 (`AWS4-HMAC-SHA256`) signing or bearer token, custom
+    endpoint support, and `GetSecretValue` / `ListSecrets`.
+  - **Azure Key Vault:** OAuth 2.0 `client_credentials` or bearer token and Key Vault REST API.
+  All connector requests resolve URLs via `resolve_url` (blocking loopback/private addresses
+  unless `BYTEWHARF_REMOTES_ALLOW_PRIVATE` is set) and pin the HTTP client with redirects
+  disabled.

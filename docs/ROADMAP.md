@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 105 done, 5 partly done, 375 planned, of 485.
+Status: 113 done, 5 partly done, 367 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -27,7 +27,7 @@ against the real services needs accounts there.
 | 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | done |
 | 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | done |
 | 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | done |
-| 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | planned |
+| 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | done |
 | 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | planned |
 | 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | planned |
 | 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | planned |
@@ -295,14 +295,14 @@ against the real services needs accounts there.
 | --- | --- | --- | --- |
 | 200 | Secret storage | 3 | done |
 | 201 | Encrypted secret management | 3 | done |
-| 202 | Secret versioning | 12 | planned |
-| 203 | Secret rotation | 12 | planned |
+| 202 | Secret versioning | 12 | done |
+| 203 | Secret rotation | 12 | done |
 | 204 | Runtime secret injection | 3 | partial (pipeline secrets; workspace secrets in phase 13) |
-| 205 | External secret integrations | 12 | planned |
-| 206 | HashiCorp Vault integration | 12 | planned |
-| 207 | AWS Secrets Manager integration | 12 | planned |
-| 208 | Azure Key Vault integration | 12 | planned |
-| 209 | Secret access policies | 12 | planned |
+| 205 | External secret integrations | 12 | done |
+| 206 | HashiCorp Vault integration | 12 | done |
+| 207 | AWS Secrets Manager integration | 12 | done |
+| 208 | Azure Key Vault integration | 12 | done |
+| 209 | Secret access policies | 12 | done |
 | 210 | Secret masking in logs | 3 | done |
 | 211 | API key management | 1 | done |
 | 212 | SSH key management | 7 | done |
@@ -595,7 +595,7 @@ against the real services needs accounts there.
 | 444 | Incident management integrations | 28 | planned |
 | 445 | Webhook integrations | 8 | done |
 | 446 | Custom connectors | 33 | planned |
-| 447 | Integration authentication management | 12 | planned |
+| 447 | Integration authentication management | 12 | done |
 | 448 | Integration health monitoring | 33 | planned |
 | 449 | Event-driven automation | 8 | done |
 | 450 | External service orchestration | 33 | planned |

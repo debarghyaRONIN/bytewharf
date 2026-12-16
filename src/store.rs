@@ -12,6 +12,7 @@ mod audit;
 mod branch_rules;
 mod builds;
 mod ci;
+mod connectors;
 mod events;
 mod identity;
 mod pulls;
@@ -24,6 +25,7 @@ pub use audit::*;
 pub use branch_rules::*;
 pub use builds::*;
 pub use ci::*;
+pub use connectors::*;
 pub use events::*;
 pub use identity::*;
 pub use pulls::*;
@@ -121,6 +123,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0011_identity",
         include_str!("../migrations/0011_identity.sql"),
+    ),
+    (
+        "0012_secrets_and_connectors",
+        include_str!("../migrations/0012_secrets_and_connectors.sql"),
     ),
 ];
 

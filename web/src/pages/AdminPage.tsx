@@ -29,6 +29,7 @@ import {
   IconKey,
   IconLayersSubtract,
   IconPencil,
+  IconPlugConnected,
   IconPlus,
   IconServer,
   IconSettings,
@@ -44,6 +45,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Group as UserGroup, type OrgSettings, type ResourceGroup, type RoleDef, type SsoKind, type SsoProvider, type User } from '../api'
 import { AccessBindings } from '../components/AccessBindings'
 import { AuditLogPanel } from '../components/AuditLogPanel'
+import { ConnectorsPanel } from '../components/ConnectorsPanel'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
 import { RunnersPanel } from './CiSettings'
@@ -59,6 +61,7 @@ export function AdminPage() {
     has('org.groups.manage') && { value: 'groups', label: 'Groups', icon: <IconUsersGroup size={16} /> },
     has('org.access.manage') && { value: 'access', label: 'Roles & Access', icon: <IconShield size={16} /> },
     has('org.settings.manage') && { value: 'sso', label: 'Sign-in providers', icon: <IconKey size={16} /> },
+    has('org.settings.manage') && { value: 'connectors', label: 'Secret connectors', icon: <IconPlugConnected size={16} /> },
     has('org.settings.manage') && { value: 'settings', label: 'Settings', icon: <IconSettings size={16} /> },
     has('org.audit.read') && { value: 'audit', label: 'Audit log', icon: <IconFileSearch size={16} /> },
     has('org.runners.manage') && { value: 'runners', label: 'Runners', icon: <IconServer size={16} /> },
@@ -98,6 +101,11 @@ export function AdminPage() {
               {has('org.settings.manage') && (
                 <Tabs.Panel value="sso" pt="md">
                   <SsoProvidersPanel />
+                </Tabs.Panel>
+              )}
+              {has('org.settings.manage') && (
+                <Tabs.Panel value="connectors" pt="md">
+                  <ConnectorsPanel />
                 </Tabs.Panel>
               )}
               {has('org.settings.manage') && (

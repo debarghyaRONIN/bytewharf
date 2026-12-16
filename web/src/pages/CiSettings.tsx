@@ -1,114 +1,567 @@
-import { ActionIcon, Alert, Badge, Button, Card, Code, Group, PasswordInput, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
-import { IconTrash } from '@tabler/icons-react'
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  Code,
+  Group,
+  Modal,
+  NumberInput,
+  PasswordInput,
+  SegmentedControl,
+  Select,
+  Stack,
+  Switch,
+  Table,
+  Text,
+  TextInput,
+  Title,
+  Tooltip,
+} from '@mantine/core'
+import { notifications } from '@mantine/notifications'
+import { IconHistory, IconRefresh, IconShieldLock, IconTrash } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
-import { api } from '../api'
+import { api, type SecretMeta, type SecretPolicy } from '../api'
+import { ConnectorsPanel } from '../components/ConnectorsPanel'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
 import { timeAgo } from './RepoPage'
 
-/** Project secrets: write-only values that pipeline steps can ask for. */
+const splitCsv = (s: string) =>
+  s
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+
+/** Project secrets: versioned, rotated, policy-guarded, or backed by external secret connectors. */
 export function SecretsPanel({ project }: { project: string }) {
   const qc = useQueryClient()
   const secrets = useQuery({ queryKey: ['secrets', project], queryFn: () => api.secrets(project) })
+  const connectors = useQuery({ queryKey: ['connectors', project], queryFn: () => api.projectConnectors(project) })
+
   const [name, setName] = useState('')
+  const [source, setSource] = useState<'local' | 'external'>('local')
   const [value, setValue] = useState('')
+  const [note, setNote] = useState('')
+  const [connector, setConnector] = useState<string | null>(null)
+  const [externalRef, setExternalRef] = useState('')
+  const [rotateDays, setRotateDays] = useState<number>(0)
+  const [showPolicy, setShowPolicy] = useState(false)
+  const [repos, setRepos] = useState('')
+  const [branches, setBranches] = useState('')
+  const [events, setEvents] = useState('')
+  const [allowPullRequests, setAllowPullRequests] = useState(true)
+
+  const [versionsOf, setVersionsOf] = useState<string | null>(null)
+  const [rotateTarget, setRotateTarget] = useState<SecretMeta | null>(null)
+  const [policyTarget, setPolicyTarget] = useState<SecretMeta | null>(null)
+
   const refresh = () => qc.invalidateQueries({ queryKey: ['secrets', project] })
+
   const save = useMutation({
-    mutationFn: () => api.setSecret(project, name.trim(), value),
+    mutationFn: () => {
+      const policy: SecretPolicy = {
+        repos: splitCsv(repos),
+        branches: splitCsv(branches),
+        events: splitCsv(events),
+        allowPullRequests,
+      }
+      return api.setSecret(project, name.trim(), {
+        ...(source === 'local'
+          ? { value, note, connector: '', externalRef: '' }
+          : { connector: connector ?? '', externalRef: externalRef.trim() }),
+        rotateEveryDays: rotateDays > 0 ? rotateDays : null,
+        policy,
+      })
+    },
     onSuccess: () => {
       setName('')
       setValue('')
+      setNote('')
+      setExternalRef('')
+      setRotateDays(0)
+      setRepos('')
+      setBranches('')
+      setEvents('')
+      setAllowPullRequests(true)
       refresh()
     },
   })
+
   const remove = useMutation({ mutationFn: (n: string) => api.deleteSecret(project, n), onSuccess: refresh })
 
+  const connectorOptions = (connectors.data ?? []).map((c) => ({
+    value: c.slug,
+    label: `${c.name} (${c.kind})`,
+  }))
+
+  const policySummary = (p: SecretPolicy) => {
+    const parts: string[] = []
+    if (!p.allowPullRequests) parts.push('no PRs')
+    if (p.repos.length) parts.push(`repos: ${p.repos.join(', ')}`)
+    if (p.branches.length) parts.push(`branches: ${p.branches.join(', ')}`)
+    if (p.events.length) parts.push(`events: ${p.events.join(', ')}`)
+    return parts.length ? parts.join(' · ') : 'All repos & branches'
+  }
+
   return (
-    <Stack>
-      <Text size="sm" c="dimmed">
-        Secrets are encrypted on the server and never shown again. A pipeline step receives one as an environment variable
-        only if it lists it, e.g. <Code>secrets: [DEPLOY_TOKEN]</Code>, and its value is masked in logs. Saving an existing
-        name replaces its value.
-      </Text>
-      <Card withBorder>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            save.mutate()
-          }}
-        >
-          <Group align="flex-end">
-            <TextInput
-              label="Name"
-              placeholder="DEPLOY_TOKEN"
-              value={name}
-              onChange={(e) => setName(e.currentTarget.value.toUpperCase())}
-              required
-              w={220}
-            />
-            <PasswordInput
-              label="Value"
-              value={value}
-              onChange={(e) => setValue(e.currentTarget.value)}
-              required
-              style={{ flex: 1 }}
-              autoComplete="off"
-            />
-            <Button type="submit" loading={save.isPending}>
-              Save secret
-            </Button>
-          </Group>
-        </form>
-        {save.error && (
-          <Alert color="red" mt="md">
-            {save.error.message}
-          </Alert>
-        )}
-      </Card>
-      <PageState query={secrets}>
-        {(list) =>
-          list.length === 0 ? (
-            <Text size="sm" c="dimmed">
-              No secrets yet.
-            </Text>
-          ) : (
-            <Card withBorder p={0}>
-              <Table verticalSpacing="sm" horizontalSpacing="lg">
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Name</Table.Th>
-                    <Table.Th>Updated</Table.Th>
-                    <Table.Th w={60} />
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {list.map((s) => (
-                    <Table.Tr key={s.name}>
-                      <Table.Td>
-                        <Code>{s.name}</Code>
-                      </Table.Td>
-                      <Table.Td>{timeAgo(s.updatedAt)}</Table.Td>
-                      <Table.Td>
-                        <ActionIcon
-                          variant="subtle"
-                          color="red"
-                          aria-label={`Delete ${s.name}`}
-                          onClick={() => window.confirm(`Delete secret ${s.name}?`) && remove.mutate(s.name)}
-                        >
-                          <IconTrash size={16} />
-                        </ActionIcon>
-                      </Table.Td>
+    <Stack gap="xl">
+      <Stack>
+        <Text size="sm" c="dimmed">
+          Secrets are encrypted on the server (or fetched from an external connector at runtime) and never shown again. A
+          pipeline step receives one as an environment variable only if it lists it, e.g.{' '}
+          <Code>secrets: [DEPLOY_TOKEN]</Code>, and its value is masked in logs.
+        </Text>
+        <Card withBorder>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              save.mutate()
+            }}
+          >
+            <Stack>
+              <Group align="flex-end" wrap="wrap">
+                <TextInput
+                  label="Name"
+                  placeholder="DEPLOY_TOKEN"
+                  value={name}
+                  onChange={(e) => setName(e.currentTarget.value.toUpperCase())}
+                  required
+                  w={200}
+                />
+                <div>
+                  <Text size="xs" fw={500} mb={4}>
+                    Source
+                  </Text>
+                  <SegmentedControl
+                    value={source}
+                    onChange={(v) => setSource(v as 'local' | 'external')}
+                    data={[
+                      { value: 'local', label: 'Encrypted value' },
+                      { value: 'external', label: 'External connector' },
+                    ]}
+                  />
+                </div>
+                {source === 'local' ? (
+                  <>
+                    <PasswordInput
+                      label="Value"
+                      value={value}
+                      onChange={(e) => setValue(e.currentTarget.value)}
+                      required
+                      style={{ flex: 1, minWidth: 200 }}
+                      autoComplete="off"
+                    />
+                    <TextInput
+                      label="Version note (optional)"
+                      placeholder="Initial key"
+                      value={note}
+                      onChange={(e) => setNote(e.currentTarget.value)}
+                      w={180}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Select
+                      label="Connector"
+                      placeholder="Select connector"
+                      data={connectorOptions}
+                      value={connector}
+                      onChange={setConnector}
+                      required
+                      w={220}
+                    />
+                    <TextInput
+                      label="External reference"
+                      placeholder="app/prod#api_key"
+                      value={externalRef}
+                      onChange={(e) => setExternalRef(e.currentTarget.value)}
+                      required
+                      style={{ flex: 1, minWidth: 200 }}
+                    />
+                  </>
+                )}
+              </Group>
+
+              <Group justify="space-between" align="flex-end" wrap="wrap">
+                <Group align="flex-end">
+                  <NumberInput
+                    label="Rotation schedule (days, 0 = none)"
+                    min={0}
+                    max={3650}
+                    value={rotateDays}
+                    onChange={(v) => setRotateDays(Number(v) || 0)}
+                    w={230}
+                  />
+                  <Button size="xs" variant="subtle" onClick={() => setShowPolicy((p) => !p)}>
+                    {showPolicy ? 'Hide access policy' : 'Configure access policy'}
+                  </Button>
+                </Group>
+                <Button type="submit" loading={save.isPending}>
+                  Save secret
+                </Button>
+              </Group>
+
+              {showPolicy && (
+                <Card withBorder bg="var(--mantine-color-default-hover)">
+                  <Stack gap="sm">
+                    <Group grow align="flex-start">
+                      <TextInput
+                        label="Allowed repositories (comma-separated globs)"
+                        placeholder="api, web-*"
+                        value={repos}
+                        onChange={(e) => setRepos(e.currentTarget.value)}
+                      />
+                      <TextInput
+                        label="Allowed branches (comma-separated globs)"
+                        placeholder="main, release/*"
+                        value={branches}
+                        onChange={(e) => setBranches(e.currentTarget.value)}
+                      />
+                      <TextInput
+                        label="Allowed events (comma-separated)"
+                        placeholder="push, manual, schedule"
+                        value={events}
+                        onChange={(e) => setEvents(e.currentTarget.value)}
+                      />
+                    </Group>
+                    <Checkbox
+                      label="Allow pull_request pipelines to read this secret"
+                      checked={allowPullRequests}
+                      onChange={(e) => setAllowPullRequests(e.currentTarget.checked)}
+                    />
+                  </Stack>
+                </Card>
+              )}
+            </Stack>
+          </form>
+          {save.error && (
+            <Alert color="red" mt="md">
+              {save.error.message}
+            </Alert>
+          )}
+        </Card>
+
+        <PageState query={secrets}>
+          {(list) =>
+            list.length === 0 ? (
+              <Text size="sm" c="dimmed">
+                No secrets yet.
+              </Text>
+            ) : (
+              <Card withBorder p={0}>
+                <Table verticalSpacing="sm" horizontalSpacing="md">
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Name</Table.Th>
+                      <Table.Th>Source / Version</Table.Th>
+                      <Table.Th>Rotation</Table.Th>
+                      <Table.Th>Access policy</Table.Th>
+                      <Table.Th>Updated</Table.Th>
+                      <Table.Th w={150} />
                     </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </Card>
-          )
-        }
-      </PageState>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {list.map((s) => (
+                      <Table.Tr key={s.name}>
+                        <Table.Td>
+                          <Code>{s.name}</Code>
+                        </Table.Td>
+                        <Table.Td>
+                          {s.connector ? (
+                            <Stack gap={2}>
+                              <Badge variant="light" color="blue" size="sm">
+                                {s.connector}
+                              </Badge>
+                              <Text size="xs" ff="monospace" c="dimmed">
+                                {s.externalRef}
+                              </Text>
+                            </Stack>
+                          ) : (
+                            <Badge variant="light" color="gray" size="sm">
+                              v{s.currentVersion} ({s.versionCount} total)
+                            </Badge>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          {s.rotationDue ? (
+                            <Badge color="orange" variant="light" size="sm">
+                              Rotation due
+                            </Badge>
+                          ) : s.rotateEveryDays ? (
+                            <Text size="xs">Every {s.rotateEveryDays}d</Text>
+                          ) : (
+                            <Text size="xs" c="dimmed">
+                              Manual
+                            </Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="xs" c="dimmed">
+                            {policySummary(s.policy)}
+                          </Text>
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="xs">{timeAgo(s.updatedAt)}</Text>
+                        </Table.Td>
+                        <Table.Td>
+                          <Group gap={4} justify="flex-end" wrap="nowrap">
+                            {!s.connector && (
+                              <Tooltip label="Versions & rollback">
+                                <ActionIcon
+                                  variant="subtle"
+                                  onClick={() => setVersionsOf(s.name)}
+                                  aria-label={`Versions of ${s.name}`}
+                                >
+                                  <IconHistory size={16} />
+                                </ActionIcon>
+                              </Tooltip>
+                            )}
+                            <Tooltip label="Rotate secret">
+                              <ActionIcon
+                                variant="subtle"
+                                color="teal"
+                                onClick={() => setRotateTarget(s)}
+                                aria-label={`Rotate ${s.name}`}
+                              >
+                                <IconRefresh size={16} />
+                              </ActionIcon>
+                            </Tooltip>
+                            <Tooltip label="Edit policy & rotation">
+                              <ActionIcon
+                                variant="subtle"
+                                onClick={() => setPolicyTarget(s)}
+                                aria-label={`Policy for ${s.name}`}
+                              >
+                                <IconShieldLock size={16} />
+                              </ActionIcon>
+                            </Tooltip>
+                            <ActionIcon
+                              variant="subtle"
+                              color="red"
+                              aria-label={`Delete ${s.name}`}
+                              onClick={() => window.confirm(`Delete secret ${s.name}?`) && remove.mutate(s.name)}
+                            >
+                              <IconTrash size={16} />
+                            </ActionIcon>
+                          </Group>
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Card>
+            )
+          }
+        </PageState>
+      </Stack>
+
+      <ConnectorsPanel project={project} />
+
+      <Modal opened={versionsOf !== null} onClose={() => setVersionsOf(null)} title={`Versions of ${versionsOf}`} size="md">
+        {versionsOf && <SecretVersionsModal project={project} name={versionsOf} />}
+      </Modal>
+      <Modal opened={rotateTarget !== null} onClose={() => setRotateTarget(null)} title={`Rotate ${rotateTarget?.name}`} size="md">
+        {rotateTarget && <RotateSecretModal project={project} secret={rotateTarget} onDone={() => setRotateTarget(null)} />}
+      </Modal>
+      <Modal opened={policyTarget !== null} onClose={() => setPolicyTarget(null)} title={`Policy & schedule for ${policyTarget?.name}`} size="md">
+        {policyTarget && <EditPolicyModal project={project} secret={policyTarget} onDone={() => setPolicyTarget(null)} />}
+      </Modal>
     </Stack>
+  )
+}
+
+function SecretVersionsModal({ project, name }: { project: string; name: string }) {
+  const qc = useQueryClient()
+  const versions = useQuery({
+    queryKey: ['secret-versions', project, name],
+    queryFn: () => api.secretVersions(project, name),
+  })
+  const rollback = useMutation({
+    mutationFn: (version: number) => api.rollbackSecret(project, name, version),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['secret-versions', project, name] })
+      qc.invalidateQueries({ queryKey: ['secrets', project] })
+      notifications.show({ color: 'teal', message: `Rolled back ${name}` })
+    },
+  })
+
+  return (
+    <PageState query={versions}>
+      {(list) => (
+        <Table verticalSpacing="xs">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>Version</Table.Th>
+              <Table.Th>Note</Table.Th>
+              <Table.Th>By</Table.Th>
+              <Table.Th>Created</Table.Th>
+              <Table.Th w={90} />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {list.map((v) => (
+              <Table.Tr key={v.version}>
+                <Table.Td>
+                  <Group gap="xs">
+                    <Text fw={600}>v{v.version}</Text>
+                    {v.active && (
+                      <Badge size="xs" color="teal" variant="light">
+                        active
+                      </Badge>
+                    )}
+                  </Group>
+                </Table.Td>
+                <Table.Td>{v.note || '—'}</Table.Td>
+                <Table.Td>{v.createdBy || '—'}</Table.Td>
+                <Table.Td>{timeAgo(v.createdAt)}</Table.Td>
+                <Table.Td>
+                  {!v.active && (
+                    <Button size="xs" variant="light" loading={rollback.isPending} onClick={() => rollback.mutate(v.version)}>
+                      Activate
+                    </Button>
+                  )}
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      )}
+    </PageState>
+  )
+}
+
+function RotateSecretModal({ project, secret, onDone }: { project: string; secret: SecretMeta; onDone: () => void }) {
+  const qc = useQueryClient()
+  const [mode, setMode] = useState<'value' | 'generate'>('value')
+  const [value, setValue] = useState('')
+  const [note, setNote] = useState('')
+
+  const rotate = useMutation({
+    mutationFn: () =>
+      secret.connector
+        ? api.rotateSecret(project, secret.name, {})
+        : api.rotateSecret(project, secret.name, mode === 'generate' ? { generate: true, note } : { value, note }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['secrets', project] })
+      qc.invalidateQueries({ queryKey: ['secret-versions', project, secret.name] })
+      notifications.show({ color: 'teal', message: `Rotated ${secret.name}` })
+      onDone()
+    },
+  })
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        rotate.mutate()
+      }}
+    >
+      <Stack>
+        {rotate.error && <Alert color="red">{rotate.error.message}</Alert>}
+        {secret.connector ? (
+          <Text size="sm">
+            Verify and sync <Code>{secret.name}</Code> from external connector <Code>{secret.connector}</Code> (
+            <Code>{secret.externalRef}</Code>), resetting its rotation timer.
+          </Text>
+        ) : (
+          <>
+            <SegmentedControl
+              value={mode}
+              onChange={(v) => setMode(v as 'value' | 'generate')}
+              data={[
+                { value: 'value', label: 'Provide new value' },
+                { value: 'generate', label: 'Generate random token' },
+              ]}
+            />
+            {mode === 'value' && (
+              <PasswordInput
+                label="New secret value"
+                value={value}
+                onChange={(e) => setValue(e.currentTarget.value)}
+                required
+                autoComplete="off"
+              />
+            )}
+            <TextInput label="Note (optional)" placeholder="Quarterly rotation" value={note} onChange={(e) => setNote(e.currentTarget.value)} />
+          </>
+        )}
+        <Group justify="flex-end">
+          <Button variant="subtle" color="gray" onClick={onDone}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={rotate.isPending}>
+            {secret.connector ? 'Sync & mark rotated' : 'Rotate secret'}
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
+function EditPolicyModal({ project, secret, onDone }: { project: string; secret: SecretMeta; onDone: () => void }) {
+  const qc = useQueryClient()
+  const [rotateDays, setRotateDays] = useState(secret.rotateEveryDays ?? 0)
+  const [repos, setRepos] = useState(secret.policy.repos.join(', '))
+  const [branches, setBranches] = useState(secret.policy.branches.join(', '))
+  const [events, setEvents] = useState(secret.policy.events.join(', '))
+  const [allowPullRequests, setAllowPullRequests] = useState(secret.policy.allowPullRequests)
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.setSecret(project, secret.name, {
+        rotateEveryDays: rotateDays > 0 ? rotateDays : null,
+        policy: {
+          repos: splitCsv(repos),
+          branches: splitCsv(branches),
+          events: splitCsv(events),
+          allowPullRequests,
+        },
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['secrets', project] })
+      onDone()
+    },
+  })
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack>
+        {save.error && <Alert color="red">{save.error.message}</Alert>}
+        <NumberInput
+          label="Rotation schedule (days, 0 = none)"
+          min={0}
+          max={3650}
+          value={rotateDays}
+          onChange={(v) => setRotateDays(Number(v) || 0)}
+        />
+        <TextInput label="Allowed repositories (comma-separated globs)" value={repos} onChange={(e) => setRepos(e.currentTarget.value)} />
+        <TextInput label="Allowed branches (comma-separated globs)" value={branches} onChange={(e) => setBranches(e.currentTarget.value)} />
+        <TextInput label="Allowed events (comma-separated)" value={events} onChange={(e) => setEvents(e.currentTarget.value)} />
+        <Checkbox
+          label="Allow pull_request pipelines to read this secret"
+          checked={allowPullRequests}
+          onChange={(e) => setAllowPullRequests(e.currentTarget.checked)}
+        />
+        <Group justify="flex-end">
+          <Button variant="subtle" color="gray" onClick={onDone}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={save.isPending}>
+            Save policy
+          </Button>
+        </Group>
+      </Stack>
+    </form>
   )
 }
 
