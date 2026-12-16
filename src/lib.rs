@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod gitops;
 pub mod gitrepo;
 pub mod junit;
+pub mod packages;
 pub mod pipeline;
 pub mod protection;
 pub mod registry;

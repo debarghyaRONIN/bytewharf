@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 188 done, 4 partly done, 293 planned, of 485.
+Status: 203 done, 4 partly done, 278 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -34,7 +34,7 @@ against the real services needs accounts there.
 | 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | done |
 | 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | done |
 | 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | done |
-| 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | planned |
+| 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | done |
 | 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | planned |
 | 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | planned |
 | 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | planned |
@@ -170,14 +170,14 @@ against the real services needs accounts there.
 | --- | --- | --- | --- |
 | 95 | Docker registry | 4 | done |
 | 96 | OCI artifact registry | 4 | done |
-| 97 | Helm chart registry | 19 | planned |
-| 98 | Helm repository management | 19 | planned |
-| 99 | npm registry | 19 | planned |
-| 100 | PyPI registry | 19 | planned |
-| 101 | Maven registry | 19 | planned |
-| 102 | NuGet registry | 19 | planned |
-| 103 | Go modules | 19 | planned |
-| 104 | Generic artifact storage | 19 | planned |
+| 97 | Helm chart registry | 19 | done |
+| 98 | Helm repository management | 19 | done |
+| 99 | npm registry | 19 | done |
+| 100 | PyPI registry | 19 | done |
+| 101 | Maven registry | 19 | done |
+| 102 | NuGet registry | 19 | done |
+| 103 | Go modules | 19 | done |
+| 104 | Generic artifact storage | 19 | done |
 | 105 | Artifact versioning | 4 | done |
 | 106 | Artifact tagging | 4 | done |
 | 107 | Artifact access control | 4 | done |
@@ -198,12 +198,12 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 120 | Helm chart packaging | 19 | planned |
-| 121 | Helm chart publishing | 19 | planned |
-| 122 | Helm chart versioning | 19 | planned |
-| 123 | Helm chart dependency management | 19 | planned |
-| 124 | Helm chart validation | 19 | planned |
-| 125 | Helm chart linting | 19 | planned |
+| 120 | Helm chart packaging | 19 | done |
+| 121 | Helm chart publishing | 19 | done |
+| 122 | Helm chart versioning | 19 | done |
+| 123 | Helm chart dependency management | 19 | done |
+| 124 | Helm chart validation | 19 | done |
+| 125 | Helm chart linting | 19 | done |
 | 126 | Helm chart installation | 16 | done |
 | 127 | Helm chart upgrades | 16 | done |
 | 128 | Helm release management | 16 | done |
@@ -589,7 +589,7 @@ against the real services needs accounts there.
 | 438 | Slack integration | 33 | planned |
 | 439 | Microsoft Teams integration | 33 | planned |
 | 440 | Cloud provider integrations | 33 | planned |
-| 441 | Container registry integrations | 19 | planned |
+| 441 | Container registry integrations | 19 | done |
 | 442 | Monitoring platform integrations | 28 | planned |
 | 443 | Security scanner integrations | 22 | planned |
 | 444 | Incident management integrations | 28 | planned |

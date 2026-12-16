@@ -2082,4 +2082,140 @@ export const api = {
     project: string,
     body: { crdId: number; targetId: number; namespace: string; crYaml: string },
   ) => request<CustomResourceRecord>('POST', `/projects/${enc(project)}/custom-resources`, body),
+
+  packages: (project: string, format?: string) =>
+    request<PackageSummary[]>('GET', `/projects/${enc(project)}/packages${query({ format })}`),
+  packageDetail: (project: string, id: number) =>
+    request<PackageDetail>('GET', `/projects/${enc(project)}/packages/${id}`),
+  deletePackage: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/packages/${id}`),
+  deletePackageVersion: (project: string, id: number, version: string) =>
+    request<void>('DELETE', `/projects/${enc(project)}/packages/${id}/versions/${enc(version)}`),
+  helmLint: (
+    project: string,
+    body: { chartYaml: string; valuesYaml: string; templates: { path: string; content: string }[] },
+  ) => request<HelmLintResult>('POST', `/projects/${enc(project)}/helm/lint`, body),
+  helmPackage: (
+    project: string,
+    body: {
+      chartYaml: string
+      valuesYaml: string
+      templates: { path: string; content: string }[]
+      publish: boolean
+      checkDependencies?: boolean
+    },
+  ) => request<HelmPackageResult>('POST', `/projects/${enc(project)}/helm/package`, body),
+  adminContainerRegistries: () => request<ContainerRegistryIntegration[]>('GET', '/admin/container-registries'),
+  adminCreateContainerRegistry: (body: ContainerRegistryInput) =>
+    request<ContainerRegistryIntegration>('POST', '/admin/container-registries', body),
+  adminTestContainerRegistry: (id: number) =>
+    request<ContainerRegistryIntegration>('POST', `/admin/container-registries/${id}/test`, {}),
+  adminDeleteContainerRegistry: (id: number) =>
+    request<void>('DELETE', `/admin/container-registries/${id}`),
+  projectContainerRegistries: (project: string) =>
+    request<ContainerRegistryIntegration[]>('GET', `/projects/${enc(project)}/container-registries`),
+  createProjectContainerRegistry: (project: string, body: ContainerRegistryInput) =>
+    request<ContainerRegistryIntegration>('POST', `/projects/${enc(project)}/container-registries`, body),
+  testProjectContainerRegistry: (project: string, id: number) =>
+    request<ContainerRegistryIntegration>('POST', `/projects/${enc(project)}/container-registries/${id}/test`, {}),
+  deleteProjectContainerRegistry: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/container-registries/${id}`),
+}
+
+export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
+
+export interface PackageSummary {
+  id: number
+  projectId: number
+  format: PackageFormat
+  name: string
+  normalizedName: string
+  description: string
+  metadata: Record<string, unknown>
+  createdAt: number
+  updatedAt: number
+  versionsCount: number
+  latestVersion: string | null
+}
+
+export interface PackageFile {
+  id: number
+  versionId: number
+  filename: string
+  sizeBytes: number
+  sha256: string
+  sha1: string
+  createdAt: number
+}
+
+export interface PackageVersionDetail {
+  id: number
+  packageId: number
+  version: string
+  metadata: Record<string, unknown>
+  readme: string
+  publishedBy: number | null
+  createdAt: number
+  files: PackageFile[]
+}
+
+export interface PackageDetail extends Omit<PackageSummary, 'versionsCount' | 'latestVersion'> {
+  versions: PackageVersionDetail[]
+}
+
+export interface HelmDependency {
+  name: string
+  version: string
+  repository: string
+}
+
+export interface HelmLintResult {
+  valid: boolean
+  chartName: string
+  version: string
+  description: string
+  errors: string[]
+  warnings: string[]
+  dependencies: HelmDependency[]
+}
+
+export interface HelmPackageResult {
+  lint: HelmLintResult
+  filename: string
+  sha256: string
+  sizeBytes: number
+  published: boolean
+  resolvedDependencies: {
+    name: string
+    constraint: string
+    resolvedVersion: string | null
+    repository: string
+    satisfied: boolean
+  }[]
+  archiveBase64: string
+}
+
+export interface ContainerRegistryIntegration {
+  id: number
+  projectId: number | null
+  slug: string
+  name: string
+  provider: 'dockerhub' | 'ghcr' | 'ecr' | 'acr' | 'gar' | 'custom'
+  url: string
+  username: string
+  hasCredentials: boolean
+  status: string
+  statusMessage: string
+  lastCheckedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ContainerRegistryInput {
+  slug?: string
+  name: string
+  provider: string
+  url: string
+  username?: string
+  password?: string
 }

@@ -30,6 +30,7 @@ import { AuditLogPanel } from '../components/AuditLogPanel'
 import { ProjectCdPanel } from '../components/DeploymentsPanel'
 import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
+import { ProjectPackagesPanel } from '../components/PackagesPanel'
 import { ProjectTargetsPanel } from '../components/TargetsPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { WebhooksPanel } from './Automation'
@@ -80,6 +81,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="images" leftSection={<IconBox size={16} />}>
                     Images
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="packages" leftSection={<IconBox size={16} />}>
+                    Packages
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -143,6 +149,14 @@ export function ProjectPage() {
               {!p.limited && (
                 <Tabs.Panel value="images" pt="md">
                   <ImagesPanel project={p} />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="packages" pt="md">
+                  <ProjectPackagesPanel
+                    projectSlug={p.slug}
+                    canPush={has('registry.push') || has('code.write')}
+                  />
                 </Tabs.Panel>
               )}
               {!p.limited && (

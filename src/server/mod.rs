@@ -13,6 +13,7 @@ mod gitops;
 mod identity;
 mod lfs;
 mod operations;
+mod packages;
 mod progressive;
 mod pulls;
 mod registry;
@@ -43,7 +44,7 @@ use axum::extract::{FromRequest, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use regex::Regex;
 use serde::de::DeserializeOwned;
@@ -905,6 +906,50 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/custom-resources",
             get(gitops::list_custom_resources).post(gitops::deploy_custom_resource),
         )
+        .route("/projects/{project}/packages", get(packages::list_packages))
+        .route(
+            "/projects/{project}/packages/{id}",
+            get(packages::get_package).delete(packages::delete_package),
+        )
+        .route(
+            "/projects/{project}/packages/{id}/versions/{ver}",
+            delete(packages::delete_package_version),
+        )
+        .route(
+            "/projects/{project}/packages/{id}/versions/{ver}/files/{file}",
+            get(packages::download_package_file),
+        )
+        .route("/projects/{project}/helm/lint", post(packages::helm_lint))
+        .route(
+            "/projects/{project}/helm/package",
+            post(packages::helm_package),
+        )
+        .route(
+            "/projects/{project}/container-registries",
+            get(packages::list_project_container_registries)
+                .post(packages::create_project_container_registry),
+        )
+        .route(
+            "/projects/{project}/container-registries/{id}",
+            delete(packages::delete_project_container_registry),
+        )
+        .route(
+            "/projects/{project}/container-registries/{id}/test",
+            post(packages::test_project_container_registry),
+        )
+        .route(
+            "/admin/container-registries",
+            get(packages::admin_list_container_registries)
+                .post(packages::admin_create_container_registry),
+        )
+        .route(
+            "/admin/container-registries/{id}",
+            delete(packages::admin_delete_container_registry),
+        )
+        .route(
+            "/admin/container-registries/{id}/test",
+            post(packages::admin_test_container_registry),
+        )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -924,6 +969,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v2", get(registry::root))
         .route("/v2/", get(registry::root))
         .route("/v2/{*rest}", any(registry::handle))
+        .route("/pkg/{project}/{*rest}", any(packages::dispatch))
         .fallback(ui::serve)
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Workspace hosts are a separate site: they never reach the main site's routes or its

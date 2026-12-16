@@ -18,6 +18,7 @@ mod events;
 mod gitops;
 mod identity;
 mod operations;
+mod packages;
 mod progressive;
 mod pulls;
 mod registry;
@@ -36,6 +37,7 @@ pub use events::*;
 pub use gitops::*;
 pub use identity::*;
 pub use operations::*;
+pub use packages::*;
 pub use progressive::*;
 pub use pulls::*;
 pub use registry::*;
@@ -161,6 +163,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0018_gitops_and_crds",
         include_str!("../migrations/0018_gitops_and_crds.sql"),
+    ),
+    (
+        "0019_registry_formats",
+        include_str!("../migrations/0019_registry_formats.sql"),
     ),
 ];
 

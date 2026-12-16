@@ -54,6 +54,7 @@ import { DeploymentTemplatesPanel, FreezeWindowsPanel } from '../components/Depl
 import { AdminOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { DeploymentTargetsPanel } from '../components/TargetsPanel'
+import { ContainerRegistriesPanel } from '../components/PackagesPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
 
@@ -127,6 +128,7 @@ export function AdminPage() {
                 <Tabs.Panel value="cd" pt="md">
                   <Stack gap="lg">
                     <DeploymentTargetsPanel canManage />
+                    <ContainerRegistriesPanel canManage />
                     <FreezeWindowsPanel canManage />
                     <DeploymentTemplatesPanel canManage />
                   </Stack>

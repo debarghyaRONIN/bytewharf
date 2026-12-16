@@ -530,6 +530,32 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   recursively against the installed CRD's `openAPIV3Schema` (`required` fields, types, nested objects,
   arrays) before deploying to the target cluster's custom resource collection path.
 
+## Registry formats (phase 19)
+
+- **Multi-format native protocol endpoints (`src/packages.rs`, `src/server/packages.rs`, `src/store/packages.rs`):**
+  Mounted under `/pkg/{project}/{format}/...`, authenticating with session cookies, `Bearer`/`Basic`
+  personal API tokens (`bwt_...`), or NuGet's `X-NuGet-ApiKey` header while enforcing project RBAC
+  (`Perm::Read` vs `Perm::RegistryPush | Perm::CodeWrite`) and project storage quotas:
+  - **Helm:** `GET index.yaml`, `GET charts/{file}`, and `POST api/charts`, plus `/helm/lint` and
+    `/helm/package` endpoints that validate `Chart.yaml`, `values.yaml`, and Go templates, check
+    semver dependency constraints against the project Helm repository (`409 Conflict` when missing),
+    and build deterministic `.tgz` archives via pure-Rust RFC 1952 GZIP + ustar tar (`pack_tgz`).
+  - **npm:**Scoped (`@org/pkg`) and unscoped packuments (`GET`/`PUT`) with base64 `_attachments`
+    extraction, SHA-1 `shasum`, and `sha256-...` SRI integrity hashes.
+  - **PyPI:** Multipart `twine` upload, PEP 503 name normalization (`normalize_pypi`), HTML
+    `/simple/` indices with `#sha256=` anchors, and wheel/sdist download.
+  - **Maven:** Hierarchical `group/artifact/version/file` storage with dynamic `maven-metadata.xml`
+    generation and `.sha256`/`.sha1` sidecars.
+  - **NuGet v3:** `/nuget/v3/index.json` service index, `.nupkg` push with pure-Rust ZIP `.nuspec`
+    XML parsing, and `/nuget/v3-flatcontainer/` endpoints.
+  - **Go modules (`GOPROXY`):** `@v/list`, `@v/{ver}.info`, `@v/{ver}.mod`, `@v/{ver}.zip`, and
+    `@latest`.
+  - **Generic artifacts:** Arbitrary versioned binary storage under `/generic/{name}/{ver}/{file}`.
+- **External container registry integrations (`container_registries`):** Organization and project
+  integrations for Docker Hub, GHCR, AWS ECR, Azure ACR, GCP Artifact Registry, and custom OCI v2
+  registries, with credentials encrypted in `SecretBox` under `container-registry:<id>` and
+  SSRF-safe health checks (`connectors::pinned_client` against `/v2/`).
+
 
 
 

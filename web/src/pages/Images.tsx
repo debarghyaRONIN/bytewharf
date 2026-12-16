@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { api, type ImageSummary, type ProjectWithRole } from '../api'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
+import { ContainerRegistriesPanel } from '../components/PackagesPanel'
 import { timeAgo } from './RepoPage'
 
 export function formatBytes(n: number) {
@@ -59,6 +60,10 @@ export function ImagesPanel({ project }: { project: ProjectWithRole }) {
                 </Stack>
               </>
             )}
+            <ContainerRegistriesPanel
+              projectSlug={project.slug}
+              canManage={project.permissions.includes('registry.push')}
+            />
           </Stack>
         )
       }}
