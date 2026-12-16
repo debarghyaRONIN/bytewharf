@@ -760,6 +760,23 @@ resilience testing with strict safety guardrails:
   firing alerts (`correlate_incident_signals`), tracks MTTR on resolution, and supports health-checked
   Prometheus/Datadog/Grafana/PagerDuty/Opsgenie integrations.
 
+## Developer portal (phase 29)
+
+`src/portal.rs`, `src/server/portal.rs`, `src/store/portal.rs`, migration `0029`. Internal
+developer portal unifies service ownership, self-service templates, and engineering standards:
+
+- **Software & service catalog (`catalog_entities`, `catalog_dependencies`):** Registers services,
+  APIs, websites, libraries, databases, and queues with owner teams, lifecycle/tier metadata,
+  TechDocs Markdown, searchable discovery (`?q=&kind=&tier=&ownerTeam=`), and cycle-aware upstream/
+  downstream dependency impact mapping (`analyze_dependency_graph`).
+- **Golden Path & self-service workflows (`portal_templates`, `portal_workflow_runs`):**
+  Parameterized service, infrastructure, and deployment blueprints render pipeline YAML and README
+  scaffolding (`render_golden_path`) while auto-registering newly provisioned catalog entities.
+- **Service scorecards, standards & DX analytics (`portal_scorecard_rules`,
+  `portal_scorecard_evals`, `portal_onboarding_tasks`):** Evaluates ownership, docs, endpoints,
+  linked repos, live SLO presence, and open critical/high security findings (`gold`/`silver`/
+  `bronze`), tracks onboarding checklists, and computes platform engineering productivity metrics.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

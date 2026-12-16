@@ -37,6 +37,7 @@ import { DbDevOpsPanel } from '../components/DbDevOpsPanel'
 import { FeatureFlagsPanel } from '../components/FeatureFlagsPanel'
 import { ChaosPanel } from '../components/ChaosPanel'
 import { ObservabilityPanel } from '../components/ObservabilityPanel'
+import { PortalPanel } from '../components/PortalPanel'
 import { TestingPanel } from '../components/TestingPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
@@ -140,6 +141,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="observability" leftSection={<IconGauge size={16} />}>
                     Observability
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="portal" leftSection={<IconBook2 size={16} />}>
+                    Portal
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -285,6 +291,14 @@ export function ProjectPage() {
                     projectSlug={p.slug}
                     canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
                     canManage={has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="portal" pt="md">
+                  <PortalPanel
+                    projectSlug={p.slug}
+                    canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
                   />
                 </Tabs.Panel>
               )}

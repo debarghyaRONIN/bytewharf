@@ -19,6 +19,7 @@ mod lfs;
 mod observability;
 mod operations;
 mod packages;
+mod portal;
 mod progressive;
 mod pulls;
 mod ratelimit;
@@ -1555,6 +1556,55 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/observability/incidents/{id}/correlate",
             post(observability::correlate_incident),
+        )
+        // Developer portal (Phase 29)
+        .route(
+            "/projects/{project}/portal/analytics",
+            get(portal::analytics),
+        )
+        .route(
+            "/projects/{project}/portal/catalog",
+            get(portal::list_catalog).post(portal::create_entity),
+        )
+        .route(
+            "/projects/{project}/portal/catalog/{id}",
+            get(portal::get_entity).delete(portal::delete_entity),
+        )
+        .route(
+            "/projects/{project}/portal/catalog/{id}/docs",
+            axum::routing::put(portal::update_entity_docs),
+        )
+        .route(
+            "/projects/{project}/portal/catalog/{id}/dependencies",
+            get(portal::list_dependencies).post(portal::add_dependency),
+        )
+        .route(
+            "/projects/{project}/portal/catalog/{id}/scorecard",
+            post(portal::evaluate_entity_scorecard),
+        )
+        .route(
+            "/projects/{project}/portal/templates",
+            get(portal::list_templates).post(portal::create_template),
+        )
+        .route(
+            "/projects/{project}/portal/templates/{id}/execute",
+            post(portal::execute_template),
+        )
+        .route(
+            "/projects/{project}/portal/workflows",
+            get(portal::list_workflows),
+        )
+        .route(
+            "/projects/{project}/portal/scorecard-rules",
+            get(portal::list_scorecard_rules).post(portal::create_scorecard_rule),
+        )
+        .route(
+            "/projects/{project}/portal/onboarding",
+            get(portal::list_onboarding).post(portal::create_onboarding),
+        )
+        .route(
+            "/projects/{project}/portal/onboarding/{id}",
+            patch(portal::update_onboarding),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

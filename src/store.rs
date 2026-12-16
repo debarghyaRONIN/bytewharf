@@ -24,6 +24,7 @@ mod identity;
 mod observability;
 mod operations;
 mod packages;
+mod portal;
 mod progressive;
 mod pulls;
 mod registry;
@@ -52,6 +53,7 @@ pub use identity::*;
 pub use observability::*;
 pub use operations::*;
 pub use packages::*;
+pub use portal::*;
 pub use progressive::*;
 pub use pulls::*;
 pub use registry::*;
@@ -215,6 +217,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0028_observability",
         include_str!("../migrations/0028_observability.sql"),
+    ),
+    (
+        "0029_developer_portal",
+        include_str!("../migrations/0029_developer_portal.sql"),
     ),
 ];
 

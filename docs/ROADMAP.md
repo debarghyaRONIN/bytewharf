@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 344 done, 4 partly done, 137 planned, of 485.
+Status: 361 done, 4 partly done, 120 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -44,7 +44,7 @@ against the real services needs accounts there.
 | 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | done |
 | 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | done |
 | 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | done |
-| 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | planned |
+| 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | done |
 | 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | planned |
 | 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | planned |
 | 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | planned |
@@ -467,23 +467,23 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 339 | Developer portal | 29 | planned |
-| 340 | Software catalog | 29 | planned |
-| 341 | Service catalog | 29 | planned |
-| 342 | Service ownership management | 29 | planned |
-| 343 | Service dependency mapping | 29 | planned |
-| 344 | Service discovery | 29 | planned |
-| 345 | Service templates | 29 | planned |
-| 346 | Golden path templates | 29 | planned |
-| 347 | Self-service infrastructure provisioning | 29 | planned |
-| 348 | Self-service deployment workflows | 29 | planned |
-| 349 | Developer onboarding | 29 | planned |
-| 350 | Developer documentation | 29 | planned |
-| 351 | Service scorecards | 29 | planned |
-| 352 | Engineering standards enforcement | 29 | planned |
-| 353 | Developer productivity metrics | 29 | planned |
-| 354 | Developer experience analytics | 29 | planned |
-| 355 | Platform engineering workflows | 29 | planned |
+| 339 | Developer portal | 29 | done |
+| 340 | Software catalog | 29 | done |
+| 341 | Service catalog | 29 | done |
+| 342 | Service ownership management | 29 | done |
+| 343 | Service dependency mapping | 29 | done |
+| 344 | Service discovery | 29 | done |
+| 345 | Service templates | 29 | done |
+| 346 | Golden path templates | 29 | done |
+| 347 | Self-service infrastructure provisioning | 29 | done |
+| 348 | Self-service deployment workflows | 29 | done |
+| 349 | Developer onboarding | 29 | done |
+| 350 | Developer documentation | 29 | done |
+| 351 | Service scorecards | 29 | done |
+| 352 | Engineering standards enforcement | 29 | done |
+| 353 | Developer productivity metrics | 29 | done |
+| 354 | Developer experience analytics | 29 | done |
+| 355 | Platform engineering workflows | 29 | done |
 
 ### 16. Cloud and AI cost management
 

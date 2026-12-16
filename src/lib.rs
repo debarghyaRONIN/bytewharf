@@ -16,6 +16,7 @@ pub mod junit;
 pub mod observability;
 pub mod packages;
 pub mod pipeline;
+pub mod portal;
 pub mod protection;
 pub mod registry;
 pub mod runner;

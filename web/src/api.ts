@@ -2723,6 +2723,34 @@ export const api = {
   ) => request<ObsIncident>('POST', `/projects/${enc(project)}/observability/incidents`, body),
   updateObsIncident: (project: string, id: number, status: string, summary?: string) =>
     request<ObsIncident>('PATCH', `/projects/${enc(project)}/observability/incidents/${id}`, { status, summary }),
+  portalAnalytics: (project: string) =>
+    request<PortalAnalytics>('GET', `/projects/${enc(project)}/portal/analytics`),
+  portalCatalog: (project: string, q?: string) =>
+    request<CatalogEntity[]>('GET', `/projects/${enc(project)}/portal/catalog${q ? `?q=${enc(q)}` : ''}`),
+  createCatalogEntity: (
+    project: string,
+    body: { slug: string; name: string; kind: string; ownerTeam?: string; tier?: string; description?: string; endpointUrl?: string; docsMarkdown?: string },
+  ) => request<CatalogEntity>('POST', `/projects/${enc(project)}/portal/catalog`, body),
+  addCatalogDependency: (project: string, sourceId: number, targetEntityId: number, relation: string) =>
+    request<unknown>('POST', `/projects/${enc(project)}/portal/catalog/${sourceId}/dependencies`, { targetEntityId, relation }),
+  evaluateScorecard: (project: string, entityId: number) =>
+    request<ScorecardEval>('POST', `/projects/${enc(project)}/portal/catalog/${entityId}/scorecard`, {}),
+  portalTemplates: (project: string) =>
+    request<PortalTemplate[]>('GET', `/projects/${enc(project)}/portal/templates`),
+  createPortalTemplate: (
+    project: string,
+    body: { slug: string; name: string; category: string; description?: string; isGoldenPath?: boolean; blueprint?: Record<string, unknown> },
+  ) => request<PortalTemplate>('POST', `/projects/${enc(project)}/portal/templates`, body),
+  executePortalTemplate: (project: string, id: number, params: Record<string, unknown>) =>
+    request<{ workflow: PortalWorkflowRun; entity?: CatalogEntity }>('POST', `/projects/${enc(project)}/portal/templates/${id}/execute`, { params, registerEntity: true }),
+  portalWorkflows: (project: string) =>
+    request<PortalWorkflowRun[]>('GET', `/projects/${enc(project)}/portal/workflows`),
+  portalOnboarding: (project: string) =>
+    request<OnboardingTask[]>('GET', `/projects/${enc(project)}/portal/onboarding`),
+  createOnboardingTask: (project: string, title: string, category?: string) =>
+    request<OnboardingTask>('POST', `/projects/${enc(project)}/portal/onboarding`, { title, category }),
+  toggleOnboardingTask: (project: string, id: number, completed: boolean) =>
+    request<OnboardingTask>('PATCH', `/projects/${enc(project)}/portal/onboarding/${id}`, { completed }),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3666,4 +3694,68 @@ export interface ObsIncident {
   triggeredAt: number
   resolvedAt: number | null
   mttrMs: number | null
+}
+
+export interface PortalAnalytics {
+  totalEntities: number
+  tier1Entities: number
+  dependenciesCount: number
+  goldenPathTemplates: number
+  selfServiceRuns: number
+  avgWorkflowDurationMs: number
+  avgScorecardPct: number
+  standardsCompliancePct: number
+  onboardingCompleted: number
+  onboardingTotal: number
+}
+
+export interface CatalogEntity {
+  id: number
+  slug: string
+  name: string
+  kind: string
+  description: string
+  ownerTeam: string
+  lifecycle: string
+  tier: string
+  endpointUrl: string
+  docsMarkdown: string
+  healthStatus: string
+  updatedAt: number
+}
+
+export interface PortalTemplate {
+  id: number
+  slug: string
+  name: string
+  category: string
+  description: string
+  isGoldenPath: boolean
+}
+
+export interface PortalWorkflowRun {
+  id: number
+  templateId: number
+  entityId: number | null
+  kind: string
+  status: string
+  output: Record<string, unknown>
+  durationMs: number
+}
+
+export interface ScorecardEval {
+  id: number
+  entityId: number
+  scorePct: number
+  level: string
+  standardsPassed: boolean
+  results: { rule: string; category: string; passed: boolean; required: boolean; weight: number }[]
+}
+
+export interface OnboardingTask {
+  id: number
+  title: string
+  category: string
+  description: string
+  completed: boolean
 }
