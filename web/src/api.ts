@@ -1185,6 +1185,85 @@ export interface MultiDeployResponse {
   }[]
 }
 
+export interface RolloutStep {
+  weight: number
+  label: string
+  pauseApproval: boolean
+}
+
+export interface HealthCheckSpec {
+  name: string
+  kind: 'http_health' | 'kubernetes_rollout'
+  url: string
+  expectedStatus: number
+  maxLatencyMs: number
+  namespace: string
+  workload: string
+}
+
+export interface MetricRuleSpec {
+  name: string
+  url: string
+  jsonKey: string
+  maxThreshold: number | null
+  minThreshold: number | null
+  unit: string
+}
+
+export interface RolloutStrategy {
+  id: number
+  projectId: number
+  slug: string
+  name: string
+  kind: 'canary' | 'blue_green' | 'rolling'
+  description: string
+  steps: RolloutStep[]
+  healthChecks: HealthCheckSpec[]
+  metricsRules: MetricRuleSpec[]
+  autoRollback: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface DeploymentVerification {
+  id: number
+  rolloutId: number
+  stepIndex: number
+  checkName: string
+  checkKind: string
+  status: 'pass' | 'fail'
+  value: number
+  threshold: number
+  unit: string
+  latencyMs: number
+  details: string
+  checkedAt: number
+}
+
+export interface RolloutView {
+  id: number
+  projectId: number
+  deploymentId: number
+  environmentId: number
+  targetId: number | null
+  strategyId: number | null
+  strategyKind: 'canary' | 'blue_green' | 'rolling'
+  releaseRef: string
+  status: string
+  currentStep: number
+  totalSteps: number
+  currentWeight: number
+  activeSlot: string
+  candidateSlot: string
+  steps: RolloutStep[]
+  autoRollback: boolean
+  summary: string
+  startedAt: number
+  updatedAt: number
+  finishedAt: number | null
+  verifications?: DeploymentVerification[]
+}
+
 export interface ProjectOverrides {
   defaultBranch?: string | null
   workspacesEnabled?: boolean | null
@@ -1821,4 +1900,48 @@ export const api = {
     request<MultiDeployResponse>('POST', `/projects/${enc(project)}/kube-manifests/${id}/apply`, { targetIds }),
   deleteKubeManifest: (project: string, id: number) =>
     request<void>('DELETE', `/projects/${enc(project)}/kube-manifests/${id}`),
+
+  rolloutStrategies: (project: string) =>
+    request<RolloutStrategy[]>('GET', `/projects/${enc(project)}/rollout-strategies`),
+  createRolloutStrategy: (
+    project: string,
+    body: {
+      name: string
+      kind: 'canary' | 'blue_green' | 'rolling'
+      description: string
+      steps?: RolloutStep[]
+      healthChecks?: HealthCheckSpec[]
+      metricsRules?: MetricRuleSpec[]
+      autoRollback: boolean
+    },
+  ) => request<RolloutStrategy>('POST', `/projects/${enc(project)}/rollout-strategies`, body),
+  deleteRolloutStrategy: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/rollout-strategies/${id}`),
+
+  rollouts: (project: string) => request<RolloutView[]>('GET', `/projects/${enc(project)}/rollouts`),
+  getRollout: (project: string, id: number) =>
+    request<RolloutView>('GET', `/projects/${enc(project)}/rollouts/${id}`),
+  createRollout: (
+    project: string,
+    body: {
+      environment: string
+      strategyKind: 'canary' | 'blue_green' | 'rolling'
+      strategyId?: number | null
+      targetId?: number | null
+      releaseRef: string
+      autoRollback: boolean
+      healthChecks?: HealthCheckSpec[]
+      metricsRules?: MetricRuleSpec[]
+      summary?: string
+      verifyImmediately?: boolean
+    },
+  ) => request<RolloutView>('POST', `/projects/${enc(project)}/rollouts`, body),
+  verifyRollout: (project: string, id: number) =>
+    request<RolloutView & { allPassed: boolean }>('POST', `/projects/${enc(project)}/rollouts/${id}/verify`, {}),
+  advanceRollout: (project: string, id: number) =>
+    request<RolloutView>('POST', `/projects/${enc(project)}/rollouts/${id}/advance`, {}),
+  pauseRollout: (project: string, id: number) =>
+    request<RolloutView>('POST', `/projects/${enc(project)}/rollouts/${id}/pause`, {}),
+  rollbackRollout: (project: string, id: number) =>
+    request<RolloutView>('POST', `/projects/${enc(project)}/rollouts/${id}/rollback`, {}),
 }

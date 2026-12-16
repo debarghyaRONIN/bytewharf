@@ -496,5 +496,23 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   names, container definitions, and service ports before persisting or applying resources via the
   Kubernetes REST API across one or multiple clusters.
 
+## Progressive delivery (phase 17)
+
+- **Rollout strategies and state machine (`src/server/progressive.rs`, `src/store/progressive.rs`):**
+  Supports reusable and ad-hoc **canary** (`10% -> 25% -> 50% -> 100%`), **blue-green**
+  (`preview -> slot swap`), and **rolling** (`33% -> 66% -> 100%`) rollouts linked to tracked CD
+  `deployments`. Blue-green rollouts automatically alternate `activeSlot` / `candidateSlot` (`blue`
+  <-> `green`) per environment upon promotion.
+- **Verification gates and metrics (`deployment_verifications`):** Before advancing any rollout
+  step, `verify_rollout` runs configured **HTTP health probes**, **Kubernetes workload readiness
+  checks** (querying `/apis/apps/v1/namespaces/{ns}/deployments/{workload}/status` against a
+  registered Kubernetes target), and **HTTP JSON metric threshold rules** (`minThreshold` /
+  `maxThreshold`), persisting each measured sample and latency.
+- **Automated rollback:** When any verification health check, Kubernetes readiness probe, or
+  metric threshold fails on a rollout with `autoRollback` enabled, the rollout immediately rolls
+  back (`status = "rolled_back"`, traffic weight reset to `0%`, previous active slot preserved),
+  marks the linked deployment `rolled_back`, and emits an `auto_rolled_back` deployment webhook.
+
+
 
 

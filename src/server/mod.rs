@@ -12,6 +12,7 @@ mod git;
 mod identity;
 mod lfs;
 mod operations;
+mod progressive;
 mod pulls;
 mod registry;
 mod review;
@@ -821,6 +822,38 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/kube-manifests/{id}/apply",
             post(targets::apply_manifest),
+        )
+        .route(
+            "/projects/{project}/rollout-strategies",
+            get(progressive::list_strategies).post(progressive::create_strategy),
+        )
+        .route(
+            "/projects/{project}/rollout-strategies/{id}",
+            axum::routing::delete(progressive::delete_strategy),
+        )
+        .route(
+            "/projects/{project}/rollouts",
+            get(progressive::list_rollouts).post(progressive::create_rollout),
+        )
+        .route(
+            "/projects/{project}/rollouts/{id}",
+            get(progressive::get_rollout),
+        )
+        .route(
+            "/projects/{project}/rollouts/{id}/verify",
+            post(progressive::verify_rollout),
+        )
+        .route(
+            "/projects/{project}/rollouts/{id}/advance",
+            post(progressive::advance_rollout),
+        )
+        .route(
+            "/projects/{project}/rollouts/{id}/pause",
+            post(progressive::pause_rollout),
+        )
+        .route(
+            "/projects/{project}/rollouts/{id}/rollback",
+            post(progressive::rollback_rollout),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

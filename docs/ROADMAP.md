@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 166 done, 4 partly done, 315 planned, of 485.
+Status: 175 done, 4 partly done, 306 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -32,7 +32,7 @@ against the real services needs accounts there.
 | 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | done |
 | 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | done |
 | 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | done |
-| 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | planned |
+| 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | done |
 | 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | planned |
 | 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | planned |
 | 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | planned |
@@ -136,15 +136,15 @@ against the real services needs accounts there.
 | 65 | SSH deployments | 16 | done |
 | 66 | Cloud deployments | 16 | done |
 | 67 | Helm deployments | 16 | done |
-| 68 | Blue-green deployments | 17 | planned |
-| 69 | Canary deployments | 17 | planned |
-| 70 | Rolling deployments | 17 | planned |
+| 68 | Blue-green deployments | 17 | done |
+| 69 | Canary deployments | 17 | done |
+| 70 | Rolling deployments | 17 | done |
 | 71 | Basic deployments | 15 | done |
-| 72 | Progressive delivery | 17 | planned |
+| 72 | Progressive delivery | 17 | done |
 | 73 | Deployment approvals | 15 | done |
-| 74 | Deployment verification | 17 | planned |
-| 75 | Deployment health checks | 17 | planned |
-| 76 | Automated rollback | 17 | planned |
+| 74 | Deployment verification | 17 | done |
+| 75 | Deployment health checks | 17 | done |
+| 76 | Automated rollback | 17 | done |
 | 77 | Manual rollback | 15 | done |
 | 78 | Deployment history | 15 | done |
 | 79 | Deployment tracking | 15 | done |
@@ -222,7 +222,7 @@ against the real services needs accounts there.
 | 141 | Kubernetes manifest validation | 16 | done |
 | 142 | Kubernetes manifest remediation | 18 | planned |
 | 143 | Kubernetes cluster management | 16 | done |
-| 144 | Kubernetes deployment verification | 17 | planned |
+| 144 | Kubernetes deployment verification | 17 | done |
 
 ### 6. Workspaces (cloud development environments)
 
@@ -457,7 +457,7 @@ against the real services needs accounts there.
 | 331 | Service-level indicators (SLIs) | 28 | planned |
 | 332 | Service-level agreements (SLAs) | 28 | planned |
 | 333 | Reliability dashboards | 28 | planned |
-| 334 | Deployment verification metrics | 17 | planned |
+| 334 | Deployment verification metrics | 17 | done |
 | 335 | Failure rate monitoring | 28 | planned |
 | 336 | Mean Time to Recovery (MTTR) tracking | 28 | planned |
 | 337 | Incident correlation | 28 | planned |

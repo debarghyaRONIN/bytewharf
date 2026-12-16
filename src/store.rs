@@ -17,6 +17,7 @@ mod connectors;
 mod events;
 mod identity;
 mod operations;
+mod progressive;
 mod pulls;
 mod registry;
 mod review;
@@ -33,6 +34,7 @@ pub use connectors::*;
 pub use events::*;
 pub use identity::*;
 pub use operations::*;
+pub use progressive::*;
 pub use pulls::*;
 pub use registry::*;
 pub use review::*;
@@ -149,6 +151,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0016_deployment_targets",
         include_str!("../migrations/0016_deployment_targets.sql"),
+    ),
+    (
+        "0017_progressive_delivery",
+        include_str!("../migrations/0017_progressive_delivery.sql"),
     ),
 ];
 

@@ -20,6 +20,7 @@ import {
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
+  IconActivity,
   IconArrowForward,
   IconCheck,
   IconPlayerPlay,
@@ -33,7 +34,13 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 
-import { api, type DeploymentView, type EnvironmentView, type PipelineStage } from '../api'
+import {
+  api,
+  type DeploymentView,
+  type EnvironmentView,
+  type PipelineStage,
+  type RolloutView,
+} from '../api'
 import { PageState } from './PageState'
 
 const depColor: Record<string, string> = {
@@ -77,6 +84,9 @@ export function ProjectCdPanel({
         <Tabs.Tab value="deployments" leftSection={<IconPlayerPlay size={16} />}>
           Deployments &amp; History
         </Tabs.Tab>
+        <Tabs.Tab value="rollouts" leftSection={<IconActivity size={16} />}>
+          Progressive Rollouts
+        </Tabs.Tab>
         <Tabs.Tab value="environments" leftSection={<IconShieldLock size={16} />}>
           Environments &amp; Groups
         </Tabs.Tab>
@@ -94,6 +104,9 @@ export function ProjectCdPanel({
           canDeploy={canDeploy}
           canApprove={canApprove}
         />
+      </Tabs.Panel>
+      <Tabs.Panel value="rollouts" pt="md">
+        <RolloutsSection projectSlug={projectSlug} canDeploy={canDeploy} />
       </Tabs.Panel>
       <Tabs.Panel value="environments" pt="md">
         <EnvironmentsSection projectSlug={projectSlug} canManage={canManage} />
@@ -393,6 +406,7 @@ function DeploymentsHistorySection({
     </Stack>
   )
 }
+
 
 function EnvironmentsSection({
   projectSlug,
@@ -914,6 +928,7 @@ export function FreezeWindowsPanel({
   )
 }
 
+
 export function DeploymentTemplatesPanel({
   projectSlug,
   canManage,
@@ -1021,6 +1036,258 @@ export function DeploymentTemplatesPanel({
                           <IconTrash size={14} />
                         </Button>
                       )}
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          )
+        }
+      </PageState>
+    </Stack>
+  )
+}
+
+function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canDeploy: boolean }) {
+  const qc = useQueryClient()
+  const rollouts = useQuery({ queryKey: ['rollouts', projectSlug], queryFn: () => api.rollouts(projectSlug) })
+  const envs = useQuery({ queryKey: ['cd-envs', projectSlug], queryFn: () => api.environments(projectSlug) })
+
+  const [creating, setCreating] = useState(false)
+  const [envSlug, setEnvSlug] = useState('')
+  const [kind, setKind] = useState<'canary' | 'blue_green' | 'rolling'>('canary')
+  const [releaseRef, setReleaseRef] = useState('main')
+  const [healthUrl, setHealthUrl] = useState('')
+  const [autoRollback, setAutoRollback] = useState(true)
+  const [inspecting, setInspecting] = useState<RolloutView | null>(null)
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ['rollouts', projectSlug] })
+  const onError = (e: Error) => notifications.show({ color: 'red', message: e.message })
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.createRollout(projectSlug, {
+        environment: envSlug,
+        strategyKind: kind,
+        releaseRef,
+        autoRollback,
+        healthChecks: healthUrl.trim()
+          ? [
+              {
+                name: 'http-health',
+                kind: 'http_health',
+                url: healthUrl.trim(),
+                expectedStatus: 200,
+                maxLatencyMs: 5000,
+                namespace: '',
+                workload: '',
+              },
+            ]
+          : [],
+      }),
+    onSuccess: () => {
+      setCreating(false)
+      refresh()
+      notifications.show({ color: 'teal', message: 'Progressive rollout started' })
+    },
+    onError,
+  })
+
+  const verify = useMutation({
+    mutationFn: (id: number) => api.verifyRollout(projectSlug, id),
+    onSuccess: (r) => {
+      refresh()
+      setInspecting(r)
+      notifications.show({
+        color: r.allPassed ? 'teal' : 'orange',
+        message: r.allPassed ? 'Verification checks passed' : `Verification failed (${r.status})`,
+      })
+    },
+    onError,
+  })
+
+  const advance = useMutation({
+    mutationFn: (id: number) => api.advanceRollout(projectSlug, id),
+    onSuccess: (r) => {
+      refresh()
+      setInspecting(r)
+      notifications.show({
+        color: r.status === 'promoted' ? 'teal' : r.status === 'rolled_back' ? 'orange' : 'blue',
+        message: `Rollout ${r.status} (weight ${r.currentWeight}%)`,
+      })
+    },
+    onError,
+  })
+
+  const rollback = useMutation({
+    mutationFn: (id: number) => api.rollbackRollout(projectSlug, id),
+    onSuccess: (r) => {
+      refresh()
+      setInspecting(r)
+      notifications.show({ color: 'orange', message: 'Rollout rolled back' })
+    },
+    onError,
+  })
+
+  const envOptions = (envs.data ?? []).map((e) => ({ value: e.slug, label: `${e.name} (${e.slug})` }))
+
+  return (
+    <Stack>
+      {canDeploy && (
+        <Group justify="flex-end">
+          <Button
+            leftSection={<IconPlus size={16} />}
+            disabled={envOptions.length === 0}
+            onClick={() => {
+              setEnvSlug(envOptions[0]?.value ?? '')
+              setCreating(true)
+            }}
+          >
+            Start progressive rollout
+          </Button>
+        </Group>
+      )}
+
+      <Modal opened={creating} onClose={() => setCreating(false)} title="Start progressive rollout">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            create.mutate()
+          }}
+        >
+          <Stack>
+            <Select label="Environment" data={envOptions} value={envSlug} onChange={(v) => v && setEnvSlug(v)} required />
+            <Select
+              label="Strategy"
+              data={[
+                { value: 'canary', label: 'Canary (10% -> 25% -> 50% -> 100%)' },
+                { value: 'blue_green', label: 'Blue-Green (Preview -> Slot Swap)' },
+                { value: 'rolling', label: 'Rolling (33% -> 66% -> 100%)' },
+              ]}
+              value={kind}
+              onChange={(v) => v && setKind(v as 'canary' | 'blue_green' | 'rolling')}
+            />
+            <TextInput label="Release ref" value={releaseRef} onChange={(e) => setReleaseRef(e.currentTarget.value)} required />
+            <TextInput label="Health check URL (optional)" placeholder="https://staging.example.com/healthz" value={healthUrl} onChange={(e) => setHealthUrl(e.currentTarget.value)} />
+            <Checkbox label="Automated rollback on verification failure" checked={autoRollback} onChange={(e) => setAutoRollback(e.currentTarget.checked)} />
+            <Group justify="flex-end">
+              <Button type="submit" loading={create.isPending}>
+                Start rollout
+              </Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+
+      <Modal
+        opened={inspecting !== null}
+        onClose={() => setInspecting(null)}
+        title={inspecting ? `Rollout #${inspecting.id} (${inspecting.strategyKind})` : ''}
+        size="lg"
+      >
+        {inspecting && (
+          <Stack>
+            <Text size="sm">
+              Status: <Badge>{inspecting.status}</Badge> · Weight: {inspecting.currentWeight}% · Step{' '}
+              {inspecting.currentStep + 1}/{inspecting.totalSteps}
+              {inspecting.activeSlot ? ` · Active slot: ${inspecting.activeSlot}` : ''}
+            </Text>
+            <Table withTableBorder>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Check</Table.Th>
+                  <Table.Th>Kind</Table.Th>
+                  <Table.Th>Status</Table.Th>
+                  <Table.Th>Value</Table.Th>
+                  <Table.Th>Details</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {(inspecting.verifications ?? []).map((v) => (
+                  <Table.Tr key={v.id}>
+                    <Table.Td>{v.checkName}</Table.Td>
+                    <Table.Td>{v.checkKind}</Table.Td>
+                    <Table.Td>
+                      <Badge color={v.status === 'pass' ? 'teal' : 'red'}>{v.status}</Badge>
+                    </Table.Td>
+                    <Table.Td>
+                      {v.value} {v.unit}
+                    </Table.Td>
+                    <Table.Td>{v.details}</Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Stack>
+        )}
+      </Modal>
+
+      <PageState query={rollouts}>
+        {(rows) =>
+          rows.length === 0 ? (
+            <Alert color="gray">No progressive rollouts started yet.</Alert>
+          ) : (
+            <Table withTableBorder>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>ID</Table.Th>
+                  <Table.Th>Strategy</Table.Th>
+                  <Table.Th>Ref</Table.Th>
+                  <Table.Th>Traffic / Step</Table.Th>
+                  <Table.Th>Status</Table.Th>
+                  <Table.Th />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {rows.map((r) => (
+                  <Table.Tr key={r.id}>
+                    <Table.Td fw={600}>#{r.id}</Table.Td>
+                    <Table.Td>{r.strategyKind}</Table.Td>
+                    <Table.Td>
+                      <Code>{r.releaseRef}</Code>
+                    </Table.Td>
+                    <Table.Td>
+                      {r.currentWeight}% (step {r.currentStep + 1}/{r.totalSteps})
+                      {r.activeSlot ? ` [${r.activeSlot}]` : ''}
+                    </Table.Td>
+                    <Table.Td>
+                      <Badge
+                        color={
+                          r.status === 'promoted'
+                            ? 'teal'
+                            : r.status === 'rolled_back'
+                              ? 'orange'
+                              : r.status === 'failed'
+                                ? 'red'
+                                : 'blue'
+                        }
+                      >
+                        {r.status}
+                      </Badge>
+                    </Table.Td>
+                    <Table.Td>
+                      <Group gap="xs" justify="flex-end">
+                        <Button
+                          size="xs"
+                          variant="light"
+                          onClick={async () => setInspecting(await api.getRollout(projectSlug, r.id))}
+                        >
+                          Checks
+                        </Button>
+                        {canDeploy && ['running', 'paused', 'verifying'].includes(r.status) && (
+                          <>
+                            <Button size="xs" variant="light" onClick={() => verify.mutate(r.id)}>
+                              Verify
+                            </Button>
+                            <Button size="xs" color="teal" onClick={() => advance.mutate(r.id)}>
+                              Advance
+                            </Button>
+                            <Button size="xs" color="orange" variant="subtle" onClick={() => rollback.mutate(r.id)}>
+                              Rollback
+                            </Button>
+                          </>
+                        )}
+                      </Group>
                     </Table.Td>
                   </Table.Tr>
                 ))}

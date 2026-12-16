@@ -31,7 +31,10 @@ fn target_ctx(id: i64) -> String {
     format!("deployment-target:{id}")
 }
 
-async fn load_target_creds(state: &AppState, target_id: i64) -> ApiResult<TargetCredentials> {
+pub(super) async fn load_target_creds(
+    state: &AppState,
+    target_id: i64,
+) -> ApiResult<TargetCredentials> {
     let cipher = state.store.target_credentials(target_id).await?;
     if cipher.is_empty() {
         return Ok(TargetCredentials::default());
