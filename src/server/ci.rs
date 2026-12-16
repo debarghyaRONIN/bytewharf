@@ -1377,6 +1377,10 @@ pub async fn maintenance(state: AppState) {
             super::builds::upkeep(&state).await;
         }
         ticks += 1;
+        // Queued jobs should not wait long for an autoscaled runner: evaluate every tick.
+        if let Err(e) = super::completions::run_runner_autoscaler_cycle(&state, None).await {
+            tracing::error!("runner autoscaler cycle: {e}");
+        }
         match state
             .store
             .expire_stale_jobs(now_millis() - RUNNER_SILENCE_LIMIT_MS)

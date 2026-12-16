@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use bytewharf::config::Config;
-use bytewharf::server::{AppState, router};
+use bytewharf::server::{AppState, pipeline_maintenance, router};
 use bytewharf::store::Store;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -31,6 +31,8 @@ async fn start() -> Env {
     config.runner_binary = Some(RUNNER.into());
     let store = Store::open(&config.database_path()).unwrap();
     let state = AppState::new(config, store).unwrap();
+    // The background loop that runs the autoscaler, as `bytewharf` runs it.
+    tokio::spawn(pipeline_maintenance(state.clone()));
     let app = router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Env { url, dir }
@@ -372,6 +374,13 @@ async fn host_runner_and_builtin_autoscaler() {
     steps:
       - name: nightly
         run: echo "ran on an autoscaled runner"
+  report:
+    executor: shell
+    runs_on: [burst]
+    needs: [nightly]
+    steps:
+      - name: report
+        run: echo "second job, second runner"
 "#,
     )
     .await;
@@ -391,19 +400,24 @@ async fn host_runner_and_builtin_autoscaler() {
         })),
     )
     .await;
-    let tick = env
-        .ok(
-            &alice,
-            "POST",
-            "/api/v1/admin/runners/autoscaler/tick",
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(tick["provisioned"].as_array().unwrap().len(), 1, "{tick}");
+    // No manual tick: the server's background loop notices both queued jobs in turn, each
+    // after the previous one-job runner has exited.
     let run = env.wait_run(&alice, base, 2).await;
     assert_eq!(run["status"], "success", "{run}");
     let log = env.step_log(&alice, base, &run, "nightly").await;
     assert!(log.contains("ran on an autoscaled runner"), "{log}");
+    let log = env.step_log(&alice, base, &run, "report").await;
+    assert!(log.contains("second job, second runner"), "{log}");
+    let overview = env
+        .ok(&alice, "GET", "/api/v1/admin/runners/autoscaler", None)
+        .await;
+    let ups = overview["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "scale_up")
+        .count();
+    assert!(ups >= 2, "{overview}");
 
     // The ephemeral runner exits after its job; the next cycle retires it.
     let mut retired = false;

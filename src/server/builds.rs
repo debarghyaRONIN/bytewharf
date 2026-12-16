@@ -1381,7 +1381,4 @@ pub async fn upkeep(state: &AppState) {
         let _ = tokio::fs::remove_file(p).await;
     }
     super::operations::run_retention_sweep(state).await;
-    if let Err(e) = super::completions::run_runner_autoscaler_cycle(state, None).await {
-        tracing::error!("runner autoscaler cycle: {e}");
-    }
 }
