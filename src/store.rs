@@ -36,6 +36,7 @@ mod registry;
 mod registry_ops;
 mod releases;
 mod review;
+mod scale;
 mod scanners;
 mod sources;
 mod supply_chain;
@@ -71,6 +72,7 @@ pub use registry::*;
 pub use registry_ops::*;
 pub use releases::*;
 pub use review::*;
+pub use scale::*;
 pub use scanners::*;
 pub use sources::*;
 pub use supply_chain::*;
@@ -257,6 +259,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0035_ai_delivery",
         include_str!("../migrations/0035_ai_delivery.sql"),
+    ),
+    (
+        "0036_scale_resilience",
+        include_str!("../migrations/0036_scale_resilience.sql"),
     ),
 ];
 

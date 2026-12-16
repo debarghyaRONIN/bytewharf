@@ -61,6 +61,7 @@ import { ScannerIntegrationsPanel } from '../components/SecurityPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
 import { AdvisoriesPanel } from '../components/SupplyChainPanel'
+import { ScalePanel } from '../components/ScalePanel'
 
 export function AdminPage() {
   const me = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -78,6 +79,7 @@ export function AdminPage() {
     has('org.settings.manage') && { value: 'cd', label: 'Delivery governance', icon: <IconRocket size={16} /> },
     has('org.settings.manage') && { value: 'advisories', label: 'Advisories', icon: <IconBug size={16} /> },
     has('org.settings.manage') && { value: 'operations', label: 'Operations', icon: <IconGauge size={16} /> },
+    has('org.settings.manage') && { value: 'scale', label: 'Scale & Resilience', icon: <IconServer size={16} /> },
     has('org.settings.manage') && { value: 'settings', label: 'Settings', icon: <IconSettings size={16} /> },
     has('org.audit.read') && { value: 'audit', label: 'Audit log', icon: <IconFileSearch size={16} /> },
     has('org.runners.manage') && { value: 'runners', label: 'Runners', icon: <IconServer size={16} /> },
@@ -149,6 +151,11 @@ export function AdminPage() {
               {has('org.settings.manage') && (
                 <Tabs.Panel value="operations" pt="md">
                   <AdminOperationsPanel />
+                </Tabs.Panel>
+              )}
+              {has('org.settings.manage') && (
+                <Tabs.Panel value="scale" pt="md">
+                  <ScalePanel />
                 </Tabs.Panel>
               )}
               {has('org.settings.manage') && (

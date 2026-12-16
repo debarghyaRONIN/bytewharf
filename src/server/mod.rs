@@ -32,6 +32,7 @@ mod registry;
 mod registry_ops;
 mod releases;
 mod review;
+mod scale;
 mod scanners;
 mod settings;
 mod sources;
@@ -1761,6 +1762,34 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/ai/mcp-servers",
             get(ai::list_mcp_servers).post(ai::register_mcp_server),
+        )
+        // Enterprise scale & resilience (Phase 36)
+        .route("/admin/scale/overview", get(scale::overview))
+        .route(
+            "/admin/scale/nodes",
+            get(scale::list_nodes).post(scale::heartbeat_node),
+        )
+        .route("/admin/scale/nodes/elect", post(scale::elect_leader))
+        .route(
+            "/admin/scale/autoscaling",
+            get(scale::list_scaling).post(scale::upsert_scaling),
+        )
+        .route(
+            "/admin/scale/autoscaling/evaluate",
+            post(scale::evaluate_scaling),
+        )
+        .route(
+            "/admin/scale/regions",
+            get(scale::list_regions).post(scale::upsert_region),
+        )
+        .route(
+            "/admin/scale/regions/{code}/failover",
+            post(scale::region_failover),
+        )
+        .route("/admin/scale/dispatch", post(scale::dispatch_work))
+        .route(
+            "/admin/scale/compliance",
+            get(scale::list_compliance).post(scale::generate_compliance),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

@@ -2858,6 +2858,13 @@ export const api = {
     request<AiAgentRun>('POST', `/projects/${enc(project)}/ai/runs/${id}/approve`, { approved }),
   sdlcGraph: (project: string) =>
     request<{ openCriticalHighVulns: number; openIncidents: number; staleFlags: number; potentialSavingsUsd: number; graphNodesCount: number; graphNodes: { key: string; kind: string; label: string }[]; graphEdges: { from: string; to: string; relation: string }[] }>('GET', `/projects/${enc(project)}/ai/graph`),
+  scaleOverview: () => request<ScaleOverview>('GET', '/admin/scale/overview'),
+  electHaLeader: (nodeId?: string) => request<unknown>('POST', '/admin/scale/nodes/elect', { nodeId }),
+  evaluateAutoscaling: () => request<unknown[]>('POST', '/admin/scale/autoscaling/evaluate', {}),
+  failoverRegion: (code: string, notes = 'DR drill') =>
+    request<unknown>('POST', `/admin/scale/regions/${enc(code)}/failover`, { notes }),
+  generateEnterpriseCompliance: (framework = 'soc2') =>
+    request<EnterpriseComplianceReport>('POST', '/admin/scale/compliance', { framework }),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -4089,5 +4096,21 @@ export interface AiAgentRun {
   targetEnv: string
   status: string
   outputMarkdown: string
+  createdAt: number
+}
+
+export interface ScaleOverview {
+  nodes: { id: number; nodeId: string; region: string; role: string; status: string; activeTasks: number; capacity: number }[]
+  policies: { id: number; name: string; targetPool: string; currentReplicas: number; desiredReplicas: number }[]
+  regions: { id: number; regionCode: string; displayName: string; role: string; replicationLagMs: number; status: string }[]
+  complianceReports: EnterpriseComplianceReport[]
+}
+
+export interface EnterpriseComplianceReport {
+  id: number
+  framework: string
+  overallStatus: string
+  scorePct: number
+  controls: { id: string; title: string; passed: boolean; evidence: string }[]
   createdAt: number
 }

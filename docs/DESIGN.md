@@ -873,6 +873,22 @@ autonomous SDLC agents, an SDLC knowledge graph, and Model Context Protocol (MCP
   modules (`retrieve_sdlc_context`), registers external MCP servers, and serves `/api/v1/mcp` JSON-
   RPC (`initialize`, `tools/list`, `tools/call`).
 
+## Scale and resilience (phase 36)
+
+`src/scale.rs`, `src/server/scale.rs`, `src/store/scale.rs`, migration `0036`. Completes
+enterprise high availability, multi-region disaster recovery, distributed scheduling, and compliance
+verification:
+
+- **High availability & distributed execution (`ha_cluster_nodes`):** Tracks control-plane/worker
+  heartbeats with TTL leases, supports leader election (`POST …/nodes/elect`), and routes work to
+  least-loaded healthy nodes with region affinity (`select_distributed_node`).
+- **Horizontal scaling (`scaling_policies`):** Computes desired worker pool replicas from queued job
+  demand (`compute_autoscaling_desired`).
+- **Multi-region DR & enterprise compliance (`cluster_regions`, `dr_failover_drills`,
+  `enterprise_compliance_reports`):** Manages primary/replica/failover regions, runs live DR failover
+  promotions verifying backup readiness, RPO, and RTO, and evaluates SOC2/ISO27001/HIPAA/FedRAMP
+  compliance controls (`evaluate_enterprise_compliance`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

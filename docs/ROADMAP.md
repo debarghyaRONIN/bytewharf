@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 475 done, 4 partly done, 6 planned, of 485.
+Status: 481 done, 4 partly done, 0 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -51,7 +51,7 @@ against the real services needs accounts there.
 | 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | done |
 | 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | done |
 | 35 | AI and autonomous delivery | 20, 284, 300, 396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428 | done |
-| 36 | Scale and resilience | 451, 452, 453, 454, 455, 466 | planned |
+| 36 | Scale and resilience | 451, 452, 453, 454, 455, 466 | done |
 
 ## Capabilities by area
 
@@ -604,11 +604,11 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 451 | High availability | 36 | planned |
-| 452 | Horizontal scaling | 36 | planned |
-| 453 | Distributed execution | 36 | planned |
-| 454 | Multi-region support | 36 | planned |
-| 455 | Disaster recovery | 36 | planned |
+| 451 | High availability | 36 | done |
+| 452 | Horizontal scaling | 36 | done |
+| 453 | Distributed execution | 36 | done |
+| 454 | Multi-region support | 36 | done |
+| 455 | Disaster recovery | 36 | done |
 | 456 | Backup and restoration | 14 | done |
 | 457 | Data retention policies | 14 | done |
 | 458 | Resource quotas | 14 | done |
@@ -619,7 +619,7 @@ against the real services needs accounts there.
 | 463 | Project-level configuration | 11 | done |
 | 464 | Environment-level configuration | 15 | done |
 | 465 | Enterprise administration | 14 | done |
-| 466 | Compliance reporting | 36 | planned |
+| 466 | Compliance reporting | 36 | done |
 | 467 | System health monitoring | 14 | done |
 | 468 | Platform upgrade management | 14 | done |
 | 469 | On-premises deployment | 14 | done |
