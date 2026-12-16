@@ -1785,18 +1785,38 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
     let root = env.signup("root").await;
     let alice = env.signup("alice").await;
     let runner_token = env
-        .call(&root, "POST", "/api/v1/admin/runners", Some(json!({"name": "r"})))
+        .call(
+            &root,
+            "POST",
+            "/api/v1/admin/runners",
+            Some(json!({"name": "r"})),
+        )
         .await
         .1["token"]
         .as_str()
         .unwrap()
         .to_string();
-    env.call(&alice, "POST", "/api/v1/projects", Some(json!({"slug": "proj"})))
-        .await;
-    env.call(&alice, "POST", "/api/v1/projects/proj/repos", Some(json!({"slug": "app"})))
-        .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "proj"})),
+    )
+    .await;
+    env.call(
+        &alice,
+        "POST",
+        "/api/v1/projects/proj/repos",
+        Some(json!({"slug": "app"})),
+    )
+    .await;
     let token = env
-        .call(&alice, "POST", "/api/v1/user/tokens", Some(json!({"name": "cli"})))
+        .call(
+            &alice,
+            "POST",
+            "/api/v1/user/tokens",
+            Some(json!({"name": "cli"})),
+        )
         .await
         .1["token"]
         .as_str()
@@ -1839,7 +1859,10 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
     reg.push_blob("proj/built", layer).await;
     let manifest = image_manifest(config, layer);
     let digest = sha256(&manifest);
-    assert_eq!(reg.put_manifest("proj/built", "1.0", &manifest).await.0, StatusCode::CREATED);
+    assert_eq!(
+        reg.put_manifest("proj/built", "1.0", &manifest).await.0,
+        StatusCode::CREATED
+    );
 
     // ...uploads its bill of materials with its own registry password...
     let bom = json!({
@@ -1863,7 +1886,10 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
     assert_eq!(up.status(), StatusCode::CREATED);
     // ...which is no good for another project.
     let other = Client::new()
-        .put(format!("{}/pkg/elsewhere/supply-chain/sbom?name=x", env.url))
+        .put(format!(
+            "{}/pkg/elsewhere/supply-chain/sbom?name=x",
+            env.url
+        ))
         .bearer_auth(&password)
         .body(bom.to_string())
         .send()
@@ -1890,20 +1916,33 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
         Some(json!({"status": "success", "exitCode": 0})),
     )
     .await;
-    runner_call(&env, &job_token, "/job/finish", Some(json!({"status": "success"}))).await;
+    runner_call(
+        &env,
+        &job_token,
+        "/job/finish",
+        Some(json!({"status": "success"})),
+    )
+    .await;
 
     // Both get signed SLSA provenance naming the run and its commit.
-    let artifacts = wait_for(&env, &alice, "/api/v1/projects/proj/repos/app/runs/1/artifacts", |b| {
-        b.as_array().is_some_and(|a| !a.is_empty())
-    })
+    let artifacts = wait_for(
+        &env,
+        &alice,
+        "/api/v1/projects/proj/repos/app/runs/1/artifacts",
+        |b| b.as_array().is_some_and(|a| !a.is_empty()),
+    )
     .await;
     let artifact_digest = format!("sha256:{}", artifacts[0]["sha256"].as_str().unwrap());
     let path = format!("/api/v1/projects/proj/attestations?digest={artifact_digest}");
-    let atts = wait_for(&env, &alice, &path, |b| b.as_array().is_some_and(|a| !a.is_empty())).await;
+    let atts = wait_for(&env, &alice, &path, |b| {
+        b.as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
     let st = &atts[0]["statement"];
     assert_eq!(st["predicateType"], "https://slsa.dev/provenance/v1");
     assert_eq!(st["subject"][0]["name"], "dist");
-    let commit = &st["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"];
+    let commit =
+        &st["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"];
     assert_eq!(commit.as_str().unwrap().len(), 40);
     assert!(
         st["predicate"]["runDetails"]["metadata"]["invocationId"]
@@ -1914,12 +1953,19 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
     let path = format!("/api/v1/projects/proj/attestations?digest={digest}");
     let atts = wait_for(&env, &alice, &path, |b| {
         b.as_array().is_some_and(|a| {
-            a.iter().any(|x| x["predicateType"] == "https://slsa.dev/provenance/v1")
-                && a.iter().any(|x| x["predicateType"] == "https://cyclonedx.org/bom")
+            a.iter()
+                .any(|x| x["predicateType"] == "https://slsa.dev/provenance/v1")
+                && a.iter()
+                    .any(|x| x["predicateType"] == "https://cyclonedx.org/bom")
         })
     })
     .await;
-    assert!(atts.as_array().unwrap().iter().all(|a| a["runId"].is_number()));
+    assert!(
+        atts.as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["runId"].is_number())
+    );
 
     // The image verifies, until an advisory makes one of its dependencies vulnerable.
     let verify = |fail_on: &'static str| {
@@ -1940,7 +1986,13 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
     let v = verify("high").await;
     assert_eq!(v["verified"], true, "{v}");
     assert_eq!(v["provenance"], true);
-    assert!(v["attestations"].as_array().unwrap().iter().all(|a| a["signatureValid"] == true));
+    assert!(
+        v["attestations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["signatureValid"] == true)
+    );
     let advisory = json!({
         "id": "GHSA-35jh-r3h4-6jhm",
         "aliases": ["CVE-2021-23337"],
@@ -1952,8 +2004,14 @@ async fn pipelines_sign_provenance_and_upload_sboms() {
     let (s, _) = env
         .call(&alice, "POST", "/api/v1/advisories", Some(advisory.clone()))
         .await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "only administrators import advisories");
-    let (s, imported) = env.call(&root, "POST", "/api/v1/advisories", Some(advisory)).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "only administrators import advisories"
+    );
+    let (s, imported) = env
+        .call(&root, "POST", "/api/v1/advisories", Some(advisory))
+        .await;
     assert_eq!(s, StatusCode::OK, "{imported}");
     wait_for(&env, &alice, "/api/v1/projects/proj/vulnerabilities", |b| {
         b.as_array().is_some_and(|a| !a.is_empty())

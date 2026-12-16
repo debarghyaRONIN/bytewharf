@@ -36,7 +36,13 @@ fn browser() -> Client {
 }
 
 impl Env {
-    async fn call(&self, c: &Client, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    async fn call(
+        &self,
+        c: &Client,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut req = c.request(method.parse().unwrap(), format!("{}{path}", self.url));
         req = match body {
             Some(b) => req.json(&b),
@@ -126,13 +132,17 @@ fn advisories() -> Value {
 
 /// Checks a DSSE envelope's signature with a public key, the way an outside verifier would.
 fn signature_ok(envelope: &Value, public_b64: &str) -> bool {
-    let payload = STANDARD.decode(envelope["payload"].as_str().unwrap()).unwrap();
+    let payload = STANDARD
+        .decode(envelope["payload"].as_str().unwrap())
+        .unwrap();
     let pt = envelope["payloadType"].as_str().unwrap();
     let mut pae = format!("DSSEv1 {} {} {} ", pt.len(), pt, payload.len()).into_bytes();
     pae.extend_from_slice(&payload);
     let key: [u8; 32] = STANDARD.decode(public_b64).unwrap().try_into().unwrap();
     let key = ed25519_dalek::VerifyingKey::from_bytes(&key).unwrap();
-    let sig = STANDARD.decode(envelope["signatures"][0]["sig"].as_str().unwrap()).unwrap();
+    let sig = STANDARD
+        .decode(envelope["signatures"][0]["sig"].as_str().unwrap())
+        .unwrap();
     let sig = ed25519_dalek::Signature::from_slice(&sig).unwrap();
     key.verify(&pae, &sig).is_ok()
 }
@@ -142,19 +152,47 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
     let env = start().await;
     let admin = env.signup("root").await;
     let bob = env.signup("bob").await;
-    env.ok(&admin, "POST", "/api/v1/projects", Some(json!({"slug": "shop"}))).await;
-    env.ok(&admin, "POST", "/api/v1/projects/shop/repos", Some(json!({"slug": "web"}))).await;
-    env.ok(&admin, "PUT", "/api/v1/projects/shop/members/bob", Some(json!({"role": "reader"}))).await;
+    env.ok(
+        &admin,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"slug": "shop"})),
+    )
+    .await;
+    env.ok(
+        &admin,
+        "POST",
+        "/api/v1/projects/shop/repos",
+        Some(json!({"slug": "web"})),
+    )
+    .await;
+    env.ok(
+        &admin,
+        "PUT",
+        "/api/v1/projects/shop/members/bob",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
     env.commit(&admin, "package-lock.json", PACKAGE_LOCK).await;
     env.commit(&admin, "worker/Cargo.lock", CARGO_LOCK).await;
-    env.commit(&admin, "node_modules/x/package-lock.json", PACKAGE_LOCK).await;
+    env.commit(&admin, "node_modules/x/package-lock.json", PACKAGE_LOCK)
+        .await;
 
     // Generate from the default branch: both lockfiles, not the vendored one; the workspace's
     // own crate is not a dependency.
     let created = env
-        .ok(&admin, "POST", "/api/v1/projects/shop/sboms/generate", Some(json!({"repo": "web"})))
+        .ok(
+            &admin,
+            "POST",
+            "/api/v1/projects/shop/sboms/generate",
+            Some(json!({"repo": "web"})),
+        )
         .await;
-    assert_eq!(created["files"], json!(["package-lock.json", "worker/Cargo.lock"]), "{created}");
+    assert_eq!(
+        created["files"],
+        json!(["package-lock.json", "worker/Cargo.lock"]),
+        "{created}"
+    );
     let sbom = &created["sbom"];
     assert_eq!(sbom["componentCount"], 3);
     assert_eq!(sbom["subjectName"], "shop/web");
@@ -162,11 +200,23 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
     let id = sbom["id"].as_i64().unwrap();
     assert_eq!(created["findings"], 0, "no advisories yet");
     let (s, _) = env
-        .call(&admin, "POST", "/api/v1/projects/shop/sboms/generate", Some(json!({"repo": "web", "ref": "nope"})))
+        .call(
+            &admin,
+            "POST",
+            "/api/v1/projects/shop/sboms/generate",
+            Some(json!({"repo": "web", "ref": "nope"})),
+        )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
-    let detail = env.ok(&bob, "GET", &format!("/api/v1/projects/shop/sboms/{id}"), None).await;
+    let detail = env
+        .ok(
+            &bob,
+            "GET",
+            &format!("/api/v1/projects/shop/sboms/{id}"),
+            None,
+        )
+        .await;
     let purls: Vec<&str> = detail["components"]
         .as_array()
         .unwrap()
@@ -177,7 +227,10 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
     assert!(purls.contains(&"pkg:cargo/smallvec@1.6.0"), "{purls:?}");
     assert_eq!(detail["licenses"]["MIT"], 2);
     let doc = Client::new()
-        .get(format!("{}/api/v1/projects/shop/sboms/{id}/document", env.url))
+        .get(format!(
+            "{}/api/v1/projects/shop/sboms/{id}/document",
+            env.url
+        ))
         .send()
         .await
         .unwrap();
@@ -190,8 +243,12 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
             "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/requests@2.19.0"}]}]
     });
     let (s, _) = env
-        .call(&bob, "POST", "/api/v1/projects/shop/sboms",
-            Some(json!({"subjectKind": "package", "subjectName": "api", "document": spdx})))
+        .call(
+            &bob,
+            "POST",
+            "/api/v1/projects/shop/sboms",
+            Some(json!({"subjectKind": "package", "subjectName": "api", "document": spdx})),
+        )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "readers cannot upload");
     let up = env
@@ -200,52 +257,123 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
         .await;
     assert_eq!(up["sbom"]["format"], "spdx");
     let (s, _) = env
-        .call(&admin, "POST", "/api/v1/projects/shop/sboms",
-            Some(json!({"subjectKind": "package", "subjectName": "x", "document": {"hello": 1}})))
+        .call(
+            &admin,
+            "POST",
+            "/api/v1/projects/shop/sboms",
+            Some(json!({"subjectKind": "package", "subjectName": "x", "document": {"hello": 1}})),
+        )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    let uses = env.ok(&bob, "GET", "/api/v1/projects/shop/components?q=lodash", None).await;
+    let uses = env
+        .ok(
+            &bob,
+            "GET",
+            "/api/v1/projects/shop/components?q=lodash",
+            None,
+        )
+        .await;
     assert_eq!(uses.as_array().unwrap().len(), 1, "{uses}");
 
     // Advisories: administrators only.
-    let (s, _) = env.call(&bob, "POST", "/api/v1/advisories", Some(advisories())).await;
+    let (s, _) = env
+        .call(&bob, "POST", "/api/v1/advisories", Some(advisories()))
+        .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let imported = env.ok(&admin, "POST", "/api/v1/advisories", Some(advisories())).await;
+    let imported = env
+        .ok(&admin, "POST", "/api/v1/advisories", Some(advisories()))
+        .await;
     assert_eq!(imported["imported"], 3);
     let mut findings = Value::Null;
     for _ in 0..100 {
-        findings = env.ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities", None).await;
+        findings = env
+            .ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities", None)
+            .await;
         if findings.as_array().unwrap().len() >= 2 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let list = findings.as_array().unwrap();
-    assert_eq!(list.len(), 2, "lodash and smallvec, not the fixed minimist: {findings}");
-    let smallvec = list.iter().find(|f| f["componentName"] == "smallvec").unwrap();
+    assert_eq!(
+        list.len(),
+        2,
+        "lodash and smallvec, not the fixed minimist: {findings}"
+    );
+    let smallvec = list
+        .iter()
+        .find(|f| f["componentName"] == "smallvec")
+        .unwrap();
     assert_eq!(smallvec["severity"], "critical", "from the CVSS vector");
     assert_eq!(smallvec["fixedVersion"], "1.6.1");
-    let lodash = list.iter().find(|f| f["componentName"] == "lodash").unwrap();
+    let lodash = list
+        .iter()
+        .find(|f| f["componentName"] == "lodash")
+        .unwrap();
     assert_eq!(lodash["severity"], "high");
-    let search = env.ok(&bob, "GET", "/api/v1/advisories?q=CVE-2021-23337", None).await;
+    let search = env
+        .ok(&bob, "GET", "/api/v1/advisories?q=CVE-2021-23337", None)
+        .await;
     assert_eq!(search["total"], 3, "the size of the database");
     assert_eq!(search["advisories"].as_array().unwrap().len(), 1);
 
     // Ignoring needs a reason and survives a rescan.
     let fid = lodash["id"].as_i64().unwrap();
     let path = format!("/api/v1/projects/shop/vulnerabilities/{fid}");
-    let (s, _) = env.call(&admin, "PATCH", &path, Some(json!({"status": "ignored"}))).await;
+    let (s, _) = env
+        .call(&admin, "PATCH", &path, Some(json!({"status": "ignored"})))
+        .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, _) = env.call(&bob, "PATCH", &path, Some(json!({"status": "ignored", "reason": "x"}))).await;
+    let (s, _) = env
+        .call(
+            &bob,
+            "PATCH",
+            &path,
+            Some(json!({"status": "ignored", "reason": "x"})),
+        )
+        .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    env.ok(&admin, "PATCH", &path, Some(json!({"status": "ignored", "reason": "not reachable"}))).await;
-    env.ok(&admin, "POST", &format!("/api/v1/projects/shop/sboms/{id}/scan"), None).await;
-    let open = env.ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities?status=open", None).await;
+    env.ok(
+        &admin,
+        "PATCH",
+        &path,
+        Some(json!({"status": "ignored", "reason": "not reachable"})),
+    )
+    .await;
+    env.ok(
+        &admin,
+        "POST",
+        &format!("/api/v1/projects/shop/sboms/{id}/scan"),
+        None,
+    )
+    .await;
+    let open = env
+        .ok(
+            &bob,
+            "GET",
+            "/api/v1/projects/shop/vulnerabilities?status=open",
+            None,
+        )
+        .await;
     assert_eq!(open.as_array().unwrap().len(), 1);
-    let ignored = env.ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities?status=ignored", None).await;
+    let ignored = env
+        .ok(
+            &bob,
+            "GET",
+            "/api/v1/projects/shop/vulnerabilities?status=ignored",
+            None,
+        )
+        .await;
     assert_eq!(ignored[0]["ignoreReason"], "not reachable");
-    let sboms = env.ok(&bob, "GET", "/api/v1/projects/shop/sboms", None).await;
-    let generated = sboms.as_array().unwrap().iter().find(|s| s["id"] == id).unwrap();
+    let sboms = env
+        .ok(&bob, "GET", "/api/v1/projects/shop/sboms", None)
+        .await;
+    let generated = sboms
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .unwrap();
     assert_eq!(generated["openFindings"]["critical"], 1);
     assert_eq!(generated["openFindings"]["high"], 0);
 
@@ -260,32 +388,58 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
         .ok(&admin, "POST", "/api/v1/projects/shop/attestations",
             Some(json!({"subjectName": "app.tar", "subjectDigest": digest, "predicateType": "https://example.com/test-result/v1", "predicate": {"passed": 120}})))
         .await;
-    let keys = env.ok(&bob, "GET", "/api/v1/projects/shop/supply-chain/keys", None).await;
+    let keys = env
+        .ok(&bob, "GET", "/api/v1/projects/shop/supply-chain/keys", None)
+        .await;
     assert_eq!(keys.as_array().unwrap().len(), 1);
     let key = keys[0]["publicKey"].as_str().unwrap().to_string();
-    assert!(keys[0]["pem"].as_str().unwrap().starts_with("-----BEGIN PUBLIC KEY-----"));
+    assert!(
+        keys[0]["pem"]
+            .as_str()
+            .unwrap()
+            .starts_with("-----BEGIN PUBLIC KEY-----")
+    );
     assert!(signature_ok(&a["envelope"], &key));
     let statement: Value = serde_json::from_slice(
-        &STANDARD.decode(a["envelope"]["payload"].as_str().unwrap()).unwrap(),
+        &STANDARD
+            .decode(a["envelope"]["payload"].as_str().unwrap())
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(statement["subject"][0]["digest"]["sha256"], "ab".repeat(32));
     let mut tampered = a["envelope"].clone();
-    tampered["payload"] = json!(STANDARD.encode(
-        serde_json::to_vec(&json!({"subject": [{"name": "other", "digest": {"sha256": "cd".repeat(32)}}]})).unwrap()
-    ));
+    tampered["payload"] = json!(
+        STANDARD.encode(
+            serde_json::to_vec(
+                &json!({"subject": [{"name": "other", "digest": {"sha256": "cd".repeat(32)}}]})
+            )
+            .unwrap()
+        )
+    );
     assert!(!signature_ok(&tampered, &key));
 
     // Verification: a test result is not provenance.
     let v = env
-        .ok(&bob, "POST", "/api/v1/projects/shop/supply-chain/verify", Some(json!({"digest": digest})))
+        .ok(
+            &bob,
+            "POST",
+            "/api/v1/projects/shop/supply-chain/verify",
+            Some(json!({"digest": digest})),
+        )
         .await;
     assert_eq!(v["verified"], false);
     assert_eq!(v["attestations"][0]["signatureValid"], true);
-    assert!(v["reasons"][0].as_str().unwrap().contains("provenance"), "{v}");
+    assert!(
+        v["reasons"][0].as_str().unwrap().contains("provenance"),
+        "{v}"
+    );
     let v = env
-        .ok(&bob, "POST", "/api/v1/projects/shop/supply-chain/verify",
-            Some(json!({"digest": digest, "policy": {"requireProvenance": false}})))
+        .ok(
+            &bob,
+            "POST",
+            "/api/v1/projects/shop/supply-chain/verify",
+            Some(json!({"digest": digest, "policy": {"requireProvenance": false}})),
+        )
         .await;
     assert_eq!(v["verified"], true, "{v}");
     let v = env
@@ -308,36 +462,86 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
     assert_eq!(v["vulnerabilities"]["critical"], 1);
     assert_eq!(v["verified"], false, "{v}");
     let v = env
-        .ok(&bob, "POST", "/api/v1/projects/shop/supply-chain/verify",
-            Some(json!({"digest": digest, "policy": {"requireProvenance": false, "failOn": "none"}})))
+        .ok(
+            &bob,
+            "POST",
+            "/api/v1/projects/shop/supply-chain/verify",
+            Some(
+                json!({"digest": digest, "policy": {"requireProvenance": false, "failOn": "none"}}),
+            ),
+        )
         .await;
     assert_eq!(v["verified"], true, "{v}");
 
     // Rotation: the new key signs, the old one still verifies what it signed.
-    let (s, _) = env.call(&bob, "POST", "/api/v1/projects/shop/supply-chain/keys/rotate", None).await;
+    let (s, _) = env
+        .call(
+            &bob,
+            "POST",
+            "/api/v1/projects/shop/supply-chain/keys/rotate",
+            None,
+        )
+        .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let new_key = env.ok(&admin, "POST", "/api/v1/projects/shop/supply-chain/keys/rotate", None).await;
-    let keys = env.ok(&bob, "GET", "/api/v1/projects/shop/supply-chain/keys", None).await;
-    assert_eq!(keys.as_array().unwrap().iter().filter(|k| k["active"] == true).count(), 1);
+    let new_key = env
+        .ok(
+            &admin,
+            "POST",
+            "/api/v1/projects/shop/supply-chain/keys/rotate",
+            None,
+        )
+        .await;
+    let keys = env
+        .ok(&bob, "GET", "/api/v1/projects/shop/supply-chain/keys", None)
+        .await;
+    assert_eq!(
+        keys.as_array()
+            .unwrap()
+            .iter()
+            .filter(|k| k["active"] == true)
+            .count(),
+        1
+    );
     let b = env
         .ok(&admin, "POST", "/api/v1/projects/shop/attestations",
             Some(json!({"subjectName": "app.tar", "subjectDigest": digest, "predicateType": "https://example.com/review/v1", "predicate": {"ok": true}})))
         .await;
     assert_eq!(b["keyId"], new_key["keyId"]);
-    assert!(signature_ok(&b["envelope"], new_key["publicKey"].as_str().unwrap()));
+    assert!(signature_ok(
+        &b["envelope"],
+        new_key["publicKey"].as_str().unwrap()
+    ));
     let v = env
-        .ok(&bob, "POST", "/api/v1/projects/shop/supply-chain/verify",
-            Some(json!({"digest": digest, "policy": {"requireProvenance": false, "failOn": "none"}})))
+        .ok(
+            &bob,
+            "POST",
+            "/api/v1/projects/shop/supply-chain/verify",
+            Some(
+                json!({"digest": digest, "policy": {"requireProvenance": false, "failOn": "none"}}),
+            ),
+        )
         .await;
-    assert!(v["attestations"].as_array().unwrap().iter().all(|a| a["signatureValid"] == true), "{v}");
+    assert!(
+        v["attestations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["signatureValid"] == true),
+        "{v}"
+    );
 
     // Deleting an advisory clears its findings once the rescan runs; deleting an SBOM too.
-    let all = env.ok(&admin, "GET", "/api/v1/advisories?q=RUSTSEC", None).await;
+    let all = env
+        .ok(&admin, "GET", "/api/v1/advisories?q=RUSTSEC", None)
+        .await;
     let adv = all["advisories"][0]["id"].as_i64().unwrap();
-    env.ok(&admin, "DELETE", &format!("/api/v1/advisories/{adv}"), None).await;
+    env.ok(&admin, "DELETE", &format!("/api/v1/advisories/{adv}"), None)
+        .await;
     let mut left = usize::MAX;
     for _ in 0..100 {
-        let f = env.ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities", None).await;
+        let f = env
+            .ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities", None)
+            .await;
         left = f.as_array().unwrap().len();
         if left == 1 {
             break;
@@ -345,7 +549,15 @@ async fn sboms_vulnerabilities_and_signed_attestations() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(left, 1, "only the ignored lodash finding stays");
-    env.ok(&admin, "DELETE", &format!("/api/v1/projects/shop/sboms/{id}"), None).await;
-    let f = env.ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities", None).await;
+    env.ok(
+        &admin,
+        "DELETE",
+        &format!("/api/v1/projects/shop/sboms/{id}"),
+        None,
+    )
+    .await;
+    let f = env
+        .ok(&bob, "GET", "/api/v1/projects/shop/vulnerabilities", None)
+        .await;
     assert!(f.as_array().unwrap().is_empty());
 }

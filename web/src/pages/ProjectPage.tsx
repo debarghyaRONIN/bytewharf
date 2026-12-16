@@ -19,7 +19,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconBox, IconFileSearch, IconGauge, IconGitBranch, IconKey, IconPlus, IconRocket, IconSettings, IconTerminal2, IconUsers, IconWebhook, IconArchive } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconFileSearch, IconGauge, IconGitBranch, IconKey, IconPlus, IconRocket, IconSettings, IconShieldCheck, IconTerminal2, IconUsers, IconWebhook, IconArchive } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -32,6 +32,7 @@ import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { ProjectPackagesPanel } from '../components/PackagesPanel'
 import { RegistryOpsPanel } from '../components/RegistryOpsPanel'
+import { SupplyChainPanel } from '../components/SupplyChainPanel'
 import { ProjectTargetsPanel } from '../components/TargetsPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { WebhooksPanel } from './Automation'
@@ -92,6 +93,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="registry-ops" leftSection={<IconArchive size={16} />}>
                     Registry operations
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="supply-chain" leftSection={<IconShieldCheck size={16} />}>
+                    Supply chain
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -168,6 +174,15 @@ export function ProjectPage() {
               {!p.limited && (
                 <Tabs.Panel value="registry-ops" pt="md">
                   <RegistryOpsPanel projectSlug={p.slug} canPush={has('registry.push')} />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="supply-chain" pt="md">
+                  <SupplyChainPanel
+                    projectSlug={p.slug}
+                    canPush={has('registry.push') || has('code.write')}
+                    canManage={has('project.manage')}
+                  />
                 </Tabs.Panel>
               )}
               {!p.limited && (

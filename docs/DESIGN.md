@@ -584,6 +584,26 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
 - **Audit trail:** `artifact_audit_events` records caching, deletion, promotion, replication,
   received replicas, purges and metadata edits, filterable by format and action.
 
+## Supply chain (phase 21)
+
+`src/supply_chain.rs`, `src/server/supply_chain.rs`, `src/store/supply_chain.rs`, migration
+`0021`. Covers software bills of materials, OSV vulnerability scanning, Ed25519 in-toto/DSSE
+attestations, SLSA provenance, and verification policies:
+
+- **Signing keys:** Per-project Ed25519 keys (`signing_keys`, private seed sealed with `SecretBox`
+  under `signing-key:<key_id>`), generated on first signature and rotatable via
+  `POST /projects/{project}/supply-chain/keys/rotate` while keeping retired keys for verification.
+- **SBOMs:** Accepts CycloneDX / SPDX JSON uploads or generates CycloneDX from repository lockfiles
+  (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `poetry.lock`,
+  `requirements.txt`, `pom.xml`, etc.), indexes components (`sbom_components`) for component search,
+  and automatically signs SBOMs/provenance on pipeline build artifacts and container pushes.
+- **OSV advisory database & vulnerability scanning:** Admins import OSV advisories (`/api/v1/advisories`),
+  rescan SBOM components against affected version ranges, and track findings per project
+  (`open`, `ignored`, `fixed`) with severity filtering.
+- **SLSA provenance, attestations, & verification:** Signs DSSE in-toto envelopes (`IN_TOTO_PAYLOAD`)
+  for pipeline runs and artifacts, and `POST /projects/{project}/supply-chain/verify` evaluates
+  attestation signatures, provenance presence, and severity thresholds (`failOn`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

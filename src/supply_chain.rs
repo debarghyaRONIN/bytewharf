@@ -1542,8 +1542,16 @@ mod tests {
         assert_eq!(key_id(&[7; 32]).len(), 16);
         assert_eq!(parse_rfc3339("1970-01-02T00:00:00Z"), Some(86_400_000));
         let ranges = vec![
-            VersionRange { introduced: "0.6.3".into(), fixed: "0.6.14".into(), last_affected: String::new() },
-            VersionRange { introduced: "1.0.0".into(), fixed: "1.6.1".into(), last_affected: String::new() },
+            VersionRange {
+                introduced: "0.6.3".into(),
+                fixed: "0.6.14".into(),
+                last_affected: String::new(),
+            },
+            VersionRange {
+                introduced: "1.0.0".into(),
+                fixed: "1.6.1".into(),
+                last_affected: String::new(),
+            },
         ];
         assert_eq!(fixed_for("1.6.0", &ranges), "1.6.1");
         assert_eq!(fixed_for("0.6.5", &ranges), "0.6.14");

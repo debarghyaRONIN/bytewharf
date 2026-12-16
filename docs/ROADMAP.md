@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 212 done, 4 partly done, 269 planned, of 485.
+Status: 224 done, 4 partly done, 257 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -36,7 +36,7 @@ against the real services needs accounts there.
 | 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | done |
 | 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | done |
 | 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | done |
-| 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | planned |
+| 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | done |
 | 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | planned |
 | 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | planned |
 | 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | planned |
@@ -123,7 +123,7 @@ against the real services needs accounts there.
 | 57 | Build history | 3 | done |
 | 58 | Build resource management | 10 | done |
 | 59 | Build infrastructure management | 10 | done |
-| 60 | Build provenance | 21 | planned |
+| 60 | Build provenance | 21 | done |
 
 ### 3. Continuous delivery and GitOps
 
@@ -190,9 +190,9 @@ against the real services needs accounts there.
 | 114 | Artifact promotion | 20 | done |
 | 115 | Artifact metadata | 20 | done |
 | 116 | Artifact audit trails | 20 | done |
-| 117 | Artifact vulnerability scanning | 21 | planned |
-| 118 | Artifact signing | 21 | planned |
-| 119 | Artifact verification | 21 | planned |
+| 117 | Artifact vulnerability scanning | 21 | done |
+| 118 | Artifact signing | 21 | done |
+| 119 | Artifact verification | 21 | done |
 
 ### 5. Helm and Kubernetes package management
 
@@ -264,14 +264,14 @@ against the real services needs accounts there.
 | 173 | Kubernetes security scanning | 22 | planned |
 | 174 | Secret leak detection | 22 | planned |
 | 175 | License compliance scanning | 22 | planned |
-| 176 | Software Bill of Materials (SBOM) | 21 | planned |
-| 177 | SBOM generation | 21 | planned |
-| 178 | SBOM tracking | 21 | planned |
-| 179 | SBOM attestation | 21 | planned |
-| 180 | Software supply chain security | 21 | planned |
-| 181 | SLSA provenance | 21 | planned |
-| 182 | Artifact signing | 21 | planned |
-| 183 | Artifact verification | 21 | planned |
+| 176 | Software Bill of Materials (SBOM) | 21 | done |
+| 177 | SBOM generation | 21 | done |
+| 178 | SBOM tracking | 21 | done |
+| 179 | SBOM attestation | 21 | done |
+| 180 | Software supply chain security | 21 | done |
+| 181 | SLSA provenance | 21 | done |
+| 182 | Artifact signing | 21 | done |
+| 183 | Artifact verification | 21 | done |
 | 184 | Security scan orchestration (STO-style) | 22 | planned |
 | 185 | Security policy enforcement | 22 | planned |
 | 186 | Security scan orchestration | 22 | planned |
