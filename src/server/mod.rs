@@ -16,6 +16,7 @@ mod git;
 mod gitops;
 mod iac;
 mod identity;
+mod insights;
 mod lfs;
 mod observability;
 mod operations;
@@ -1636,6 +1637,23 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/cost/recommendations/{id}/apply",
             post(cost::apply_recommendation),
+        )
+        // Engineering insights (Phase 31)
+        .route(
+            "/projects/{project}/insights/dashboard",
+            get(insights::dashboard),
+        )
+        .route(
+            "/projects/{project}/insights/signals",
+            post(insights::ingest_signal),
+        )
+        .route(
+            "/projects/{project}/insights/kpis",
+            get(insights::list_kpis).post(insights::create_kpi),
+        )
+        .route(
+            "/projects/{project}/insights/reports",
+            get(insights::list_reports).post(insights::create_report),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

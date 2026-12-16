@@ -2779,6 +2779,14 @@ export const api = {
     request<CostRecommendation[]>('GET', `/projects/${enc(project)}/cost/recommendations`),
   applyCostRecommendation: (project: string, id: number, action?: string) =>
     request<CostRecommendation>('POST', `/projects/${enc(project)}/cost/recommendations/${id}/apply`, { action: action ?? '' }),
+  insightsDashboard: (project: string, windowDays = 30) =>
+    request<InsightsDashboard>('GET', `/projects/${enc(project)}/insights/dashboard?windowDays=${windowDays}`),
+  insightReports: (project: string) =>
+    request<InsightReport[]>('GET', `/projects/${enc(project)}/insights/reports`),
+  createInsightReport: (project: string, title: string, windowDays = 30) =>
+    request<InsightReport>('POST', `/projects/${enc(project)}/insights/reports`, { title, windowDays }),
+  createInsightKpi: (project: string, body: { name: string; metricKey: string; targetValue: number; comparator?: string }) =>
+    request<unknown>('POST', `/projects/${enc(project)}/insights/kpis`, body),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3858,4 +3866,38 @@ export interface CostRecommendation {
   summary: string
   estimatedSaveUsd: number
   status: string
+}
+
+export interface InsightsDashboard {
+  dora: {
+    deploymentsTotal: number
+    deploymentFrequencyPerDay: number
+    leadTimeForChangesHours: number
+    changeFailureRatePct: number
+    mttrHours: number
+    doraTier: string
+    windowDays: number
+  }
+  builds: {
+    totalRuns: number
+    successfulRuns: number
+    pipelineSuccessPct: number
+    p50DurationMs: number
+    p95DurationMs: number
+  }
+  productivity: {
+    mergedPrs: number
+    avgPrCycleHours: number
+    teamActivity: Record<string, number>
+  }
+  bottlenecks: { area: string; target: string; severity: string; detail: string; recommendation: string }[]
+  kpis: { id: number; name: string; metricKey: string; targetValue: number; actualValue: number; met: boolean }[]
+}
+
+export interface InsightReport {
+  id: number
+  title: string
+  windowDays: number
+  markdown: string
+  createdAt: number
 }

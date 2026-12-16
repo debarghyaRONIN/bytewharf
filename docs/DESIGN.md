@@ -794,6 +794,22 @@ multi-cloud, Kubernetes, and AI FinOps visibility and automated savings:
   over-provisioned cloud/container resources (`recommend_for_utilization`) and records automated
   shutdown or right-sizing remediation actions (`POST …/apply`).
 
+## Engineering insights (phase 31)
+
+`src/insights.rs`, `src/server/insights.rs`, `src/store/insights.rs`, migration `0031`. Aggregates
+live native delivery telemetry (`pipeline_runs`, `run_jobs`, `pull_requests`, `deployments`,
+`obs_incidents`) alongside cross-platform signals:
+
+- **DORA metrics & benchmarking (`compute_engineering_insights`):** Computes deployment frequency,
+  lead time for changes, change failure rate, and MTTR over configurable lookback windows, grading
+  each project as `Elite`, `High`, `Medium`, or `Low` (`classify_dora_tier`).
+- **Build, deployment & productivity analytics:** Calculates CI pipeline p50/p95 durations, job
+  failure trends, merged PR cycle times, and team activity breakdowns from both native tables and
+  cross-platform `insight_external_signals`.
+- **Bottlenecks, KPIs & custom reporting (`insight_kpis`, `insight_reports`):** Flags slow/failing
+  CI stages, review delays, and high change-failure rates (`identify_bottlenecks`), tracks
+  custom KPI targets, and generates exportable Markdown/JSON executive reports.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 385 done, 4 partly done, 96 planned, of 485.
+Status: 404 done, 4 partly done, 77 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -46,7 +46,7 @@ against the real services needs accounts there.
 | 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | done |
 | 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | done |
 | 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | done |
-| 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | planned |
+| 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | done |
 | 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | planned |
 | 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | planned |
 | 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | planned |
@@ -119,7 +119,7 @@ against the real services needs accounts there.
 | 53 | Pipeline timeouts | 3 | done |
 | 54 | Pipeline approvals | 9 | done |
 | 55 | Build notifications | 10 | done |
-| 56 | Build analytics | 31 | planned |
+| 56 | Build analytics | 31 | done |
 | 57 | Build history | 3 | done |
 | 58 | Build resource management | 10 | done |
 | 59 | Build infrastructure management | 10 | done |
@@ -162,7 +162,7 @@ against the real services needs accounts there.
 | 91 | Multi-environment deployments | 15 | done |
 | 92 | Multi-cluster deployments | 16 | done |
 | 93 | Deployment notifications | 15 | done |
-| 94 | Deployment analytics | 31 | planned |
+| 94 | Deployment analytics | 31 | done |
 
 ### 4. Artifact registry
 
@@ -518,24 +518,24 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 380 | DORA metrics | 31 | planned |
-| 381 | Deployment frequency tracking | 31 | planned |
-| 382 | Lead time for changes | 31 | planned |
-| 383 | Change failure rate | 31 | planned |
-| 384 | Mean time to recovery | 31 | planned |
-| 385 | Developer productivity analytics | 31 | planned |
-| 386 | Engineering efficiency metrics | 31 | planned |
-| 387 | Pipeline performance analytics | 31 | planned |
-| 388 | Build duration analytics | 31 | planned |
-| 389 | Deployment frequency analytics | 31 | planned |
-| 390 | Failure trend analysis | 31 | planned |
-| 391 | Repository activity analytics | 31 | planned |
-| 392 | Team performance dashboards | 31 | planned |
-| 393 | Engineering KPI tracking | 31 | planned |
-| 394 | Custom reporting | 31 | planned |
-| 395 | Cross-platform engineering insights | 31 | planned |
+| 380 | DORA metrics | 31 | done |
+| 381 | Deployment frequency tracking | 31 | done |
+| 382 | Lead time for changes | 31 | done |
+| 383 | Change failure rate | 31 | done |
+| 384 | Mean time to recovery | 31 | done |
+| 385 | Developer productivity analytics | 31 | done |
+| 386 | Engineering efficiency metrics | 31 | done |
+| 387 | Pipeline performance analytics | 31 | done |
+| 388 | Build duration analytics | 31 | done |
+| 389 | Deployment frequency analytics | 31 | done |
+| 390 | Failure trend analysis | 31 | done |
+| 391 | Repository activity analytics | 31 | done |
+| 392 | Team performance dashboards | 31 | done |
+| 393 | Engineering KPI tracking | 31 | done |
+| 394 | Custom reporting | 31 | done |
+| 395 | Cross-platform engineering insights | 31 | done |
 | 396 | AI-generated analytics | 35 | planned |
-| 397 | Bottleneck identification | 31 | planned |
+| 397 | Bottleneck identification | 31 | done |
 
 ### 18. AI and autonomous DevOps
 

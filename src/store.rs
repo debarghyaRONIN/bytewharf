@@ -22,6 +22,7 @@ mod feature_flags;
 mod gitops;
 mod iac;
 mod identity;
+mod insights;
 mod observability;
 mod operations;
 mod packages;
@@ -52,6 +53,7 @@ pub use feature_flags::*;
 pub use gitops::*;
 pub use iac::*;
 pub use identity::*;
+pub use insights::*;
 pub use observability::*;
 pub use operations::*;
 pub use packages::*;
@@ -227,6 +229,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0030_cost_management",
         include_str!("../migrations/0030_cost_management.sql"),
+    ),
+    (
+        "0031_insights",
+        include_str!("../migrations/0031_insights.sql"),
     ),
 ];
 
