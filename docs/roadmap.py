@@ -82,10 +82,9 @@ PHASES = [
 ]
 
 # Phases that have shipped.
-DONE_THROUGH = 12
+DONE_THROUGH = 13
 # Items shipped in part, with what is missing.
 PARTIAL = {
-    204: "pipeline secrets; workspace secrets in phase 13",
     36: "Docker-based runners only",
     39: "queue report and one-job (ephemeral) runners for an external scaler; no built-in scaler",
     43: "step images stay cached on each runner and build caches can be kept with cache:, but there is no layer cache shared between runners",

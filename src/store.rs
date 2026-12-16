@@ -128,6 +128,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0012_secrets_and_connectors",
         include_str!("../migrations/0012_secrets_and_connectors.sql"),
     ),
+    (
+        "0013_workspaces_ii",
+        include_str!("../migrations/0013_workspaces_ii.sql"),
+    ),
 ];
 
 #[derive(Clone)]

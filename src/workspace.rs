@@ -8,12 +8,13 @@
 //! Containers are labelled with this install's instance id, so several installs (or test
 //! servers) can share one Docker host without touching each other's workspaces.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
@@ -22,8 +23,9 @@ const CODE_SERVER_PORT: u16 = 8080;
 /// How long a started container may take before code-server answers.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Prepares the repository on first start, sets up Git, then becomes code-server. Runs as the
-/// image's user. Values arrive as environment variables, never spliced into the script.
+/// Prepares the repository on first start, sets up Git, runs any template setup script once,
+/// then becomes code-server. Runs as the image's user. Values arrive as environment variables,
+/// never spliced into the script.
 const STARTUP_SCRIPT: &str = r#"set -e
 dir="$HOME/$BYTEWHARF_REPO"
 if [ ! -e "$dir/.git" ]; then
@@ -42,6 +44,10 @@ git config --global user.name "$BYTEWHARF_USER"
 git config --global user.email "$BYTEWHARF_EMAIL"
 git config --global --replace-all "credential.$BYTEWHARF_GIT_ORIGIN.helper" \
   '!f() { test "$1" = get && echo "username=$BYTEWHARF_USER" && echo "password=$BYTEWHARF_GIT_TOKEN"; }; f'
+if [ -n "${BYTEWHARF_SETUP:-}" ] && [ ! -e "$HOME/.bytewharf-setup-done" ]; then
+  (cd "$dir" && sh -c "$BYTEWHARF_SETUP")
+  touch "$HOME/.bytewharf-setup-done"
+fi
 exec code-server --bind-addr 0.0.0.0:8080 --auth none --disable-telemetry --disable-update-check "$dir"
 "#;
 
@@ -69,6 +75,27 @@ pub struct ContainerSpec<'a> {
     pub git_token: &'a str,
     /// A `git bundle` of the repository to clone from, or `None` for an empty repository.
     pub bundle: Option<&'a Path>,
+    /// Extra environment variables (from template and user config).
+    pub env: &'a BTreeMap<String, String>,
+    /// Resolved project secrets injected through process env (never CLI args).
+    pub secrets: &'a BTreeMap<String, String>,
+    /// Container TCP ports to publish on loopback for port forwarding.
+    pub ports: &'a [u16],
+    /// Optional first-run setup command.
+    pub setup_script: Option<&'a str>,
+    /// Optional home-volume tar archive from a snapshot to extract into `home`.
+    pub snapshot_archive: Option<&'a Path>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerStats {
+    pub cpu_percent: String,
+    pub mem_usage: String,
+    pub mem_percent: String,
+    pub net_io: String,
+    pub block_io: String,
+    pub pids: String,
 }
 
 /// What Docker reports about a workspace's container.
@@ -162,8 +189,13 @@ impl Docker {
                 "--cap-drop",
                 "ALL",
             ])
-            .args(["-p", &format!("127.0.0.1::{CODE_SERVER_PORT}")])
-            .args(["-v", &format!("{name}:{}", spec.home)])
+            .args(["-p", &format!("127.0.0.1::{CODE_SERVER_PORT}")]);
+        for &p in spec.ports {
+            if p != CODE_SERVER_PORT {
+                cmd.args(["-p", &format!("127.0.0.1::{p}")]);
+            }
+        }
+        cmd.args(["-v", &format!("{name}:{}", spec.home)])
             .args(["-w", spec.home]);
         if spec.git_url.contains("://host.docker.internal") {
             cmd.args(["--add-host", "host.docker.internal:host-gateway"]);
@@ -183,7 +215,17 @@ impl Docker {
             ("BYTEWHARF_GIT_URL", spec.git_url),
             ("BYTEWHARF_GIT_ORIGIN", spec.git_origin),
         ] {
-            cmd.args(["-e", &format!("{k}={v}")]);
+            cmd.args(["-e", k]).env(k, v);
+        }
+        for (k, v) in spec.env {
+            cmd.args(["-e", k]).env(k, v);
+        }
+        for (k, v) in spec.secrets {
+            cmd.args(["-e", k]).env(k, v);
+        }
+        if let Some(setup) = spec.setup_script.filter(|s| !s.trim().is_empty()) {
+            cmd.args(["-e", "BYTEWHARF_SETUP"])
+                .env("BYTEWHARF_SETUP", setup);
         }
         // The token goes through the Docker CLI's environment, not its command line, so other
         // users of the host cannot read it from the process list.
@@ -200,8 +242,35 @@ impl Docker {
             );
         }
 
-        if let Some(bundle) = spec.bundle {
+        if let Some(archive) = spec.snapshot_archive {
+            self.restore_archive(&name, spec.home, archive).await?;
+        } else if let Some(bundle) = spec.bundle {
             self.copy_bundle(&name, bundle).await?;
+        }
+        Ok(())
+    }
+
+    async fn restore_archive(&self, name: &str, home: &str, archive: &Path) -> anyhow::Result<()> {
+        let mut file = tokio::fs::File::open(archive).await?;
+        let mut child = Command::new(&self.bin)
+            .args(["cp", "-", &format!("{name}:{home}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let copied = tokio::io::copy(&mut file, &mut stdin).await;
+        let _ = stdin.shutdown().await;
+        drop(stdin);
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err).await;
+        }
+        let status = child.wait().await?;
+        copied?;
+        if !status.success() {
+            bail!("docker cp restore: {}", err.trim());
         }
         Ok(())
     }
@@ -243,20 +312,31 @@ impl Docker {
         Ok(())
     }
 
-    /// Starts the container and waits until code-server answers. Returns its loopback port.
-    pub async fn start(&self, id: i64) -> anyhow::Result<u16> {
+    /// Starts the container and waits until code-server answers. Returns its loopback port
+    /// and any forwarded container port bindings.
+    pub async fn start_with_ports(
+        &self,
+        id: i64,
+        ports: &[u16],
+    ) -> anyhow::Result<(u16, BTreeMap<u16, u16>)> {
         let name = self.name(id);
         self.run(&["start", &name]).await?;
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         let mut port = None;
         loop {
             if port.is_none() {
-                port = self.published_port(&name).await;
+                port = self.published_port(&name, CODE_SERVER_PORT).await;
             }
             if let Some(p) = port
                 && answers_http(p).await
             {
-                return Ok(p);
+                let mut forwarded = BTreeMap::new();
+                for &cp in ports {
+                    if let Some(hp) = self.published_port(&name, cp).await {
+                        forwarded.insert(cp, hp);
+                    }
+                }
+                return Ok((p, forwarded));
             }
             if self.state(id).await? != ContainerState::Running {
                 bail!(
@@ -274,14 +354,88 @@ impl Docker {
         }
     }
 
-    async fn published_port(&self, name: &str) -> Option<u16> {
+    async fn published_port(&self, name: &str, container_port: u16) -> Option<u16> {
         let out = self
-            .run(&["port", name, &format!("{CODE_SERVER_PORT}/tcp")])
+            .run(&["port", name, &format!("{container_port}/tcp")])
             .await
             .ok()?;
         out.lines()
             .filter_map(|l| l.trim().rsplit_once(':'))
             .find_map(|(_, p)| p.parse::<u16>().ok())
+    }
+
+    pub fn snapshot_image(&self, snap_id: i64) -> String {
+        format!("bytewharf-snap-{}-{snap_id}", self.instance)
+    }
+
+    /// Commits the container filesystem to a snapshot image and exports `home` to `archive`.
+    pub async fn save_snapshot(
+        &self,
+        id: i64,
+        snap_id: i64,
+        home: &str,
+        archive: &Path,
+    ) -> anyhow::Result<(String, i64)> {
+        let name = self.name(id);
+        let tag = self.snapshot_image(snap_id);
+        self.run(&["commit", &name, &tag]).await?;
+
+        if let Some(parent) = archive.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut child = Command::new(&self.bin)
+            .args(["cp", &format!("{name}:{home}/."), "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut out_file = tokio::fs::File::create(archive).await?;
+        let copied = tokio::io::copy(&mut stdout, &mut out_file).await;
+        let _ = out_file.flush().await;
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err).await;
+        }
+        let status = child.wait().await?;
+        let size = copied? as i64;
+        if !status.success() {
+            let _ = tokio::fs::remove_file(archive).await;
+            bail!("docker cp snapshot: {}", err.trim());
+        }
+        Ok((tag, size))
+    }
+
+    pub async fn remove_snapshot_image(&self, tag: &str) {
+        if !tag.is_empty() {
+            let _ = self.run(&["rmi", "--force", tag]).await;
+        }
+    }
+
+    pub async fn stats(&self, id: i64) -> anyhow::Result<ContainerStats> {
+        let out = self
+            .run(&[
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}",
+                &self.name(id),
+            ])
+            .await?;
+        let line = out.lines().next().unwrap_or("").trim();
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 6 {
+            bail!("unexpected docker stats output");
+        }
+        Ok(ContainerStats {
+            cpu_percent: parts[0].trim().to_string(),
+            mem_usage: parts[1].trim().to_string(),
+            mem_percent: parts[2].trim().to_string(),
+            net_io: parts[3].trim().to_string(),
+            block_io: parts[4].trim().to_string(),
+            pids: parts[5].trim().to_string(),
+        })
     }
 
     /// The last lines the container printed, for explaining a failure.

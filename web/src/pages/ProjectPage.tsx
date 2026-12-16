@@ -19,7 +19,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconBox, IconFileSearch, IconGitBranch, IconKey, IconPlus, IconSettings, IconUsers, IconWebhook } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconFileSearch, IconGitBranch, IconKey, IconPlus, IconSettings, IconTerminal2, IconUsers, IconWebhook } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -28,6 +28,7 @@ import { api, type ProjectSettingsView, type ProjectWithRole, type RemoteInput }
 import { AccessBindings } from '../components/AccessBindings'
 import { AuditLogPanel } from '../components/AuditLogPanel'
 import { PageState } from '../components/PageState'
+import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { WebhooksPanel } from './Automation'
 import { SecretsPanel } from './CiSettings'
 import { ImagesPanel } from './Images'
@@ -89,6 +90,11 @@ export function ProjectPage() {
                   </Tabs.Tab>
                 )}
                 {has('project.manage') && (
+                  <Tabs.Tab value="templates" leftSection={<IconTerminal2 size={16} />}>
+                    Workspace templates
+                  </Tabs.Tab>
+                )}
+                {has('project.manage') && (
                   <Tabs.Tab value="settings" leftSection={<IconSettings size={16} />}>
                     Settings
                   </Tabs.Tab>
@@ -120,6 +126,11 @@ export function ProjectPage() {
               {has('audit.read') && (
                 <Tabs.Panel value="audit" pt="md">
                   <AuditLogPanel project={p.slug} />
+                </Tabs.Panel>
+              )}
+              {has('project.manage') && (
+                <Tabs.Panel value="templates" pt="md">
+                  <WorkspaceTemplatesPanel project={p.slug} />
                 </Tabs.Panel>
               )}
               {has('project.manage') && (

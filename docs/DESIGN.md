@@ -51,8 +51,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 10. Build execution | Runner labels, pausing and queue reports, ephemeral runners, per-job CPU and memory, artifacts passed between jobs, keyed caches, JUnit test reports with history and flakiness, parallel test shards, debug reruns, notifications, a pipeline editor | A build uploads an artifact and a cache, parallel test jobs get the artifact, failures show in the run's Tests tab and notify the pusher |
 | 11. Identity and access | Custom roles, user groups, resource groups, org/project/repo role bindings, OIDC/OAuth2/SAML/LDAP SSO, TOTP two-factor authentication, organization & project settings, hash-chained audit trail | Teams sign in with SSO and 2FA, hold custom roles across scopes, and every change is recorded in a verifiable audit log |
 | 12. Secrets and connectors | Versioned secrets with rollback, rotation schedules and generators, secret access policies, Vault (Token/AppRole), AWS Secrets Manager (SigV4), and Azure Key Vault (OAuth2) connectors with auth checks | Secrets have version history and access policies, and a pipeline fetches live values from Vault, AWS, or Azure |
+| 13. Workspaces II | Org & project workspace templates, environment variables, project secret injection, HTTP & SSH port forwarding, SSH shell/exec access, snapshots & restore, container monitoring metrics | A workspace launches from a template with secrets, exposes forwarded ports and SSH, saves/restores snapshots, and reports live container metrics |
 
-Phases 1-12 are done. Phases 13-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-13 are done. Phases 14-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -405,3 +406,24 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   All connector requests resolve URLs via `resolve_url` (blocking loopback/private addresses
   unless `BYTEWHARF_REMOTES_ALLOW_PRIVATE` is set) and pin the HTTP client with redirects
   disabled.
+
+## Workspaces II (phase 13)
+
+- **Templates:** Organization-wide (`/admin/workspace-templates`) and project-scoped
+  (`/projects/{project}/workspace-templates`) templates specify container image, home directory,
+  CPU/memory limits, default environment variables, forwarded ports, and a first-start setup
+  command.
+- **Environment variables and secrets:** Workspaces accept custom `env`, `secretNames`, and
+  `ports` at creation and via `PATCH /workspaces/{id}`. Bound project secrets (including external
+  Vault/AWS/Azure secrets and `SecretPolicy` checks) are resolved at container start with event
+  `workspace` and passed via the Docker CLI's environment, never its command line.
+- **Port forwarding:** Declared TCP ports are published on `127.0.0.1::<port>` and proxied at
+  `/_bytewharf/port/<port>/...` on the workspace origin (with WebSocket upgrade support) as well
+  as over SSH `direct-tcpip`.
+- **SSH workspace access:** Connecting over SSH as `ws-<label>` authenticates with the owner's
+  registered SSH keys and attaches to the running container via `docker exec` for shell/exec
+  commands or forwards ports via `direct-tcpip`.
+- **Snapshots and monitoring:** `POST /workspaces/{id}/snapshots` commits the container image
+  (`docker commit`) and exports the home volume (`docker cp`), and workspaces can be created
+  from `snapshotId`. `GET /workspaces/{id}/metrics` reports live CPU, memory, network/block I/O,
+  PIDs, and uptime via `docker stats`.

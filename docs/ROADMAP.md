@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 113 done, 5 partly done, 367 planned, of 485.
+Status: 121 done, 4 partly done, 360 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -28,7 +28,7 @@ against the real services needs accounts there.
 | 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | done |
 | 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | done |
 | 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | done |
-| 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | planned |
+| 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | done |
 | 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | planned |
 | 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | planned |
 | 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | planned |
@@ -232,24 +232,24 @@ against the real services needs accounts there.
 | 146 | Browser-based IDE | 5 | done |
 | 147 | VS Code integration | 5 | done |
 | 148 | Container-based workspaces | 5 | done |
-| 149 | Workspace templates | 13 | planned |
+| 149 | Workspace templates | 13 | done |
 | 150 | Workspace creation from Git repositories | 5 | done |
 | 151 | Workspace provisioning | 5 | done |
 | 152 | Workspace persistence | 5 | done |
-| 153 | Workspace snapshots | 13 | planned |
+| 153 | Workspace snapshots | 13 | done |
 | 154 | Workspace suspension | 5 | done |
 | 155 | Workspace resumption | 5 | done |
 | 156 | Workspace deletion | 5 | done |
 | 157 | Workspace resource allocation | 5 | done |
 | 158 | CPU and memory limits | 5 | done |
 | 159 | Persistent storage | 5 | done |
-| 160 | Environment variable management | 13 | planned |
-| 161 | Workspace secrets | 13 | planned |
-| 162 | Port forwarding | 13 | planned |
-| 163 | SSH workspace access | 13 | planned |
+| 160 | Environment variable management | 13 | done |
+| 161 | Workspace secrets | 13 | done |
+| 162 | Port forwarding | 13 | done |
+| 163 | SSH workspace access | 13 | done |
 | 164 | Workspace lifecycle automation | 5 | done |
 | 165 | Workspace access control | 5 | done |
-| 166 | Workspace monitoring | 13 | planned |
+| 166 | Workspace monitoring | 13 | done |
 
 ### 7. Security and DevSecOps
 
@@ -297,7 +297,7 @@ against the real services needs accounts there.
 | 201 | Encrypted secret management | 3 | done |
 | 202 | Secret versioning | 12 | done |
 | 203 | Secret rotation | 12 | done |
-| 204 | Runtime secret injection | 3 | partial (pipeline secrets; workspace secrets in phase 13) |
+| 204 | Runtime secret injection | 3 | done |
 | 205 | External secret integrations | 12 | done |
 | 206 | HashiCorp Vault integration | 12 | done |
 | 207 | AWS Secrets Manager integration | 12 | done |

@@ -597,6 +597,42 @@ export interface ImageTag {
 
 export type WorkspaceStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'failed'
 
+export interface WorkspaceTemplate {
+  id: number
+  projectId: number | null
+  scope: 'org' | 'project'
+  slug: string
+  name: string
+  description: string
+  image: string
+  homeDir: string
+  cpus: string
+  memory: string
+  env: Record<string, string>
+  ports: number[]
+  setupScript: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WorkspaceTemplateInput {
+  slug: string
+  name: string
+  description: string
+  image: string
+  homeDir: string
+  cpus: string
+  memory: string
+  env: Record<string, string>
+  ports: number[]
+  setupScript: string
+}
+
+export interface ForwardedPort {
+  port: number
+  url: string | null
+}
+
 export interface Workspace {
   id: number
   userId: number
@@ -608,6 +644,19 @@ export interface Workspace {
   branch: string
   status: WorkspaceStatus
   error: string | null
+  templateId: number | null
+  templateName: string
+  image: string
+  homeDir: string
+  cpus: string
+  memory: string
+  env: Record<string, string>
+  secretNames: string[]
+  ports: number[]
+  forwardedPorts: ForwardedPort[]
+  sshCommand: string | null
+  setupScript: string
+  snapshotId: number | null
   createdAt: number
   updatedAt: number
 }
@@ -616,6 +665,38 @@ export interface WorkspaceList {
   enabled: boolean
   idleMinutes: number
   workspaces: Workspace[]
+}
+
+export interface ContainerStats {
+  cpuPercent: string
+  memUsage: string
+  memPercent: string
+  netIo: string
+  blockIo: string
+  pids: string
+}
+
+export interface WorkspaceMetrics {
+  running: boolean
+  stats: ContainerStats | null
+  uptimeSeconds: number | null
+  hostPort: number | null
+  forwardedPorts: ForwardedPort[]
+}
+
+export interface WorkspaceSnapshot {
+  id: number
+  workspaceId: number | null
+  userId: number
+  username: string
+  repoId: number
+  project: string
+  repo: string
+  name: string
+  description: string
+  imageTag: string
+  sizeBytes: number
+  createdAt: number
 }
 
 export type LoginResult = User | { twoFactorRequired: true; ticket: string }
@@ -1092,12 +1173,43 @@ export const api = {
     request<void>('DELETE', `/projects/${enc(project)}/images${query({ name })}`),
 
   workspaces: (all = false) => request<WorkspaceList>('GET', `/workspaces${all ? '?all=true' : ''}`),
-  createWorkspace: (project: string, repo: string, branch: string) =>
-    request<Workspace>('POST', '/workspaces', { project, repo, branch }),
+  createWorkspace: (
+    project: string,
+    repo: string,
+    branch: string,
+    opts?: { template?: string; env?: Record<string, string>; secretNames?: string[]; ports?: number[]; snapshotId?: number },
+  ) => request<Workspace>('POST', '/workspaces', { project, repo, branch, ...opts }),
+  updateWorkspaceConfig: (
+    id: number,
+    cfg: { env?: Record<string, string>; secretNames?: string[]; ports?: number[] },
+  ) => request<Workspace>('PATCH', `/workspaces/${id}`, cfg),
+  workspaceMetrics: (id: number) => request<WorkspaceMetrics>('GET', `/workspaces/${id}/metrics`),
   startWorkspace: (id: number) => request<Workspace>('POST', `/workspaces/${id}/start`),
   stopWorkspace: (id: number) => request<Workspace>('POST', `/workspaces/${id}/stop`),
   deleteWorkspace: (id: number) => request<void>('DELETE', `/workspaces/${id}`),
   openWorkspace: (id: number) => request<{ url: string }>('POST', `/workspaces/${id}/open`),
+
+  orgWorkspaceTemplates: () => request<WorkspaceTemplate[]>('GET', '/admin/workspace-templates'),
+  createOrgWorkspaceTemplate: (t: WorkspaceTemplateInput) =>
+    request<WorkspaceTemplate>('POST', '/admin/workspace-templates', t),
+  updateOrgWorkspaceTemplate: (id: number, t: WorkspaceTemplateInput) =>
+    request<WorkspaceTemplate>('PUT', `/admin/workspace-templates/${id}`, t),
+  deleteOrgWorkspaceTemplate: (id: number) => request<void>('DELETE', `/admin/workspace-templates/${id}`),
+
+  projectWorkspaceTemplates: (project: string) =>
+    request<WorkspaceTemplate[]>('GET', `/projects/${enc(project)}/workspace-templates`),
+  createProjectWorkspaceTemplate: (project: string, t: WorkspaceTemplateInput) =>
+    request<WorkspaceTemplate>('POST', `/projects/${enc(project)}/workspace-templates`, t),
+  updateProjectWorkspaceTemplate: (project: string, id: number, t: WorkspaceTemplateInput) =>
+    request<WorkspaceTemplate>('PUT', `/projects/${enc(project)}/workspace-templates/${id}`, t),
+  deleteProjectWorkspaceTemplate: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/workspace-templates/${id}`),
+
+  workspaceSnapshots: (all = false) =>
+    request<WorkspaceSnapshot[]>('GET', `/workspaces/snapshots${all ? '?all=true' : ''}`),
+  createWorkspaceSnapshot: (id: number, body: { name: string; description: string }) =>
+    request<WorkspaceSnapshot>('POST', `/workspaces/${id}/snapshots`, body),
+  deleteWorkspaceSnapshot: (id: number) => request<void>('DELETE', `/workspaces/snapshots/${id}`),
 
   runners: () => request<Runner[]>('GET', '/admin/runners'),
   createRunner: (name: string) => request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name }),

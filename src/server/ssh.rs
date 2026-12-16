@@ -82,6 +82,7 @@ impl Server for SshServer {
         Connection {
             state: self.state.clone(),
             user: None,
+            ssh_user: String::new(),
             channels: HashMap::new(),
             protocol: None,
         }
@@ -95,6 +96,7 @@ impl Server for SshServer {
 struct Connection {
     state: AppState,
     user: Option<User>,
+    ssh_user: String,
     /// Channels opened but not yet given a command.
     channels: HashMap<ChannelId, Channel<Msg>>,
     /// The client's GIT_PROTOCOL (such as `version=2`).
@@ -109,13 +111,14 @@ impl Handler for Connection {
 
     async fn auth_publickey(
         &mut self,
-        _user: &str,
+        user: &str,
         key: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         let fingerprint = key.public_key.fingerprint(HashAlg::Sha256).to_string();
         match self.state.store.ssh_key_user(fingerprint).await {
-            Ok(user) => {
-                self.user = Some(user);
+            Ok(u) => {
+                self.user = Some(u);
+                self.ssh_user = user.to_string();
                 Ok(Auth::Accept)
             }
             Err(_) => Ok(Auth::reject()),
@@ -166,6 +169,75 @@ impl Handler for Connection {
         Ok(())
     }
 
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.ssh_user.starts_with("ws-") {
+            session.channel_success(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(label) = self.ssh_user.strip_prefix("ws-") else {
+            return Ok(());
+        };
+        let Some(user) = self.user.as_ref() else {
+            return Ok(());
+        };
+        if !matches!(host_to_connect, "127.0.0.1" | "localhost") {
+            return Ok(());
+        }
+        let Ok(port) = u16::try_from(port_to_connect) else {
+            return Ok(());
+        };
+        let Ok(ws) = self.state.store.workspace_by_label(label.to_string()).await else {
+            return Ok(());
+        };
+        if ws.user_id != user.id || ws.status != crate::store::WorkspaceStatus::Running {
+            return Ok(());
+        }
+        let target_port = if port == 8080 {
+            ws.host_port.and_then(|p| u16::try_from(p).ok())
+        } else {
+            ws.port_bindings.get(&port).copied()
+        };
+        let Some(host_port) = target_port else {
+            return Ok(());
+        };
+        let Ok(mut tcp) = tokio::net::TcpStream::connect(("127.0.0.1", host_port)).await else {
+            return Ok(());
+        };
+        reply.accept().await;
+        let state = self.state.clone();
+        let ws_id = ws.id;
+        tokio::spawn(async move {
+            let _guard = state.activity.enter(ws_id);
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+        });
+        Ok(())
+    }
+
     async fn shell_request(
         &mut self,
         channel: ChannelId,
@@ -174,6 +246,17 @@ impl Handler for Connection {
         let Some(ch) = self.channels.remove(&channel) else {
             return session.channel_failure(channel);
         };
+        if let Some(label) = self.ssh_user.strip_prefix("ws-")
+            && let Some(user) = self.user.clone()
+        {
+            session.channel_success(channel)?;
+            let state = self.state.clone();
+            let label = label.to_string();
+            tokio::spawn(async move {
+                run_workspace(state, user, &label, ch, None).await;
+            });
+            return Ok(());
+        }
         session.channel_success(channel)?;
         let name = self
             .user
@@ -183,7 +266,7 @@ impl Handler for Connection {
         tokio::spawn(async move {
             let (_, write) = ch.split();
             let msg = format!(
-                "Hi {name}! You are signed in, but Bytewharf does not provide shell access.\r\n"
+                "Hi {name}! You are signed in. For workspace shell access connect as ws-<label>.\r\n"
             );
             let _ = write.extended_data_bytes(1, msg.into_bytes()).await;
             finish(&write, 1).await;
@@ -203,6 +286,13 @@ impl Handler for Connection {
         session.channel_success(channel)?;
         let command = String::from_utf8_lossy(data).into_owned();
         let state = self.state.clone();
+        if let Some(label) = self.ssh_user.strip_prefix("ws-") {
+            let label = label.to_string();
+            tokio::spawn(async move {
+                run_workspace(state, user, &label, ch, Some(&command)).await;
+            });
+            return Ok(());
+        }
         let protocol = self.protocol.clone();
         tokio::spawn(async move {
             run(state, user, protocol, ch, &command).await;
@@ -342,7 +432,7 @@ async fn run(
     channel: Channel<Msg>,
     line: &str,
 ) {
-    let (mut read, write) = channel.split();
+    let (read, write) = channel.split();
     let command = match parse_command(line) {
         Ok(c) => c,
         Err(e) => return fail(&write, &e).await,
@@ -386,7 +476,7 @@ async fn run(
             } else {
                 (None, String::new())
             };
-            let mut child = match state
+            let child = match state
                 .git
                 .ssh_service(repo.id, push, &rules, protocol.as_deref())
                 .spawn()
@@ -397,48 +487,96 @@ async fn run(
                     return fail(&write, "internal server error").await;
                 }
             };
-            let mut stdin = child.stdin.take().expect("piped");
-            let mut stdout = child.stdout.take().expect("piped");
-            let mut stderr = child.stderr.take().expect("piped");
-            let mut out = write.make_writer();
-            let mut err = write.make_writer_ext(Some(1));
-            let to_client = tokio::spawn(async move {
-                let _ = copy(&mut stdout, &mut out).await;
-                let _ = out.flush().await;
-            });
-            let err_to_client = tokio::spawn(async move {
-                let _ = copy(&mut stderr, &mut err).await;
-                let _ = err.flush().await;
-            });
-            // The client's input goes to git until the client sends EOF; git may finish first.
-            let from_client = tokio::spawn(async move {
-                while let Some(msg) = read.wait().await {
-                    match msg {
-                        ChannelMsg::Data { data } => {
-                            if stdin.write_all(&data).await.is_err() {
-                                break;
-                            }
-                        }
-                        ChannelMsg::Eof | ChannelMsg::Close => break,
-                        _ => {}
-                    }
-                }
-                drop(stdin);
-            });
-            let status = child.wait().await;
-            let _ = to_client.await;
-            let _ = err_to_client.await;
-            from_client.abort();
-            let code = match status {
-                Ok(s) => s.code().unwrap_or(128) as u32,
-                Err(_) => 128,
-            };
+            let code = pump_child(child, read, &write).await;
             finish(&write, code).await;
             if let Some(before) = before {
                 after_push(state, repo, before, Some(user)).await;
             }
         }
     }
+}
+
+async fn pump_child(
+    mut child: tokio::process::Child,
+    mut read: russh::ChannelReadHalf,
+    write: &ChannelWriteHalf<Msg>,
+) -> u32 {
+    let mut stdin = child.stdin.take().expect("piped");
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    let mut out = write.make_writer();
+    let mut err = write.make_writer_ext(Some(1));
+    let to_client = tokio::spawn(async move {
+        let _ = copy(&mut stdout, &mut out).await;
+        let _ = out.flush().await;
+    });
+    let err_to_client = tokio::spawn(async move {
+        let _ = copy(&mut stderr, &mut err).await;
+        let _ = err.flush().await;
+    });
+    let from_client = tokio::spawn(async move {
+        while let Some(msg) = read.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if stdin.write_all(&data).await.is_err() {
+                        break;
+                    }
+                }
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        drop(stdin);
+    });
+    let status = child.wait().await;
+    let _ = to_client.await;
+    let _ = err_to_client.await;
+    from_client.abort();
+    match status {
+        Ok(s) => s.code().unwrap_or(128) as u32,
+        Err(_) => 128,
+    }
+}
+
+async fn run_workspace(
+    state: AppState,
+    user: User,
+    label: &str,
+    channel: Channel<Msg>,
+    command: Option<&str>,
+) {
+    let (read, write) = channel.split();
+    let ws = match state.store.workspace_by_label(label.to_string()).await {
+        Ok(w) if w.user_id == user.id => w,
+        _ => return fail(&write, "workspace not found").await,
+    };
+    if ws.status != crate::store::WorkspaceStatus::Running {
+        return fail(
+            &write,
+            &format!("workspace is {}; start it first", ws.status.as_str()),
+        )
+        .await;
+    }
+    let _guard = state.activity.enter(ws.id);
+    let container = state.docker.name(ws.id);
+    let mut cmd = tokio::process::Command::new(&state.docker.bin);
+    cmd.args(["exec", "-i", &container, "sh"]);
+    if let Some(c) = command {
+        cmd.args(["-c", c]);
+    }
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(workspace = ws.id, "ssh docker exec failed: {e}");
+            return fail(&write, "could not attach to workspace container").await;
+        }
+    };
+    let code = pump_child(child, read, &write).await;
+    finish(&write, code).await;
 }
 
 #[cfg(test)]

@@ -244,6 +244,14 @@ pub fn router(state: AppState) -> Router {
             "/admin/connectors/{id}/test",
             post(connectors::test_org_connector),
         )
+        .route(
+            "/admin/workspace-templates",
+            get(workspaces::list_org_templates).post(workspaces::create_org_template),
+        )
+        .route(
+            "/admin/workspace-templates/{id}",
+            put(workspaces::update_org_template).delete(workspaces::delete_org_template),
+        )
         .route("/admin/audit", get(audit::org_audit))
         .route("/admin/audit/verify", get(audit::verify))
         .route("/admin/audit/export", get(audit::export))
@@ -484,6 +492,14 @@ pub fn router(state: AppState) -> Router {
             post(connectors::test_project_connector),
         )
         .route(
+            "/projects/{project}/workspace-templates",
+            get(workspaces::list_project_templates).post(workspaces::create_project_template),
+        )
+        .route(
+            "/projects/{project}/workspace-templates/{id}",
+            put(workspaces::update_project_template).delete(workspaces::delete_project_template),
+        )
+        .route(
             "/admin/runners",
             get(builds::list_runners).post(ci::create_runner),
         )
@@ -543,13 +559,25 @@ pub fn router(state: AppState) -> Router {
             "/workspaces",
             get(workspaces::list).post(workspaces::create),
         )
+        .route("/workspaces/snapshots", get(workspaces::list_snapshots))
+        .route(
+            "/workspaces/snapshots/{id}",
+            axum::routing::delete(workspaces::delete_snapshot),
+        )
         .route(
             "/workspaces/{id}",
-            get(workspaces::get).delete(workspaces::delete),
+            get(workspaces::get)
+                .patch(workspaces::update_config)
+                .delete(workspaces::delete),
         )
         .route("/workspaces/{id}/start", post(workspaces::start))
         .route("/workspaces/{id}/stop", post(workspaces::stop))
         .route("/workspaces/{id}/open", post(workspaces::open))
+        .route("/workspaces/{id}/metrics", get(workspaces::metrics))
+        .route(
+            "/workspaces/{id}/snapshots",
+            post(workspaces::create_snapshot),
+        )
         .route("/runner/claim", post(ci::claim))
         .route("/runner/job/source", get(ci::job_source))
         .route("/runner/job/heartbeat", post(ci::job_heartbeat))

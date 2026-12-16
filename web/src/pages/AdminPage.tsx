@@ -34,6 +34,7 @@ import {
   IconServer,
   IconSettings,
   IconShield,
+  IconTerminal2,
   IconTrash,
   IconUserPlus,
   IconUsers,
@@ -48,6 +49,7 @@ import { AuditLogPanel } from '../components/AuditLogPanel'
 import { ConnectorsPanel } from '../components/ConnectorsPanel'
 import { CopyField } from '../components/CopyField'
 import { PageState } from '../components/PageState'
+import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
 
 export function AdminPage() {
@@ -62,6 +64,7 @@ export function AdminPage() {
     has('org.access.manage') && { value: 'access', label: 'Roles & Access', icon: <IconShield size={16} /> },
     has('org.settings.manage') && { value: 'sso', label: 'Sign-in providers', icon: <IconKey size={16} /> },
     has('org.settings.manage') && { value: 'connectors', label: 'Secret connectors', icon: <IconPlugConnected size={16} /> },
+    has('org.settings.manage') && { value: 'templates', label: 'Workspace templates', icon: <IconTerminal2 size={16} /> },
     has('org.settings.manage') && { value: 'settings', label: 'Settings', icon: <IconSettings size={16} /> },
     has('org.audit.read') && { value: 'audit', label: 'Audit log', icon: <IconFileSearch size={16} /> },
     has('org.runners.manage') && { value: 'runners', label: 'Runners', icon: <IconServer size={16} /> },
@@ -106,6 +109,11 @@ export function AdminPage() {
               {has('org.settings.manage') && (
                 <Tabs.Panel value="connectors" pt="md">
                   <ConnectorsPanel />
+                </Tabs.Panel>
+              )}
+              {has('org.settings.manage') && (
+                <Tabs.Panel value="templates" pt="md">
+                  <WorkspaceTemplatesPanel />
                 </Tabs.Panel>
               )}
               {has('org.settings.manage') && (
