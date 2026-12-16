@@ -826,6 +826,22 @@ governed multi-stage release orchestration, calendars, and rollback:
   Gates environment promotions behind CAB approvals and active calendar freeze windows while
   recording immutable audit events (`release_events`) and 1-click rollback (`POST …/rollback`).
 
+## Integrations (phase 33)
+
+`src/integrations.rs`, `src/server/integrations.rs`, `src/store/integrations.rs`, `src/bin/bw.rs`,
+migration `0033`. Connects external developer tools alongside GraphQL, OpenAPI, CLI & Terraform
+provider discovery:
+
+- **Encrypted external connectors & health monitoring (`platform_integrations`):** Supports GitHub,
+  GitLab, Bitbucket, Jenkins, Jira, Slack, Teams, AWS, Azure, GCP, and custom webhooks with AEAD-
+  sealed credentials (`secrets.seal`), SSRF-safe health checks (`POST …/health`), and provider-native
+  payload formatting (`format_provider_payload`).
+- **Event orchestration & delivery tracking (`integration_orchestrations`, `integration_deliveries`):**
+  Dispatches outbound webhooks/issues/build triggers cleanly with delivery audit logs.
+- **REST/OpenAPI, GraphQL, `bw` CLI & Terraform provider:** Exposes `/api/v1/openapi.json`,
+  `/api/v1/graphql` (`execute_graphql_query`), `/.well-known/terraform.json` + provider resource
+  schema, and the `bw` command-line binary (`src/bin/bw.rs`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

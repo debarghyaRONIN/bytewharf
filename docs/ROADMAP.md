@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 417 done, 4 partly done, 64 planned, of 485.
+Status: 432 done, 4 partly done, 49 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -48,7 +48,7 @@ against the real services needs accounts there.
 | 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | done |
 | 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | done |
 | 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | done |
-| 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | planned |
+| 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | done |
 | 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | planned |
 | 35 | AI and autonomous delivery | 20, 284, 300, 396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428 | planned |
 | 36 | Scale and resilience | 451, 452, 453, 454, 455, 466 | planned |
@@ -577,28 +577,28 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 429 | REST API | 33 | planned |
-| 430 | GraphQL/API integrations where supported | 33 | planned |
-| 431 | Command-line client | 33 | planned |
-| 432 | Terraform provider | 33 | planned |
-| 433 | GitHub integration | 33 | planned |
-| 434 | GitLab integration | 33 | planned |
-| 435 | Bitbucket integration | 33 | planned |
-| 436 | Jenkins integration | 33 | planned |
-| 437 | Jira integration | 33 | planned |
-| 438 | Slack integration | 33 | planned |
-| 439 | Microsoft Teams integration | 33 | planned |
-| 440 | Cloud provider integrations | 33 | planned |
+| 429 | REST API | 33 | done |
+| 430 | GraphQL/API integrations where supported | 33 | done |
+| 431 | Command-line client | 33 | done |
+| 432 | Terraform provider | 33 | done |
+| 433 | GitHub integration | 33 | done |
+| 434 | GitLab integration | 33 | done |
+| 435 | Bitbucket integration | 33 | done |
+| 436 | Jenkins integration | 33 | done |
+| 437 | Jira integration | 33 | done |
+| 438 | Slack integration | 33 | done |
+| 439 | Microsoft Teams integration | 33 | done |
+| 440 | Cloud provider integrations | 33 | done |
 | 441 | Container registry integrations | 19 | done |
 | 442 | Monitoring platform integrations | 28 | done |
 | 443 | Security scanner integrations | 22 | done |
 | 444 | Incident management integrations | 28 | done |
 | 445 | Webhook integrations | 8 | done |
-| 446 | Custom connectors | 33 | planned |
+| 446 | Custom connectors | 33 | done |
 | 447 | Integration authentication management | 12 | done |
-| 448 | Integration health monitoring | 33 | planned |
+| 448 | Integration health monitoring | 33 | done |
 | 449 | Event-driven automation | 8 | done |
-| 450 | External service orchestration | 33 | planned |
+| 450 | External service orchestration | 33 | done |
 
 ### 20. Enterprise infrastructure and reliability
 

@@ -2811,6 +2811,21 @@ export const api = {
     request<ReleaseRecord>('POST', `/projects/${enc(project)}/releases/${id}/rollback`, { reason: reason ?? '' }),
   releaseCalendar: (project: string) =>
     request<ReleaseCalendarWindow[]>('GET', `/projects/${enc(project)}/releases/calendar`),
+  platformIntegrations: (project: string) =>
+    request<PlatformIntegration[]>('GET', `/projects/${enc(project)}/integrations`),
+  createPlatformIntegration: (
+    project: string,
+    body: { slug: string; name: string; provider: string; category?: string; baseUrl?: string; tokenOrSecret?: string },
+  ) => request<PlatformIntegration>('POST', `/projects/${enc(project)}/integrations`, body),
+  checkPlatformIntegrationHealth: (project: string, id: number) =>
+    request<PlatformIntegration>('POST', `/projects/${enc(project)}/integrations/${id}/health`, {}),
+  dispatchPlatformIntegration: (
+    project: string,
+    id: number,
+    body: { actionKind: string; params: Record<string, unknown> },
+  ) => request<IntegrationDelivery>('POST', `/projects/${enc(project)}/integrations/${id}/dispatch`, body),
+  platformIntegrationDeliveries: (project: string) =>
+    request<IntegrationDelivery[]>('GET', `/projects/${enc(project)}/integrations/deliveries`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3950,4 +3965,27 @@ export interface ReleaseCalendarWindow {
   startsAt: number
   endsAt: number
   reason: string
+}
+
+export interface PlatformIntegration {
+  id: number
+  slug: string
+  name: string
+  provider: string
+  category: string
+  baseUrl: string
+  hasSecret: boolean
+  healthStatus: string
+  healthMessage: string
+}
+
+export interface IntegrationDelivery {
+  id: number
+  integrationId: number
+  actionKind: string
+  targetUrl: string
+  statusCode: number
+  success: boolean
+  durationMs: number
+  createdAt: number
 }

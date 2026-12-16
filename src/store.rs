@@ -23,6 +23,7 @@ mod gitops;
 mod iac;
 mod identity;
 mod insights;
+mod integrations;
 mod observability;
 mod operations;
 mod packages;
@@ -55,6 +56,7 @@ pub use gitops::*;
 pub use iac::*;
 pub use identity::*;
 pub use insights::*;
+pub use integrations::*;
 pub use observability::*;
 pub use operations::*;
 pub use packages::*;
@@ -239,6 +241,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0032_release_management",
         include_str!("../migrations/0032_release_management.sql"),
+    ),
+    (
+        "0033_integrations",
+        include_str!("../migrations/0033_integrations.sql"),
     ),
 ];
 

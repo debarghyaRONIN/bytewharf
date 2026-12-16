@@ -17,6 +17,7 @@ mod gitops;
 mod iac;
 mod identity;
 mod insights;
+mod integrations;
 mod lfs;
 mod observability;
 mod operations;
@@ -1681,6 +1682,33 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project}/releases/calendar",
             get(releases::list_calendar).post(releases::create_calendar_window),
         )
+        // Integrations, GraphQL, OpenAPI & Terraform provider (Phase 33)
+        .route("/openapi.json", get(integrations::openapi_json))
+        .route("/graphql", post(integrations::graphql_endpoint))
+        .route(
+            "/terraform/providers/v1/schema",
+            get(integrations::terraform_provider_schema),
+        )
+        .route(
+            "/projects/{project}/integrations",
+            get(integrations::list_integrations).post(integrations::create_integration),
+        )
+        .route(
+            "/projects/{project}/integrations/{id}/health",
+            post(integrations::check_health),
+        )
+        .route(
+            "/projects/{project}/integrations/{id}/dispatch",
+            post(integrations::dispatch_action),
+        )
+        .route(
+            "/projects/{project}/integrations/orchestrations",
+            get(integrations::list_orchestrations).post(integrations::create_orchestration),
+        )
+        .route(
+            "/projects/{project}/integrations/deliveries",
+            get(integrations::list_deliveries),
+        )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -1694,6 +1722,10 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .nest("/api/v1", api)
+        .route(
+            "/.well-known/terraform.json",
+            get(integrations::terraform_well_known),
+        )
         .route("/healthz", get(operations::health))
         .route("/git/{project}/{repo}/{*rest}", any(git::handle))
         .route("/hooks/{token}", post(events::call_trigger))

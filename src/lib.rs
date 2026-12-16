@@ -14,6 +14,7 @@ pub mod gitops;
 pub mod gitrepo;
 pub mod iac;
 pub mod insights;
+pub mod integrations;
 pub mod junit;
 pub mod observability;
 pub mod packages;
