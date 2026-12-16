@@ -21,6 +21,7 @@ mod feature_flags;
 mod gitops;
 mod iac;
 mod identity;
+mod observability;
 mod operations;
 mod packages;
 mod progressive;
@@ -48,6 +49,7 @@ pub use feature_flags::*;
 pub use gitops::*;
 pub use iac::*;
 pub use identity::*;
+pub use observability::*;
 pub use operations::*;
 pub use packages::*;
 pub use progressive::*;
@@ -210,6 +212,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0026_testing_quality.sql"),
     ),
     ("0027_chaos", include_str!("../migrations/0027_chaos.sql")),
+    (
+        "0028_observability",
+        include_str!("../migrations/0028_observability.sql"),
+    ),
 ];
 
 #[derive(Clone)]

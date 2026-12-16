@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 320 done, 4 partly done, 161 planned, of 485.
+Status: 344 done, 4 partly done, 137 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -43,7 +43,7 @@ against the real services needs accounts there.
 | 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | done |
 | 26 | Testing and quality | 285, 286, 287, 288, 293, 296, 297, 298, 299 | done |
 | 27 | Chaos engineering | 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315 | done |
-| 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | planned |
+| 28 | Observability and reliability | 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 335, 336, 337, 338, 442, 444 | done |
 | 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | planned |
 | 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | planned |
 | 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | planned |
@@ -439,29 +439,29 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 316 | Centralized logging | 28 | planned |
-| 317 | Application monitoring | 28 | planned |
-| 318 | Infrastructure monitoring | 28 | planned |
-| 319 | Deployment monitoring | 28 | planned |
-| 320 | Pipeline monitoring | 28 | planned |
-| 321 | Distributed tracing integrations | 28 | planned |
-| 322 | Error tracking | 28 | planned |
-| 323 | Continuous error tracking | 28 | planned |
-| 324 | Service health monitoring | 28 | planned |
-| 325 | Service reliability management | 28 | planned |
-| 326 | Incident detection | 28 | planned |
-| 327 | Incident management integrations | 28 | planned |
-| 328 | Alert management | 28 | planned |
-| 329 | Notification management | 28 | planned |
-| 330 | Service-level objectives (SLOs) | 28 | planned |
-| 331 | Service-level indicators (SLIs) | 28 | planned |
-| 332 | Service-level agreements (SLAs) | 28 | planned |
-| 333 | Reliability dashboards | 28 | planned |
+| 316 | Centralized logging | 28 | done |
+| 317 | Application monitoring | 28 | done |
+| 318 | Infrastructure monitoring | 28 | done |
+| 319 | Deployment monitoring | 28 | done |
+| 320 | Pipeline monitoring | 28 | done |
+| 321 | Distributed tracing integrations | 28 | done |
+| 322 | Error tracking | 28 | done |
+| 323 | Continuous error tracking | 28 | done |
+| 324 | Service health monitoring | 28 | done |
+| 325 | Service reliability management | 28 | done |
+| 326 | Incident detection | 28 | done |
+| 327 | Incident management integrations | 28 | done |
+| 328 | Alert management | 28 | done |
+| 329 | Notification management | 28 | done |
+| 330 | Service-level objectives (SLOs) | 28 | done |
+| 331 | Service-level indicators (SLIs) | 28 | done |
+| 332 | Service-level agreements (SLAs) | 28 | done |
+| 333 | Reliability dashboards | 28 | done |
 | 334 | Deployment verification metrics | 17 | done |
-| 335 | Failure rate monitoring | 28 | planned |
-| 336 | Mean Time to Recovery (MTTR) tracking | 28 | planned |
-| 337 | Incident correlation | 28 | planned |
-| 338 | Root cause analysis | 28 | planned |
+| 335 | Failure rate monitoring | 28 | done |
+| 336 | Mean Time to Recovery (MTTR) tracking | 28 | done |
+| 337 | Incident correlation | 28 | done |
+| 338 | Root cause analysis | 28 | done |
 
 ### 15. Internal developer portal
 
@@ -590,9 +590,9 @@ against the real services needs accounts there.
 | 439 | Microsoft Teams integration | 33 | planned |
 | 440 | Cloud provider integrations | 33 | planned |
 | 441 | Container registry integrations | 19 | done |
-| 442 | Monitoring platform integrations | 28 | planned |
+| 442 | Monitoring platform integrations | 28 | done |
 | 443 | Security scanner integrations | 22 | done |
-| 444 | Incident management integrations | 28 | planned |
+| 444 | Incident management integrations | 28 | done |
 | 445 | Webhook integrations | 8 | done |
 | 446 | Custom connectors | 33 | planned |
 | 447 | Integration authentication management | 12 | done |

@@ -16,6 +16,7 @@ mod gitops;
 mod iac;
 mod identity;
 mod lfs;
+mod observability;
 mod operations;
 mod packages;
 mod progressive;
@@ -1485,6 +1486,75 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/chaos/report",
             get(chaos::resilience_report),
+        )
+        // Observability and reliability (Phase 28)
+        .route(
+            "/projects/{project}/observability/dashboard",
+            get(observability::dashboard),
+        )
+        .route(
+            "/projects/{project}/observability/integrations",
+            get(observability::list_integrations).post(observability::create_integration),
+        )
+        .route(
+            "/projects/{project}/observability/integrations/{id}/test",
+            post(observability::test_integration),
+        )
+        .route(
+            "/projects/{project}/observability/logs",
+            get(observability::query_logs).post(observability::ingest_logs),
+        )
+        .route(
+            "/projects/{project}/observability/metrics",
+            get(observability::query_metrics).post(observability::ingest_metrics),
+        )
+        .route(
+            "/projects/{project}/observability/traces",
+            get(observability::list_traces).post(observability::ingest_spans),
+        )
+        .route(
+            "/projects/{project}/observability/traces/{trace_id}",
+            get(observability::get_trace),
+        )
+        .route(
+            "/projects/{project}/observability/errors",
+            get(observability::list_errors).post(observability::record_error),
+        )
+        .route(
+            "/projects/{project}/observability/errors/{id}",
+            patch(observability::update_error),
+        )
+        .route(
+            "/projects/{project}/observability/slos",
+            get(observability::list_slos).post(observability::create_slo),
+        )
+        .route(
+            "/projects/{project}/observability/slos/{id}/record",
+            post(observability::record_slo_events),
+        )
+        .route(
+            "/projects/{project}/observability/alert-rules",
+            get(observability::list_alert_rules).post(observability::create_alert_rule),
+        )
+        .route(
+            "/projects/{project}/observability/alerts",
+            get(observability::list_alerts),
+        )
+        .route(
+            "/projects/{project}/observability/alerts/evaluate",
+            post(observability::evaluate_alerts),
+        )
+        .route(
+            "/projects/{project}/observability/incidents",
+            get(observability::list_incidents).post(observability::create_incident),
+        )
+        .route(
+            "/projects/{project}/observability/incidents/{id}",
+            patch(observability::update_incident),
+        )
+        .route(
+            "/projects/{project}/observability/incidents/{id}/correlate",
+            post(observability::correlate_incident),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

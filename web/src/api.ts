@@ -2659,6 +2659,70 @@ export const api = {
     request<{ gameday: ChaosGameDay; runs: ChaosExperimentRun[] }>('POST', `/projects/${enc(project)}/chaos/gamedays/${id}/run`, {}),
   chaosReport: (project: string) =>
     request<ChaosResilienceReport>('GET', `/projects/${enc(project)}/chaos/report`),
+  obsDashboard: (project: string) =>
+    request<ReliabilityDashboard>('GET', `/projects/${enc(project)}/observability/dashboard`),
+  obsIntegrations: (project: string) =>
+    request<ObsIntegration[]>('GET', `/projects/${enc(project)}/observability/integrations`),
+  createObsIntegration: (
+    project: string,
+    body: { name: string; kind: string; category?: string; endpointUrl?: string },
+  ) => request<ObsIntegration>('POST', `/projects/${enc(project)}/observability/integrations`, body),
+  testObsIntegration: (project: string, id: number) =>
+    request<ObsIntegration>('POST', `/projects/${enc(project)}/observability/integrations/${id}/test`, {}),
+  obsLogs: (project: string, params?: { service?: string; level?: string; q?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.service) qs.set('service', params.service)
+    if (params?.level) qs.set('level', params.level)
+    if (params?.q) qs.set('q', params.q)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<ObsLogEntry[]>('GET', `/projects/${enc(project)}/observability/logs${suffix}`)
+  },
+  ingestObsLogs: (
+    project: string,
+    logs: { service: string; level: string; message: string; traceId?: string }[],
+  ) => request<{ ingested: number }>('POST', `/projects/${enc(project)}/observability/logs`, { logs }),
+  obsMetrics: (project: string) =>
+    request<ObsMetricPoint[]>('GET', `/projects/${enc(project)}/observability/metrics`),
+  ingestObsMetrics: (
+    project: string,
+    metrics: { kind: string; service: string; metricName: string; value: number; unit?: string }[],
+  ) => request<{ ingested: number }>('POST', `/projects/${enc(project)}/observability/metrics`, { metrics }),
+  obsTraces: (project: string) =>
+    request<ObsTraceSummary[]>('GET', `/projects/${enc(project)}/observability/traces`),
+  obsErrors: (project: string) =>
+    request<ObsErrorIssue[]>('GET', `/projects/${enc(project)}/observability/errors`),
+  recordObsError: (
+    project: string,
+    body: { service: string; errorType: string; message: string; stackTrace?: string; releaseSha?: string },
+  ) => request<ObsErrorIssue>('POST', `/projects/${enc(project)}/observability/errors`, body),
+  updateObsError: (project: string, id: number, status: string) =>
+    request<ObsErrorIssue>('PATCH', `/projects/${enc(project)}/observability/errors/${id}`, { status }),
+  obsSlos: (project: string) =>
+    request<ObsSlo[]>('GET', `/projects/${enc(project)}/observability/slos`),
+  createObsSlo: (
+    project: string,
+    body: { name: string; service: string; sliType: string; targetPct: number; windowDays?: number },
+  ) => request<ObsSlo>('POST', `/projects/${enc(project)}/observability/slos`, body),
+  recordObsSloEvents: (project: string, id: number, goodEvents: number, totalEvents: number) =>
+    request<ObsSlo>('POST', `/projects/${enc(project)}/observability/slos/${id}/record`, { goodEvents, totalEvents }),
+  obsAlertRules: (project: string) =>
+    request<ObsAlertRule[]>('GET', `/projects/${enc(project)}/observability/alert-rules`),
+  createObsAlertRule: (
+    project: string,
+    body: { name: string; service?: string; metricName: string; comparator: string; threshold: number; severity?: string; autoOpenIncident?: boolean },
+  ) => request<ObsAlertRule>('POST', `/projects/${enc(project)}/observability/alert-rules`, body),
+  obsAlerts: (project: string) =>
+    request<ObsAlert[]>('GET', `/projects/${enc(project)}/observability/alerts`),
+  evaluateObsAlerts: (project: string) =>
+    request<{ firedAlerts: ObsAlert[]; openedIncidents: ObsIncident[] }>('POST', `/projects/${enc(project)}/observability/alerts/evaluate`, {}),
+  obsIncidents: (project: string) =>
+    request<ObsIncident[]>('GET', `/projects/${enc(project)}/observability/incidents`),
+  createObsIncident: (
+    project: string,
+    body: { title: string; service?: string; severity?: string; summary?: string },
+  ) => request<ObsIncident>('POST', `/projects/${enc(project)}/observability/incidents`, body),
+  updateObsIncident: (project: string, id: number, status: string, summary?: string) =>
+    request<ObsIncident>('PATCH', `/projects/${enc(project)}/observability/incidents/${id}`, { status, summary }),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3485,4 +3549,121 @@ export interface ChaosResilienceReport {
   steadyStatePassRatePct: number
   byTargetKind: Record<string, number>
   gamedaysCount: number
+}
+
+export interface ReliabilityDashboard {
+  totalLogs: number
+  errorLogs: number
+  totalMetrics: number
+  tracesCount: number
+  openErrors: number
+  regressedErrors: number
+  totalSlos: number
+  slosCompliant: number
+  firingAlerts: number
+  openIncidents: number
+  resolvedIncidents: number
+  avgMttrMs: number
+  failureRatePct: number
+  pipelineFailureRatePct: number
+  integrationsCount: number
+}
+
+export interface ObsIntegration {
+  id: number
+  name: string
+  kind: string
+  category: string
+  endpointUrl: string
+  status: string
+  statusMessage: string
+}
+
+export interface ObsLogEntry {
+  id: number
+  service: string
+  environment: string
+  level: string
+  message: string
+  traceId: string
+  timestampMs: number
+}
+
+export interface ObsMetricPoint {
+  id: number
+  kind: string
+  service: string
+  metricName: string
+  value: number
+  unit: string
+  timestampMs: number
+}
+
+export interface ObsTraceSummary {
+  traceId: string
+  spanCount: number
+  maxDurationMs: number
+  errorSpans: number
+  startedAt: number
+}
+
+export interface ObsErrorIssue {
+  id: number
+  fingerprint: string
+  service: string
+  errorType: string
+  sampleMessage: string
+  status: string
+  occurrences: number
+  regressionCount: number
+  lastSeenAt: number
+}
+
+export interface ObsSlo {
+  id: number
+  name: string
+  service: string
+  sliType: string
+  targetPct: number
+  goodEvents: number
+  totalEvents: number
+  currentSliPct: number
+  errorBudgetRemainingPct: number
+  burnRate: number
+  slaCompliant: boolean
+}
+
+export interface ObsAlertRule {
+  id: number
+  name: string
+  service: string
+  metricName: string
+  comparator: string
+  threshold: number
+  severity: string
+  autoOpenIncident: boolean
+}
+
+export interface ObsAlert {
+  id: number
+  ruleId: number
+  status: string
+  metricValue: number
+  message: string
+  notified: boolean
+  firedAt: number
+}
+
+export interface ObsIncident {
+  id: number
+  title: string
+  service: string
+  severity: string
+  status: string
+  summary: string
+  rootCause: Record<string, unknown>
+  correlatedRefs: Record<string, unknown>[]
+  triggeredAt: number
+  resolvedAt: number | null
+  mttrMs: number | null
 }

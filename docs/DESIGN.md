@@ -741,6 +741,25 @@ resilience testing with strict safety guardrails:
 - **GameDays & resilience scorecards (`chaos_gamedays`):** Chains experiments into multi-fault
   resilience drills and aggregates project resilience scores and letter grades (`A`–`F`).
 
+## Observability and reliability (phase 28)
+
+`src/observability.rs`, `src/server/observability.rs`, `src/store/observability.rs`, migration
+`0028`. Unifies telemetry, SLO error-budget tracking, alerting, and incident root-cause analysis:
+
+- **Logs, metrics & distributed traces (`obs_logs`, `obs_metrics`, `obs_spans`):** Ingests and
+  searches structured service logs by level/service/trace ID, APM/infrastructure/deployment metrics,
+  and OpenTelemetry-style spans (`GET …/traces/{traceId}`).
+- **Continuous error tracking (`obs_error_issues`):** Normalizes exceptions into deterministic
+  fingerprints, aggregates occurrence counts, and flags regressions automatically when a resolved
+  fingerprint recurs.
+- **SLO/SLI/SLA error budgets & alert rules (`obs_slos`, `obs_alert_rules`, `obs_alerts`):**
+  Calculates SLI compliance, error budget remaining percentage, and burn rate (`evaluate_slo`),
+  evaluates metric thresholds (`POST …/alerts/evaluate`), and auto-opens critical incidents.
+- **Incident correlation, MTTR & integrations (`obs_incidents`, `obs_integrations`):** Correlates
+  incidents with recent deployments, failed pipeline runs, regressed errors, error trace spans, and
+  firing alerts (`correlate_incident_signals`), tracks MTTR on resolution, and supports health-checked
+  Prometheus/Datadog/Grafana/PagerDuty/Opsgenie integrations.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

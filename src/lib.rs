@@ -13,6 +13,7 @@ pub mod gitops;
 pub mod gitrepo;
 pub mod iac;
 pub mod junit;
+pub mod observability;
 pub mod packages;
 pub mod pipeline;
 pub mod protection;

@@ -36,6 +36,7 @@ import { IacPanel } from '../components/IacPanel'
 import { DbDevOpsPanel } from '../components/DbDevOpsPanel'
 import { FeatureFlagsPanel } from '../components/FeatureFlagsPanel'
 import { ChaosPanel } from '../components/ChaosPanel'
+import { ObservabilityPanel } from '../components/ObservabilityPanel'
 import { TestingPanel } from '../components/TestingPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
@@ -134,6 +135,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="chaos" leftSection={<IconGauge size={16} />}>
                     Chaos
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="observability" leftSection={<IconGauge size={16} />}>
+                    Observability
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -267,6 +273,15 @@ export function ProjectPage() {
               {!p.limited && (
                 <Tabs.Panel value="chaos" pt="md">
                   <ChaosPanel
+                    projectSlug={p.slug}
+                    canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                    canManage={has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="observability" pt="md">
+                  <ObservabilityPanel
                     projectSlug={p.slug}
                     canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
                     canManage={has('project.manage')}
