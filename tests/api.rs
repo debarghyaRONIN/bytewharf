@@ -4385,9 +4385,12 @@ async fn pipeline_model() {
     .await;
     let run_path = "/api/v1/projects/proj/repos/app/runs/1";
     let run = wait_for(&env, &alice, run_path, |r| {
-        r["jobs"]
-            .as_array()
-            .is_some_and(|jobs| jobs.iter().any(|j| j["status"] == "queued"))
+        r["jobs"].as_array().is_some_and(|jobs| {
+            jobs.iter().any(|j| j["status"] == "queued")
+                && jobs
+                    .iter()
+                    .any(|j| j["name"] == "only-dev" && j["status"] == "skipped")
+        })
     })
     .await;
     let names: Vec<&str> = run["jobs"]

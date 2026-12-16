@@ -715,7 +715,9 @@ pub async fn start_run(
     JsonBody(input): JsonBody<ManualInput>,
 ) -> ApiResult<(StatusCode, Json<Run>)> {
     let starter = require_user(&user)?.clone();
+    super::operations::check_not_maintenance(&state).await?;
     let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesRun).await?;
+    super::operations::check_run_quota(&state, repo.project_id).await?;
     let sha = branch_sha(&state, &repo, &input.branch).await?;
     let created = create_run(
         &state,
@@ -1559,7 +1561,17 @@ pub async fn claim(
                 .map(|j| j.runs_on().iter().all(|l| have.contains(l)))
                 .unwrap_or(true)
         };
-        if let Some((run, job)) = state.store.claim_job(runner.id, job_hash, fits).await? {
+        let org = state.settings.get().await;
+        if org.maintenance_mode {
+            tokio::time::sleep(CLAIM_WAIT).await;
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        let default_conc = i64::from(org.default_max_concurrent_runs);
+        if let Some((run, job)) = state
+            .store
+            .claim_job_with_limit(runner.id, job_hash, default_conc, fits)
+            .await?
+        {
             // A registry password for this job only, so steps can push images to the project.
             let (registry_token, registry_hash) = new_token(super::registry::REGISTRY_TOKEN_PREFIX);
             state
@@ -1602,7 +1614,7 @@ async fn build_job(
     let JobKind::Steps {
         steps,
         generate,
-        resources,
+        mut resources,
         artifacts,
         cache,
         reports,
@@ -1614,6 +1626,7 @@ async fn build_job(
     let (cache, mut downloads) = super::builds::prepare_cache(state, run, cache).await?;
     downloads.extend(super::builds::needed_artifacts(state, run, &spec).await?);
     let project_id = state.store.repo_project_id(run.repo_id).await?;
+    super::operations::apply_job_isolation(state, project_id, &mut resources).await?;
     let repo_label = state.store.repo_label(run.repo_id).await?;
     let repo_slug = repo_label.split('/').nth(1).unwrap_or_default();
     let wanted: Vec<String> = steps.iter().flat_map(|s| s.secrets.clone()).collect();

@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 121 done, 4 partly done, 360 planned, of 485.
+Status: 135 done, 4 partly done, 346 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -29,7 +29,7 @@ against the real services needs accounts there.
 | 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | done |
 | 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | done |
 | 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | done |
-| 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | planned |
+| 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | done |
 | 15 | Continuous delivery | 61, 62, 71, 73, 77, 78, 79, 80, 81, 82, 88, 89, 91, 93, 464, 483 | planned |
 | 16 | Deployment targets | 63, 64, 65, 66, 67, 92, 126, 127, 128, 129, 130, 131, 140, 141, 143 | planned |
 | 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | planned |
@@ -76,7 +76,7 @@ against the real services needs accounts there.
 | 15 | Repository permissions | 1 | done |
 | 16 | Code owners | 8 | done |
 | 17 | Required reviewers | 6 | done |
-| 18 | Repository backups | 14 | planned |
+| 18 | Repository backups | 14 | done |
 | 19 | Git synchronization | 7 | done |
 | 20 | Code review automation | 35 | planned |
 
@@ -609,23 +609,23 @@ against the real services needs accounts there.
 | 453 | Distributed execution | 36 | planned |
 | 454 | Multi-region support | 36 | planned |
 | 455 | Disaster recovery | 36 | planned |
-| 456 | Backup and restoration | 14 | planned |
-| 457 | Data retention policies | 14 | planned |
-| 458 | Resource quotas | 14 | planned |
-| 459 | Usage metering | 14 | planned |
-| 460 | Concurrent execution limits | 14 | planned |
-| 461 | Resource isolation | 14 | planned |
+| 456 | Backup and restoration | 14 | done |
+| 457 | Data retention policies | 14 | done |
+| 458 | Resource quotas | 14 | done |
+| 459 | Usage metering | 14 | done |
+| 460 | Concurrent execution limits | 14 | done |
+| 461 | Resource isolation | 14 | done |
 | 462 | Organization-level configuration | 11 | done |
 | 463 | Project-level configuration | 11 | done |
 | 464 | Environment-level configuration | 15 | planned |
-| 465 | Enterprise administration | 14 | planned |
+| 465 | Enterprise administration | 14 | done |
 | 466 | Compliance reporting | 36 | planned |
-| 467 | System health monitoring | 14 | planned |
-| 468 | Platform upgrade management | 14 | planned |
-| 469 | On-premises deployment | 14 | planned |
-| 470 | Private cloud deployment | 14 | planned |
-| 471 | Kubernetes-based installation | 14 | planned |
-| 472 | Remote execution agents | 14 | planned |
+| 467 | System health monitoring | 14 | done |
+| 468 | Platform upgrade management | 14 | done |
+| 469 | On-premises deployment | 14 | done |
+| 470 | Private cloud deployment | 14 | done |
+| 471 | Kubernetes-based installation | 14 | done |
+| 472 | Remote execution agents | 14 | done |
 
 ### 21. Release management
 

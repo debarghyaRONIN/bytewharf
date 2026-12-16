@@ -290,6 +290,11 @@ pub async fn upload_artifact(
         .ok_or_else(|| ApiError::bad_request("no artifact path with that index"))?
         .clone();
     let (tmp, size, sha256) = receive(&state, req, MAX_ARCHIVE_BYTES).await?;
+    let project_id = state.store.repo_project_id(run.repo_id).await?;
+    if let Err(e) = super::operations::check_storage_quota(&state, project_id, size).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
     let expires = now_millis() + i64::from(artifacts.expire_in_days) * 24 * 60 * 60 * 1000;
     let added = state
         .store
@@ -394,6 +399,11 @@ pub async fn upload_cache(
             other => other.into(),
         })?;
     let (tmp, size, sha256) = receive(&state, req, MAX_ARCHIVE_BYTES).await?;
+    let project_id = state.store.repo_project_id(run.repo_id).await?;
+    if let Err(e) = super::operations::check_storage_quota(&state, project_id, size).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
     let old = match state
         .store
         .add_cache_file(cache_id, NewFile { path, size, sha256 })
@@ -1310,4 +1320,5 @@ pub async fn upkeep(state: &AppState) {
     for p in orphans {
         let _ = tokio::fs::remove_file(p).await;
     }
+    super::operations::run_retention_sweep(state).await;
 }

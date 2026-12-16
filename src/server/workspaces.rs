@@ -275,9 +275,11 @@ pub async fn create(
     JsonBody(input): JsonBody<CreateInput>,
 ) -> ApiResult<(StatusCode, Json<WorkspaceView>)> {
     let user = require_user(&current)?.clone();
+    super::operations::check_not_maintenance(&state).await?;
     workspaces_enabled(&state)?;
     let (project, repo) =
         load_repo(&state, &current, &input.project, &input.repo, Perm::Read).await?;
+    super::operations::check_workspace_quota(&state, project.id).await?;
     let branch = input
         .branch
         .filter(|b| !b.is_empty())
@@ -337,6 +339,17 @@ pub async fn create(
     }
     let ports = check_ports(&ports)?;
 
+    let quota = super::operations::effective_quota(&state, project.id).await?;
+    let ws_cpus = tpl
+        .as_ref()
+        .map(|t| t.cpus.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(quota.default_job_cpus);
+    let ws_memory = tpl
+        .as_ref()
+        .map(|t| t.memory.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(quota.default_job_memory);
     let mut bytes = [0u8; 8];
     rand::fill(&mut bytes);
     // Replaced with a token the container is given when it is created.
@@ -354,8 +367,8 @@ pub async fn create(
                 template_name: tpl.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
                 image: tpl.as_ref().map(|t| t.image.clone()).unwrap_or_default(),
                 home_dir: tpl.as_ref().map(|t| t.home_dir.clone()).unwrap_or_default(),
-                cpus: tpl.as_ref().map(|t| t.cpus.clone()).unwrap_or_default(),
-                memory: tpl.as_ref().map(|t| t.memory.clone()).unwrap_or_default(),
+                cpus: ws_cpus,
+                memory: ws_memory,
                 env,
                 secret_names: input.secret_names,
                 ports,
@@ -844,6 +857,8 @@ pub async fn create_snapshot(
             "only the workspace's owner can snapshot it",
         ));
     }
+    let project_id = state.store.repo_project_id(ws.repo_id).await?;
+    super::operations::check_storage_quota(&state, project_id, 0).await?;
     let name = input.name.trim().to_string();
     if name.is_empty() || char_len(&name) > 100 {
         return Err(ApiError::bad_request(

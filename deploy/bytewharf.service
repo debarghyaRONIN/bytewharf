@@ -1,0 +1,23 @@
+[Unit]
+Description=Bytewharf Source Control and Delivery Server
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bytewharf
+Group=bytewharf
+WorkingDirectory=/var/lib/bytewharf
+EnvironmentFile=-/etc/bytewharf/bytewharf.env
+Environment=BYTEWHARF_ADDR=127.0.0.1:3200
+Environment=BYTEWHARF_DATA=/var/lib/bytewharf
+ExecStart=/usr/local/bin/bytewharf
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bytewharf
+
+[Install]
+WantedBy=multi-user.target

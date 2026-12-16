@@ -29,10 +29,12 @@ pub struct RunnerConfig {
     pub token: String,
     /// The docker executable.
     pub docker: String,
-    /// Optional `--memory` limit for step containers, e.g. "2g".
+    /// Optional `--memory` and `--cpus` limits for step containers, e.g. "2g".
     pub memory: Option<String>,
     /// Optional `--cpus` limit for step containers, e.g. "2".
     pub cpus: Option<String>,
+    /// Optional `--pids-limit` for step containers to bound fork bombs.
+    pub pids_limit: Option<String>,
     /// How many jobs to run at the same time.
     pub concurrency: usize,
     /// Labels jobs can ask for with `runs_on`.
@@ -58,6 +60,7 @@ impl RunnerConfig {
             docker: env("BYTEWHARF_DOCKER").unwrap_or_else(|| "docker".into()),
             memory: env("BYTEWHARF_RUNNER_MEMORY"),
             cpus: env("BYTEWHARF_RUNNER_CPUS"),
+            pids_limit: env("BYTEWHARF_RUNNER_PIDS_LIMIT"),
             concurrency: match env("BYTEWHARF_RUNNER_CONCURRENCY") {
                 None => 1,
                 Some(v) => v
@@ -852,6 +855,9 @@ async fn run_step(
     }
     if let Some(c) = cpus {
         cmd.args(["--cpus", c]);
+    }
+    if let Some(p) = cfg.pids_limit.as_ref() {
+        cmd.args(["--pids-limit", p]);
     }
     // `-e NAME` without a value makes docker copy it from its own environment, so values
     // (secrets especially) never appear in a command line.

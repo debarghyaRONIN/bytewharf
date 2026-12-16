@@ -1,0 +1,114 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bytewharf
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bytewharf-config
+  namespace: bytewharf
+data:
+  BYTEWHARF_ADDR: "0.0.0.0:3200"
+  BYTEWHARF_BASE_URL: "https://bytewharf.example.com"
+  BYTEWHARF_DATA: "/data"
+  BYTEWHARF_SSH_ADDR: "0.0.0.0:2222"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bytewharf
+  namespace: bytewharf
+spec:
+  serviceName: bytewharf
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bytewharf
+  template:
+    metadata:
+      labels:
+        app: bytewharf
+    spec:
+      containers:
+        - name: bytewharf
+          image: bytewharf/bytewharf:latest
+          ports:
+            - name: http
+              containerPort: 3200
+            - name: ssh
+              containerPort: 2222
+          envFrom:
+            - configMapRef:
+                name: bytewharf-config
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 50Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bytewharf
+  namespace: bytewharf
+spec:
+  selector:
+    app: bytewharf
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: ssh
+      port: 22
+      targetPort: ssh
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bytewharf-runner
+  namespace: bytewharf
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: bytewharf-runner
+  template:
+    metadata:
+      labels:
+        app: bytewharf-runner
+    spec:
+      containers:
+        - name: runner
+          image: bytewharf/bytewharf:latest
+          command: ["/usr/local/bin/bytewharf-runner"]
+          env:
+            - name: BYTEWHARF_URL
+              value: "http://bytewharf.bytewharf.svc.cluster.local"
+            - name: BYTEWHARF_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: bytewharf-runner-secret
+                  key: token
+            - name: BYTEWHARF_RUNNER_CONCURRENCY
+              value: "2"
+            - name: BYTEWHARF_RUNNER_PIDS_LIMIT
+              value: "512"

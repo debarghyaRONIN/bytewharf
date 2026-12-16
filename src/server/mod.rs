@@ -10,6 +10,7 @@ mod events;
 mod git;
 mod identity;
 mod lfs;
+mod operations;
 mod pulls;
 mod registry;
 mod review;
@@ -76,6 +77,8 @@ pub struct AppState {
     pub settings: settings::SettingsCache,
     /// For talking to sign-in providers.
     pub http: reqwest::Client,
+    /// Unix epoch milliseconds when the server started.
+    pub started_at: i64,
 }
 
 impl AppState {
@@ -98,6 +101,7 @@ impl AppState {
             .timeout(std::time::Duration::from_secs(15))
             .build()?;
         Ok(Self {
+            started_at: crate::store::now_millis(),
             settings: settings::SettingsCache::new(store.clone(), config.open_signup),
             http,
             docker,
@@ -602,6 +606,69 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/runner/job/files/{id}", get(builds::download))
         .route("/runner/queue", get(builds::runner_queue))
+        .route("/health", get(operations::health))
+        .route(
+            "/projects/{project}/usage",
+            get(operations::get_project_usage),
+        )
+        .route(
+            "/projects/{project}/retention",
+            get(operations::get_project_retention).put(operations::put_project_retention),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/backups",
+            get(operations::list_repo_backups).post(operations::create_repo_backup),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/backups/{id}",
+            axum::routing::delete(operations::delete_repo_backup),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/backups/{id}/download",
+            get(operations::download_repo_backup),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/backups/{id}/restore",
+            post(operations::restore_repo_backup),
+        )
+        .route(
+            "/admin/backups",
+            get(operations::list_full_backups).post(operations::create_full_backup),
+        )
+        .route(
+            "/admin/backups/{id}",
+            axum::routing::delete(operations::delete_full_backup),
+        )
+        .route(
+            "/admin/backups/{id}/download",
+            get(operations::download_full_backup),
+        )
+        .route(
+            "/admin/backups/{id}/verify",
+            post(operations::verify_full_backup),
+        )
+        .route(
+            "/admin/backups/{id}/restore",
+            post(operations::restore_full_backup),
+        )
+        .route(
+            "/admin/retention",
+            get(operations::get_org_retention).put(operations::put_org_retention),
+        )
+        .route("/admin/retention/run", post(operations::post_run_retention))
+        .route("/admin/usage", get(operations::admin_usage))
+        .route("/admin/quotas", get(operations::list_quotas))
+        .route(
+            "/admin/quotas/{project}",
+            put(operations::put_project_quota),
+        )
+        .route("/admin/system", get(operations::admin_system))
+        .route(
+            "/admin/system/maintenance",
+            post(operations::set_maintenance),
+        )
+        .route("/admin/system/vacuum", post(operations::post_vacuum))
+        .route("/admin/deployment", get(operations::admin_deployment))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -615,6 +682,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .nest("/api/v1", api)
+        .route("/healthz", get(operations::health))
         .route("/git/{project}/{repo}/{*rest}", any(git::handle))
         .route("/hooks/{token}", post(events::call_trigger))
         .route("/v2", get(registry::root))
@@ -729,6 +797,7 @@ fn signed_out_route(path: &str) -> bool {
         || matches!(
             path,
             "/api/v1/setup"
+                | "/api/v1/health"
                 | "/api/v1/auth/login"
                 | "/api/v1/auth/login/two-factor"
                 | "/api/v1/auth/signup"
@@ -875,6 +944,12 @@ impl From<AuthError> for ApiError {
             AuthError::Invalid => Self::new(StatusCode::UNAUTHORIZED, "invalid credentials"),
             other => Self::internal(other),
         }
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        Self::internal(e)
     }
 }
 

@@ -241,6 +241,22 @@ impl Config {
         self.data_dir.join("repos")
     }
 
+    pub fn registry_dir(&self) -> PathBuf {
+        self.data_dir.join("registry")
+    }
+
+    pub fn build_files_dir(&self) -> PathBuf {
+        self.data_dir.join("build-files")
+    }
+
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.data_dir.join("workspace-snapshots")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.data_dir.join("backups")
+    }
+
     /// A configuration for tests, rooted in `dir`.
     pub fn for_tests(dir: &Path, base_url: &str, open_signup: bool) -> Self {
         Self {

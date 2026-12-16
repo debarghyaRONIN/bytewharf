@@ -34,6 +34,12 @@ pub struct OrgSettings {
     /// Project defaults, which projects can override:
     pub default_branch: String,
     pub workspaces_enabled: bool,
+    /// Enterprise operations defaults (0 = unlimited).
+    pub default_max_repos: u32,
+    pub default_max_storage_mb: u64,
+    pub default_max_concurrent_runs: u32,
+    pub default_max_workspaces: u32,
+    pub maintenance_mode: bool,
 }
 
 impl Default for OrgSettings {
@@ -47,6 +53,11 @@ impl Default for OrgSettings {
             session_hours: 14 * 24,
             default_branch: "main".into(),
             workspaces_enabled: true,
+            default_max_repos: 0,
+            default_max_storage_mb: 0,
+            default_max_concurrent_runs: 0,
+            default_max_workspaces: 0,
+            maintenance_mode: false,
         }
     }
 }
@@ -105,6 +116,21 @@ impl SettingsCache {
 
     async fn set(&self, s: OrgSettings) {
         *self.current.write().await = Some(s);
+    }
+
+    pub async fn invalidate(&self) {
+        *self.current.write().await = None;
+    }
+
+    pub async fn save(&self, next: OrgSettings) -> Result<OrgSettings, crate::store::StoreError> {
+        let map = serde_json::to_value(&next).unwrap_or_default();
+        let values = map
+            .as_object()
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        self.store.set_settings(values).await?;
+        self.set(next.clone()).await;
+        Ok(next)
     }
 
     /// Reads the stored settings over the defaults.

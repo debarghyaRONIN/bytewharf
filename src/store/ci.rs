@@ -888,16 +888,40 @@ impl Store {
         job_token_hash: String,
         fits: impl Fn(&str) -> bool + Send + 'static,
     ) -> Result<Option<(Run, RunJob)>> {
+        self.claim_job_with_limit(runner_id, job_token_hash, 0, fits)
+            .await
+    }
+
+    pub async fn claim_job_with_limit(
+        &self,
+        runner_id: i64,
+        job_token_hash: String,
+        default_max_concurrent_runs: i64,
+        fits: impl Fn(&str) -> bool + Send + 'static,
+    ) -> Result<Option<(Run, RunJob)>> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             let now = now_millis();
             let candidate: Option<i64> = {
                 let mut stmt = tx.prepare(
-                    "SELECT j.id, j.spec FROM run_jobs j JOIN pipeline_runs r ON r.id = j.run_id
+                    "SELECT j.id, j.spec
+                       FROM run_jobs j
+                       JOIN pipeline_runs r ON r.id = j.run_id
+                       JOIN repos rp ON rp.id = r.repo_id
+                       LEFT JOIN project_quotas pq ON pq.project_id = rp.project_id
                       WHERE j.status = 'queued' AND r.cancel_requested = 0
+                        AND (
+                            r.status = 'running'
+                            OR COALESCE(NULLIF(pq.max_concurrent_runs, 0), ?1) <= 0
+                            OR (
+                                SELECT COUNT(*) FROM pipeline_runs r2
+                                JOIN repos rp2 ON rp2.id = r2.repo_id
+                                WHERE rp2.project_id = rp.project_id AND r2.status = 'running'
+                            ) < COALESCE(NULLIF(pq.max_concurrent_runs, 0), ?1)
+                        )
                       ORDER BY j.queued_at, j.id LIMIT 500",
                 )?;
-                let mut rows = stmt.query([])?;
+                let mut rows = stmt.query([default_max_concurrent_runs])?;
                 let mut found = None;
                 while let Some(row) = rows.next()? {
                     if fits(&row.get::<_, String>(1)?) {

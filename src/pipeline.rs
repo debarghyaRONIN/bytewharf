@@ -342,11 +342,11 @@ pub fn valid_label(l: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.:".contains(c))
 }
 
-fn valid_cpus(c: &str) -> bool {
+pub fn valid_cpus(c: &str) -> bool {
     c.parse::<f64>().is_ok_and(|n| n > 0.0 && n <= 64.0) && !c.contains(['e', 'E', '+', '-'])
 }
 
-fn valid_memory(m: &str) -> bool {
+pub fn valid_memory(m: &str) -> bool {
     let (num, unit) = m.split_at(m.trim_end_matches(['k', 'm', 'g', 'b']).len());
     !num.is_empty()
         && num.len() <= 10

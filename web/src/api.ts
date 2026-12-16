@@ -805,6 +805,177 @@ export interface OrgSettings {
   sessionHours: number
   defaultBranch: string
   workspacesEnabled: boolean
+  defaultMaxRepos: number
+  defaultMaxStorageMb: number
+  defaultMaxConcurrentRuns: number
+  defaultMaxWorkspaces: number
+  maintenanceMode: boolean
+}
+
+export interface BackupRecord {
+  id: number
+  filename: string
+  kind: 'full' | 'repo'
+  repoId: number | null
+  projectSlug: string
+  repoSlug: string
+  sizeBytes: number
+  sha256: string
+  schemaVersion: string
+  createdBy: number | null
+  createdAt: number
+  notes: string
+}
+
+export interface VerifyBackupView {
+  ok: boolean
+  sha256Match: boolean
+  archiveEntries: number
+  databaseIntegrityOk: boolean
+  kind: string
+  schemaVersion: string
+}
+
+export interface RestoreResult {
+  restored: boolean
+  kind: string
+  schemaVersion: string
+  filesRestored: number
+}
+
+export interface ProjectQuota {
+  projectId: number
+  maxRepos: number
+  maxStorageBytes: number
+  maxConcurrentRuns: number
+  maxWorkspaces: number
+  defaultJobCpus: string
+  defaultJobMemory: string
+  updatedAt: number
+}
+
+export interface EffectiveQuota {
+  maxRepos: number
+  maxStorageBytes: number
+  maxConcurrentRuns: number
+  maxWorkspaces: number
+  defaultJobCpus: string
+  defaultJobMemory: string
+  source: 'project' | 'org'
+}
+
+export interface RetentionPolicy {
+  projectId: number | null
+  pipelineRunDays: number
+  artifactDays: number
+  cacheDays: number
+  webhookDeliveryDays: number
+  backupKeepCount: number
+  updatedAt: number
+}
+
+export interface RetentionSweepResult {
+  deletedRuns: number
+  deletedArtifacts: number
+  deletedCaches: number
+  deletedDeliveries: number
+  deletedBackups: number
+}
+
+export interface ProjectUsageView {
+  projectId: number
+  projectSlug: string
+  projectName: string
+  reposCount: number
+  activeRunsCount: number
+  totalRunsCount: number
+  workspacesCount: number
+  gitBytes: number
+  lfsBytes: number
+  registryBytes: number
+  buildFilesBytes: number
+  snapshotBytes: number
+  totalStorageBytes: number
+  quota: EffectiveQuota
+  retention: RetentionPolicy
+}
+
+export interface UsageTotals {
+  projects: number
+  repos: number
+  activeRuns: number
+  workspaces: number
+  gitBytes: number
+  lfsBytes: number
+  registryBytes: number
+  buildFilesBytes: number
+  snapshotBytes: number
+  totalStorageBytes: number
+  backupsBytes: number
+}
+
+export interface OrgUsageView {
+  projects: ProjectUsageView[]
+  totals: UsageTotals
+}
+
+export interface SystemHealthView {
+  status: string
+  version: string
+  instanceId: string
+  uptimeSeconds: number
+  maintenanceMode: boolean
+  db: {
+    migrations: string[]
+    schemaVersion: string
+    walMode: boolean
+    foreignKeys: boolean
+    integrityOk: boolean
+    usersCount: number
+    projectsCount: number
+    reposCount: number
+    totalRunners: number
+    onlineRunners: number
+    pausedRunners: number
+    activeWebhooks: number
+    pendingDeliveries: number
+    failedDeliveries24h: number
+    enabledSsoProviders: number
+  }
+  dbSizeBytes: number
+  storage: {
+    dataDir: string
+    gitBytes: number
+    lfsBytes: number
+    registryBytes: number
+    buildFilesBytes: number
+    snapshotsBytes: number
+    backupsBytes: number
+    totalBytes: number
+  }
+  gitVersion: string
+  dockerVersion: string | null
+  sshEnabled: boolean
+  auditEvents: number
+  auditIntact: boolean
+  upgrade: {
+    currentVersion: string
+    currentSchema: string
+    updateChannel: string
+    backupCount: number
+    lastBackupAt: number | null
+    checklist: string[]
+  }
+}
+
+export interface DeploymentManifestsView {
+  baseUrl: string
+  version: string
+  systemd: string
+  dockerCompose: string
+  kubernetes: string
+  privateCloudEnv: string
+  remoteRunner: string
 }
 
 export interface ProjectOverrides {
@@ -1238,4 +1409,46 @@ export const api = {
     repo: string,
     edit: { branch: string; path: string; content: string; message: string; baseSha?: string; newBranch?: string },
   ) => request<{ branch: string; commit: string }>('PUT', `${repoPath(project, repo)}/files`, edit),
+
+  adminBackups: () => request<BackupRecord[]>('GET', '/admin/backups'),
+  createBackup: (notes = '') => request<BackupRecord>('POST', '/admin/backups', { notes }),
+  backupDownloadUrl: (id: number) => `/api/v1/admin/backups/${id}/download`,
+  verifyBackup: (id: number) => request<VerifyBackupView>('POST', `/admin/backups/${id}/verify`, {}),
+  restoreBackup: (id: number) => request<RestoreResult>('POST', `/admin/backups/${id}/restore`, {}),
+  deleteBackup: (id: number) => request<void>('DELETE', `/admin/backups/${id}`),
+
+  repoBackups: (project: string, repo: string) =>
+    request<BackupRecord[]>('GET', `${repoPath(project, repo)}/backups`),
+  createRepoBackup: (project: string, repo: string, notes = '') =>
+    request<BackupRecord>('POST', `${repoPath(project, repo)}/backups`, { notes }),
+  repoBackupDownloadUrl: (project: string, repo: string, id: number) =>
+    `/api/v1${repoPath(project, repo)}/backups/${id}/download`,
+  restoreRepoBackup: (project: string, repo: string, id: number) =>
+    request<RestoreResult>('POST', `${repoPath(project, repo)}/backups/${id}/restore`, {}),
+  deleteRepoBackup: (project: string, repo: string, id: number) =>
+    request<void>('DELETE', `${repoPath(project, repo)}/backups/${id}`),
+
+  orgRetention: () => request<RetentionPolicy>('GET', '/admin/retention'),
+  updateOrgRetention: (p: Omit<RetentionPolicy, 'projectId' | 'updatedAt'>) =>
+    request<RetentionPolicy>('PUT', '/admin/retention', p),
+  runRetention: () => request<RetentionSweepResult>('POST', '/admin/retention/run', {}),
+  projectRetention: (project: string) =>
+    request<RetentionPolicy>('GET', `/projects/${enc(project)}/retention`),
+  updateProjectRetention: (project: string, p: Omit<RetentionPolicy, 'projectId' | 'updatedAt'>) =>
+    request<RetentionPolicy>('PUT', `/projects/${enc(project)}/retention`, p),
+
+  adminUsage: () => request<OrgUsageView>('GET', '/admin/usage'),
+  projectUsage: (project: string) => request<ProjectUsageView>('GET', `/projects/${enc(project)}/usage`),
+  adminQuotas: () => request<ProjectQuota[]>('GET', '/admin/quotas'),
+  updateProjectQuota: (
+    project: string,
+    q: Omit<ProjectQuota, 'projectId' | 'updatedAt'>,
+  ) => request<ProjectQuota>('PUT', `/admin/quotas/${enc(project)}`, q),
+
+  adminSystem: () => request<SystemHealthView>('GET', '/admin/system'),
+  setMaintenance: (maintenanceMode: boolean) =>
+    request<OrgSettings>('POST', '/admin/system/maintenance', { maintenanceMode }),
+  vacuumDb: () =>
+    request<{ integrityOk: boolean; dbSizeBytes: number }>('POST', '/admin/system/vacuum', {}),
+  adminDeployment: () => request<DeploymentManifestsView>('GET', '/admin/deployment'),
 }

@@ -427,3 +427,32 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   (`docker commit`) and exports the home volume (`docker cp`), and workspaces can be created
   from `snapshotId`. `GET /workspaces/{id}/metrics` reports live CPU, memory, network/block I/O,
   PIDs, and uptime via `docker stats`.
+
+## Platform operations (phase 14)
+
+- **Backups and restoration (`src/server/operations.rs`):** Portable pure-Rust ustar `.tar`
+  archives with SHA-256 digests and `manifest.json`:
+  - **Repository backups:** `/projects/{project}/repos/{repo}/backups` bundles all Git refs via
+    `git bundle create --all` alongside repository LFS objects, allowing point-in-time repo
+    restoration (`POST …/restore`) and archive download.
+  - **Platform backups:** `/admin/backups` captures a consistent SQLite snapshot via `VACUUM INTO`
+    plus `repos/`, `lfs/`, `registry/`, `build-files/`, and `workspace-snapshots/`. `POST …/verify`
+    checks archive SHA-256, tar checksums, and `PRAGMA integrity_check`; `POST …/restore` validates
+    and restores files and replaces the live database via SQLite's online Backup API.
+- **Data retention (`retention_policies`):** Organization (`/admin/retention`) and per-project
+  (`/projects/{project}/retention`) policies prune old finished runs, artifacts, unused caches,
+  webhook deliveries, and excess backups automatically in `builds::upkeep` or via `POST
+  /admin/retention/run`, leaving the hash-chained audit trail intact.
+- **Quotas, concurrency, metering, and isolation (`project_quotas`):** Live usage metering
+  (`/admin/usage`, `/projects/{project}/usage`) sums repositories, active runs, workspaces, Git,
+  LFS, OCI registry, build files, and workspace snapshots. Quotas enforce repository, workspace,
+  storage (`507 Insufficient Storage`), and atomic per-project concurrent run caps (`429 Too Many
+  Requests` plus scheduler-level gating in `claim_job_with_limit`). Default CPU/memory limits
+  (`default_job_cpus`, `default_job_memory`) apply to unannotated pipeline jobs and workspaces, and
+  `BYTEWHARF_RUNNER_PIDS_LIMIT` adds container `--pids-limit` isolation.
+- **System health, upgrades, and deployments:** `/healthz` and `/api/v1/health` expose probe
+  status (`ok` / `maintenance` / `degraded`), `/admin/system` reports DB integrity, WAL checkpoint,
+  migration versions, tool versions, runner/webhook stats, and upgrade checklists, `/admin/system/maintenance`
+  toggles maintenance mode, and `deploy/` + `/admin/deployment` provide Docker Compose, Kubernetes,
+  systemd, private-cloud air-gap templates, and remote runner manifests.
+

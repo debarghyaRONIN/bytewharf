@@ -327,6 +327,16 @@ async fn upload(state: &AppState, repo: &Repo, oid: &str, req: Request) -> Respo
             return denied(Denied::Internal(e.to_string()));
         }
     };
+    if super::operations::check_storage_quota(state, repo.project_id, size)
+        .await
+        .is_err()
+    {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return lfs_error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "project storage quota exceeded",
+        );
+    }
     let dest = object_path(state, oid);
     let stored = async {
         tokio::fs::create_dir_all(dest.parent().expect("object path has a parent")).await?;

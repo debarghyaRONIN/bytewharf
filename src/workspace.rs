@@ -131,9 +131,14 @@ impl Docker {
 
     /// Whether the Docker daemon answers.
     pub async fn available(&self) -> bool {
-        self.run(&["version", "--format", "{{.Server.Version}}"])
-            .await
-            .is_ok()
+        self.version().await.is_ok()
+    }
+
+    pub async fn version(&self) -> anyhow::Result<String> {
+        let out = self
+            .run(&["version", "--format", "{{.Server.Version}}"])
+            .await?;
+        Ok(out.trim().to_string())
     }
 
     pub async fn state(&self, id: i64) -> anyhow::Result<ContainerState> {

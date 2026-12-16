@@ -635,6 +635,17 @@ impl Ctx<'_> {
     }
 
     async fn link(&self, digest: &str, size: u64) -> Result<(), Response> {
+        let extra = i64::try_from(size).unwrap_or(i64::MAX);
+        if super::operations::check_storage_quota(self.state, self.project.id, extra)
+            .await
+            .is_err()
+        {
+            return Err(oci_error(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "DENIED",
+                "project storage quota exceeded",
+            ));
+        }
         let store = &self.state.store;
         let image = store
             .ensure_image(self.project.id, self.image.to_string())

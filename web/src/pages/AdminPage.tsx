@@ -26,6 +26,7 @@ import { notifications } from '@mantine/notifications'
 import {
   IconFileSearch,
   IconFolderCode,
+  IconGauge,
   IconKey,
   IconLayersSubtract,
   IconPencil,
@@ -48,6 +49,7 @@ import { AccessBindings } from '../components/AccessBindings'
 import { AuditLogPanel } from '../components/AuditLogPanel'
 import { ConnectorsPanel } from '../components/ConnectorsPanel'
 import { CopyField } from '../components/CopyField'
+import { AdminOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
@@ -65,6 +67,7 @@ export function AdminPage() {
     has('org.settings.manage') && { value: 'sso', label: 'Sign-in providers', icon: <IconKey size={16} /> },
     has('org.settings.manage') && { value: 'connectors', label: 'Secret connectors', icon: <IconPlugConnected size={16} /> },
     has('org.settings.manage') && { value: 'templates', label: 'Workspace templates', icon: <IconTerminal2 size={16} /> },
+    has('org.settings.manage') && { value: 'operations', label: 'Operations', icon: <IconGauge size={16} /> },
     has('org.settings.manage') && { value: 'settings', label: 'Settings', icon: <IconSettings size={16} /> },
     has('org.audit.read') && { value: 'audit', label: 'Audit log', icon: <IconFileSearch size={16} /> },
     has('org.runners.manage') && { value: 'runners', label: 'Runners', icon: <IconServer size={16} /> },
@@ -114,6 +117,11 @@ export function AdminPage() {
               {has('org.settings.manage') && (
                 <Tabs.Panel value="templates" pt="md">
                   <WorkspaceTemplatesPanel />
+                </Tabs.Panel>
+              )}
+              {has('org.settings.manage') && (
+                <Tabs.Panel value="operations" pt="md">
+                  <AdminOperationsPanel />
                 </Tabs.Panel>
               )}
               {has('org.settings.manage') && (
@@ -1455,6 +1463,40 @@ function OrgSettingsForm({
               required
             />
           </Group>
+          <Group grow align="flex-start">
+            <NumberInput
+              label="Default max repos / project (0 = unlimited)"
+              min={0}
+              value={form.defaultMaxRepos}
+              onChange={(v) => setForm({ ...form, defaultMaxRepos: Number(v) || 0 })}
+            />
+            <NumberInput
+              label="Default max storage MiB / project"
+              min={0}
+              value={form.defaultMaxStorageMb}
+              onChange={(v) => setForm({ ...form, defaultMaxStorageMb: Number(v) || 0 })}
+            />
+          </Group>
+          <Group grow align="flex-start">
+            <NumberInput
+              label="Default max concurrent runs / project"
+              min={0}
+              value={form.defaultMaxConcurrentRuns}
+              onChange={(v) => setForm({ ...form, defaultMaxConcurrentRuns: Number(v) || 0 })}
+            />
+            <NumberInput
+              label="Default max workspaces / project"
+              min={0}
+              value={form.defaultMaxWorkspaces}
+              onChange={(v) => setForm({ ...form, defaultMaxWorkspaces: Number(v) || 0 })}
+            />
+          </Group>
+          <Switch
+            label="Maintenance mode"
+            description="Pause new repository creations, pipeline runs, and workspace launches"
+            checked={form.maintenanceMode}
+            onChange={(e) => setForm({ ...form, maintenanceMode: e.currentTarget.checked })}
+          />
           <Group justify="flex-end">
             <Button type="submit" loading={save.isPending}>
               Save settings

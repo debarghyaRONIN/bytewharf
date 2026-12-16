@@ -1,0 +1,41 @@
+services:
+  bytewharf:
+    build: .
+    image: bytewharf/bytewharf:latest
+    restart: unless-stopped
+    ports:
+      - "3200:3200"
+      - "2222:2222"
+    environment:
+      BYTEWHARF_ADDR: 0.0.0.0:3200
+      BYTEWHARF_BASE_URL: http://127.0.0.1:3200
+      BYTEWHARF_DATA: /data
+      BYTEWHARF_SSH_ADDR: 0.0.0.0:2222
+    volumes:
+      - bytewharf_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3200/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  runner:
+    image: bytewharf/bytewharf:latest
+    entrypoint: ["/usr/local/bin/bytewharf-runner"]
+    restart: unless-stopped
+    depends_on:
+      bytewharf:
+        condition: service_healthy
+    environment:
+      BYTEWHARF_URL: http://bytewharf:3200
+      BYTEWHARF_RUNNER_TOKEN: ${BYTEWHARF_RUNNER_TOKEN}
+      BYTEWHARF_RUNNER_CONCURRENCY: "4"
+      BYTEWHARF_RUNNER_MEMORY: "4g"
+      BYTEWHARF_RUNNER_CPUS: "2"
+      BYTEWHARF_RUNNER_PIDS_LIMIT: "512"
+      BYTEWHARF_RUNNER_LABELS: "linux,docker"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  bytewharf_data:

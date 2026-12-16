@@ -509,6 +509,8 @@ pub async fn create_repo(
     JsonBody(input): JsonBody<RepoInput>,
 ) -> ApiResult<(StatusCode, Json<RepoView>)> {
     let (project, _) = load_project(&state, &user, &slug, Perm::ReposManage).await?;
+    super::operations::check_not_maintenance(&state).await?;
+    super::operations::check_repo_quota(&state, project.id).await?;
     let repo_slug = input.slug.trim().to_lowercase();
     let branch = if input.default_branch.is_empty() {
         super::settings::effective(&state, Some(&project))

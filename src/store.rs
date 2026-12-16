@@ -15,6 +15,7 @@ mod ci;
 mod connectors;
 mod events;
 mod identity;
+mod operations;
 mod pulls;
 mod registry;
 mod review;
@@ -28,6 +29,7 @@ pub use ci::*;
 pub use connectors::*;
 pub use events::*;
 pub use identity::*;
+pub use operations::*;
 pub use pulls::*;
 pub use registry::*;
 pub use review::*;
@@ -131,6 +133,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0013_workspaces_ii",
         include_str!("../migrations/0013_workspaces_ii.sql"),
+    ),
+    (
+        "0014_platform_operations",
+        include_str!("../migrations/0014_platform_operations.sql"),
     ),
 ];
 

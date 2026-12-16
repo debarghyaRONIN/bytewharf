@@ -606,6 +606,65 @@ impl GitManager {
                 msg: e.to_string(),
             })
     }
+
+    pub async fn version(&self) -> Result<String> {
+        let out = self.run(None, &["--version"]).await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Exports all refs into a `git bundle` file; returns `Ok(false)` when the repo has no refs.
+    pub async fn create_bundle(&self, repo_id: i64, dest: &std::path::Path) -> Result<bool> {
+        let dir = self.path(repo_id);
+        let refs = self.run(Some(dir.clone()), &["show-ref"]).await;
+        match refs {
+            Ok(out) if !out.is_empty() => {}
+            Ok(_) => return Ok(false),
+            Err(GitError::Failed { .. }) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        let dest_str = dest.to_string_lossy().into_owned();
+        self.run(Some(dir), &["bundle", "create", &dest_str, "--all"])
+            .await?;
+        Ok(true)
+    }
+
+    /// Replaces all refs in `repo_id` from a `git bundle` (or resets to empty if `bundle` is `None`).
+    pub async fn restore_bundle(
+        &self,
+        repo_id: i64,
+        bundle: Option<&std::path::Path>,
+        default_branch: &str,
+    ) -> Result<()> {
+        valid_ref(default_branch)?;
+        let dir = self.path(repo_id);
+        if dir.exists() {
+            tokio::fs::remove_dir_all(&dir).await?;
+        }
+        tokio::fs::create_dir_all(&dir).await?;
+        let dir_str = dir.to_string_lossy().into_owned();
+        self.run(
+            None,
+            &[
+                "init",
+                "--bare",
+                &format!("--initial-branch={default_branch}"),
+                &dir_str,
+            ],
+        )
+        .await?;
+        if let Some(b) = bundle {
+            let b_str = b.to_string_lossy().into_owned();
+            self.run(
+                Some(dir.clone()),
+                &["fetch", "--force", &b_str, "+refs/*:refs/*"],
+            )
+            .await?;
+        }
+        let head_ref = format!("refs/heads/{default_branch}");
+        self.run(Some(dir), &["symbolic-ref", "HEAD", &head_ref])
+            .await?;
+        Ok(())
+    }
 }
 
 /// Whether a smart-HTTP request is part of a push (git-receive-pack) rather than a clone or fetch.

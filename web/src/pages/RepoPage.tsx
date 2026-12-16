@@ -1,10 +1,11 @@
 import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Loader, Select, Stack, Tabs, Text, Title } from '@mantine/core'
-import { IconArrowsExchange, IconCode, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock, IconStack2, IconUsers } from '@tabler/icons-react'
+import { IconArrowsExchange, IconCode, IconDatabaseExport, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock, IconStack2, IconUsers } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { api, type Repo } from '../api'
 import { AccessBindings } from '../components/AccessBindings'
+import { RepoBackupsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { SignatureBadge } from '../components/SignatureBadge'
 import { RepoAutomation } from './Automation'
@@ -109,6 +110,7 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const base = `/${repo.project}/${repo.slug}`
   const project = useQuery({ queryKey: ['project', repo.project], queryFn: () => api.project(repo.project) })
   const canManageAccess = project.data?.permissions.includes('project.manage') ?? false
+  const canManageRepos = project.data?.permissions.includes('repos.manage') ?? false
   const branches = useQuery({ queryKey: ['branches', repo.project, repo.slug], queryFn: () => api.branches(repo.project, repo.slug) })
   const withRef = (to: string) => (gitRef === repo.defaultBranch ? to : `${to}?ref=${encodeURIComponent(gitRef)}`)
 
@@ -117,12 +119,17 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const isRules = view === 'rules'
   const isMirrors = view === 'mirrors'
   const isAutomation = view === 'automation'
+  const isBackups = view === 'backups'
   const isAccess = view === 'access'
   const tab =
-    isPulls || isPipelines || isRules || isMirrors || isAutomation || isAccess ? view : view === 'commits' ? 'commits' : 'code'
+    isPulls || isPipelines || isRules || isMirrors || isAutomation || isBackups || isAccess
+      ? view
+      : view === 'commits'
+        ? 'commits'
+        : 'code'
   const goTab = (v: string | null) =>
     navigate(
-      v === 'pulls' || v === 'pipelines' || v === 'rules' || v === 'mirrors' || v === 'automation' || v === 'access'
+      v === 'pulls' || v === 'pipelines' || v === 'rules' || v === 'mirrors' || v === 'automation' || v === 'backups' || v === 'access'
         ? `${base}/${v}`
         : withRef(v === 'commits' ? `${base}/commits` : base),
     )
@@ -152,6 +159,11 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           <Tabs.Tab value="automation" leftSection={<IconStack2 size={16} />}>
             Automation
           </Tabs.Tab>
+          {canManageRepos && (
+            <Tabs.Tab value="backups" leftSection={<IconDatabaseExport size={16} />}>
+              Backups
+            </Tabs.Tab>
+          )}
           {canManageAccess && (
             <Tabs.Tab value="access" leftSection={<IconUsers size={16} />}>
               Access
@@ -159,7 +171,7 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           )}
         </Tabs.List>
       </Tabs>
-      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && !isAccess && (
+      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && !isBackups && !isAccess && (
         <Group justify="space-between" align="flex-end">
           <Select
             w={240}
@@ -185,6 +197,8 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
       )}
       {isAccess ? (
         <RepoAccess repo={repo} canManage={canManageAccess} />
+      ) : isBackups ? (
+        <RepoBackupsPanel repo={repo} />
       ) : isAutomation ? (
         <RepoAutomation repo={repo} />
       ) : isMirrors ? (
