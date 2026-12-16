@@ -494,7 +494,7 @@ function SnapshotsList({ query }: { query: ReturnType<typeof useQuery<WorkspaceS
                     </Text>
                   </Stack>
                   <Group gap="xs">
-                    <Button size="xs" variant="light" loading={restore.isPending} onClick={() => restore.mutate(s)}>
+                    <Button size="xs" variant="light" loading={restore.isPending && restore.variables === s} onClick={() => window.confirm('Restore this snapshot into the workspace? Unsaved changes are lost.') && restore.mutate(s)}>
                       Launch workspace
                     </Button>
                     <ActionIcon

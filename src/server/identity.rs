@@ -78,9 +78,21 @@ pub async fn login(
 ) -> ApiResult<Response> {
     let login = input.login.trim().to_string();
     let ip = super::audit::client_ip(&headers);
+    let account_key = format!("login:{}", login.to_lowercase());
+    let address_key = format!("ip:{ip}");
+    if state
+        .limiter
+        .blocked(&account_key, super::ratelimit::ACCOUNT_LIMIT)
+        || state
+            .limiter
+            .blocked(&address_key, super::ratelimit::ADDRESS_LIMIT)
+    {
+        return Err(super::ratelimit::too_many());
+    }
     let settings = state.settings.get().await;
     match state.auth.check_login(&login, &input.password).await {
         Ok(user) => {
+            state.limiter.clear(&account_key);
             if settings.password_login == "admins" && !user.is_admin {
                 super::audit::record_login(&state, &user, "auth.login.refused", &ip, "local").await;
                 return Err(ApiError::new(
@@ -105,6 +117,7 @@ pub async fn login(
         let secret = super::sso::provider_secret(&state, &provider)?;
         match crate::sso::ldap::authenticate(&cfg, &secret, &login, &input.password).await {
             Ok(identity) => {
+                state.limiter.clear(&account_key);
                 let user = super::sso::resolve_identity(&state, &provider, &cfg.rules, identity)
                     .await
                     .map_err(|e| ApiError::new(StatusCode::FORBIDDEN, e))?;
@@ -114,6 +127,8 @@ pub async fn login(
             Err(e) => tracing::warn!(provider = provider.slug, "LDAP sign-in failed: {e}"),
         }
     }
+    state.limiter.fail(&account_key);
+    state.limiter.fail(&address_key);
     super::audit::record(
         &state,
         None,
@@ -159,6 +174,20 @@ pub struct SecondFactorInput {
 
 /// Checks a code against a user's TOTP secret or recovery codes, using it up.
 async fn check_second_factor(state: &AppState, user: &User, code: &str) -> ApiResult<bool> {
+    let key = format!("code:{}", user.id);
+    if state.limiter.blocked(&key, super::ratelimit::CODE_LIMIT) {
+        return Err(super::ratelimit::too_many());
+    }
+    let ok = check_second_factor_inner(state, user, code).await?;
+    if ok {
+        state.limiter.clear(&key);
+    } else {
+        state.limiter.fail(&key);
+    }
+    Ok(ok)
+}
+
+async fn check_second_factor_inner(state: &AppState, user: &User, code: &str) -> ApiResult<bool> {
     let code = code.trim();
     if code.contains('-') {
         return Ok(state
@@ -716,13 +745,27 @@ fn role_conflict(e: StoreError) -> ApiError {
     }
 }
 
+/// Refuses, for anyone but a site admin, a change that would hand out permissions the caller
+/// does not hold across the organization: managing roles or groups must not be a way to give
+/// yourself more access.
+async fn require_holds(state: &AppState, me: &User, perms: Perms, what: &str) -> ApiResult<()> {
+    if me.is_admin || state.auth.org_perms(me).await?.contains(perms) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        format!("you can only {what} whose permissions you hold across the organization"),
+    ))
+}
+
 pub async fn create_role(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     JsonBody(input): JsonBody<RoleInput>,
 ) -> ApiResult<(StatusCode, Json<RoleDef>)> {
-    require_org(&state, &user, Perm::OrgAccessManage).await?;
+    let me = require_org(&state, &user, Perm::OrgAccessManage).await?;
     let perms = check_role(&input)?;
+    require_holds(&state, &me, perms, "create roles").await?;
     let role = state
         .store
         .save_role(
@@ -742,8 +785,9 @@ pub async fn update_role(
     Path(id): Path<i64>,
     JsonBody(input): JsonBody<RoleInput>,
 ) -> ApiResult<Json<RoleDef>> {
-    require_org(&state, &user, Perm::OrgAccessManage).await?;
+    let me = require_org(&state, &user, Perm::OrgAccessManage).await?;
     let perms = check_role(&input)?;
+    require_holds(&state, &me, perms, "give roles permissions").await?;
     Ok(Json(
         state
             .store
@@ -860,8 +904,11 @@ pub async fn update_group(
     Path(id): Path<i64>,
     JsonBody(input): JsonBody<GroupInput>,
 ) -> ApiResult<Json<Group>> {
-    require_org(&state, &user, Perm::OrgGroupsManage).await?;
+    let me = require_org(&state, &user, Perm::OrgGroupsManage).await?;
     let provider = check_group(&state, &input).await?;
+    // Pointing a group at an identity provider changes who its members are.
+    let granted = state.store.group_binding_perms(id).await?;
+    require_holds(&state, &me, granted, "change groups").await?;
     Ok(Json(
         state
             .store
@@ -901,8 +948,10 @@ pub async fn add_group_member(
     Extension(user): Extension<CurrentUser>,
     Path((id, username)): Path<(i64, String)>,
 ) -> ApiResult<StatusCode> {
-    require_org(&state, &user, Perm::OrgGroupsManage).await?;
+    let me = require_org(&state, &user, Perm::OrgGroupsManage).await?;
     state.store.group(id).await.map_err(group_error)?;
+    let granted = state.store.group_binding_perms(id).await?;
+    require_holds(&state, &me, granted, "add members to groups").await?;
     let target = user_named(&state, &username).await?;
     state.store.add_group_member(id, target.id).await?;
     Ok(StatusCode::NO_CONTENT)

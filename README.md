@@ -3,7 +3,7 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-10 done: accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
+**Status:** phases 1-20 done (see the roadmap): accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
 import and mirroring, code browsing, verified commit signatures, code owners, a merge queue,
 webhooks and URL-triggered pipelines, pipelines of parallel jobs (needs, matrices, conditions,
 retries, approvals, templates, chained and generated pipelines, schedules), artifacts, caches,
@@ -200,6 +200,22 @@ daemonless tool, e.g. `crane`, `buildah` or `kaniko`. The registry address comes
 `BYTEWHARF_BASE_URL`, so it must be reachable from inside step containers.
 
 Unused blob files are deleted hourly; abandoned uploads after a day.
+
+## Registry operations
+
+Each project's **Registry operations** tab manages the life of its artifacts:
+
+- **Retention:** policies that keep the newest N versions or tags, delete those older than N days,
+  and always keep versions matching a pattern (e.g. `^v\d+\.\d+\.\d+$`). Preview a run first;
+  policies also run every hour.
+- **Upstream proxies:** for generic and Maven files, a download that misses is fetched from an
+  upstream (e.g. Maven Central) and cached, refreshed after its TTL. Names published in the project
+  are never fetched from upstreams.
+- **Replication:** push package files to a project on another Bytewharf server (one per region),
+  with an API token from there.
+- **Promotion:** move versions between `development`, `staging` and `production`, optionally
+  copying them into another project; images are re-tagged.
+- **Labels** and an **audit trail** of every caching, deletion, promotion and replication.
 
 ## Workspaces
 

@@ -714,7 +714,7 @@ impl Store {
             conn.query_row(
                 &format!(
                     "SELECT {USER_COLUMNS}, w.repo_id FROM workspaces w JOIN users u ON u.id = w.user_id
-                     WHERE w.git_token_hash = ?1"
+                     WHERE w.git_token_hash = ?1 AND u.disabled = 0"
                 ),
                 [token_hash],
                 |r| Ok((user_row(r)?, r.get(USER_COLUMN_COUNT)?)),

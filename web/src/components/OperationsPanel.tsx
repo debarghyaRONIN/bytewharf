@@ -387,8 +387,8 @@ function FullBackupsSection() {
                           variant="light"
                           color="orange"
                           leftSection={<IconRestore size={14} />}
-                          onClick={() => restore.mutate(b.id)}
-                          loading={restore.isPending}
+                          onClick={() => window.confirm('Restore the whole platform from this backup? Everything changed since it was taken is lost.') && restore.mutate(b.id)}
+                          loading={restore.isPending && restore.variables === b.id}
                         >
                           Restore
                         </Button>
@@ -396,7 +396,7 @@ function FullBackupsSection() {
                           size="xs"
                           variant="subtle"
                           color="red"
-                          onClick={() => del.mutate(b.id)}
+                          onClick={() => window.confirm('Delete this backup?') && del.mutate(b.id)}
                         >
                           <IconTrash size={14} />
                         </Button>
@@ -618,7 +618,7 @@ function OrgRetentionSection() {
             }}
           />
           <Group>
-            <Button variant="light" leftSection={<IconRefresh size={16} />} onClick={() => sweep.mutate()} loading={sweep.isPending}>
+            <Button variant="light" leftSection={<IconRefresh size={16} />} onClick={() => window.confirm('Run the retention sweep now? Data past its retention period is deleted for good.') && sweep.mutate()} loading={sweep.isPending}>
               Run retention sweep now
             </Button>
           </Group>
@@ -967,12 +967,12 @@ export function RepoBackupsPanel({ repo }: { repo: Repo }) {
                           variant="light"
                           color="orange"
                           leftSection={<IconRestore size={14} />}
-                          onClick={() => restore.mutate(b.id)}
-                          loading={restore.isPending}
+                          onClick={() => window.confirm('Restore this repository from the backup? Commits pushed since it was taken are lost.') && restore.mutate(b.id)}
+                          loading={restore.isPending && restore.variables === b.id}
                         >
                           Restore
                         </Button>
-                        <Button size="xs" variant="subtle" color="red" onClick={() => del.mutate(b.id)}>
+                        <Button size="xs" variant="subtle" color="red" onClick={() => window.confirm('Delete this repository backup?') && del.mutate(b.id)}>
                           <IconTrash size={14} />
                         </Button>
                       </Group>

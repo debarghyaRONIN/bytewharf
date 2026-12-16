@@ -94,7 +94,7 @@ impl Store {
                 .query_row(
                     &format!(
                         "SELECT {USER_COLUMNS} FROM ssh_keys k JOIN users u ON u.id = k.user_id
-                         WHERE k.fingerprint = ?1"
+                         WHERE k.fingerprint = ?1 AND u.disabled = 0"
                     ),
                     [&fingerprint],
                     user_row,
@@ -336,7 +336,7 @@ impl Store {
                 &format!(
                     "SELECT {USER_COLUMNS}, t.repo_id, t.can_write FROM lfs_tokens t
                      JOIN users u ON u.id = t.user_id
-                     WHERE t.token_hash = ?1 AND t.expires_at > ?2"
+                     WHERE t.token_hash = ?1 AND t.expires_at > ?2 AND u.disabled = 0"
                 ),
                 params![token_hash, now_millis()],
                 |r| {

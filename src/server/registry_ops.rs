@@ -15,18 +15,20 @@ use axum::http::StatusCode;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::api::{ApiResult, char_len, load_project};
-use super::packages::{delete_version_files_from_disk, pkg_file_path, save_package_file};
+use super::packages::{
+    delete_version_files_from_disk, pkg_file_path, safe_filename, save_package_file,
+    serve_file_bytes,
+};
 use super::{ApiError, AppState, CurrentUser};
 use crate::access::Perm;
 use crate::connectors::pinned_client;
 use crate::store::{
     ArtifactAuditEvent, ArtifactMetadataEntry, ArtifactPromotion, ArtifactReplicationRule,
     ArtifactReplicationRun, ArtifactRetentionPolicy, NewArtifactAuditEvent, NewArtifactPromotion,
-    NewReplicationRule, NewRetentionPolicy, NewUpstreamProxy, StoreError, UpstreamProxy, User,
-    now_millis,
+    NewReplicationRule, NewRetentionPolicy, NewUpstreamProxy, PackageFile, StoreError,
+    UpstreamProxy, User, now_millis,
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -172,7 +174,9 @@ pub async fn create_retention_policy(
         return Err(ApiError::bad_request("invalid artifact format"));
     }
     if input.keep_last < 0 || input.max_age_days < 0 {
-        return Err(ApiError::bad_request("keepLast and maxAgeDays must be >= 0"));
+        return Err(ApiError::bad_request(
+            "keepLast and maxAgeDays must be >= 0",
+        ));
     }
     if !input.protect_regex.trim().is_empty() && Regex::new(input.protect_regex.trim()).is_err() {
         return Err(ApiError::bad_request("invalid protectRegex"));
@@ -245,7 +249,6 @@ async fn apply_retention_for_project(
     let mut deleted_count = 0i64;
     let mut freed_bytes = 0i64;
     let mut candidates = Vec::new();
-    let mut touched_oci = false;
 
     for pol in &enabled {
         let protect = if pol.protect_regex.is_empty() {
@@ -350,7 +353,6 @@ async fn apply_retention_for_project(
                     if over_keep || too_old {
                         if !dry_run {
                             state.store.delete_tag(image_id, tag.name.clone()).await?;
-                            touched_oci = true;
                             audit_artifact(
                                 state,
                                 project_id,
@@ -389,13 +391,8 @@ async fn apply_retention_for_project(
         }
     }
 
-    if !dry_run
-        && touched_oci
-        && let Ok(keep) = state.store.referenced_digests().await
-    {
-        let _ = state.blobs.reap_unreferenced(&keep).await;
-    }
-
+    // Blobs no longer referenced by any deleted tag are freed by the registry's hourly
+    // garbage collection.
     Ok(RetentionSweepResult {
         dry_run,
         policies_evaluated,
@@ -577,37 +574,80 @@ pub async fn purge_upstream_proxy_cache(
     Ok(Json(PurgeCacheResult { deleted_versions }))
 }
 
-/// Attempts to fetch a remote artifact through the project's enabled upstream proxies (SSRF-safe),
-/// caching it locally so subsequent reads are served directly from disk without hitting upstream.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn proxy_fetch_and_cache(
+/// Largest file an upstream proxy may return; the same cap as a direct upload.
+const MAX_PROXIED_BYTES: usize = 128 * 1024 * 1024;
+
+/// A package file looked up locally, then through upstream proxies when it is missing.
+pub(super) struct ProxiedFile<'a> {
+    pub format: &'a str,
+    /// Path of the file below the upstream URL, e.g. `org/acme/lib/1.0/lib-1.0.jar`.
+    pub sub_path: &'a str,
+    pub name: &'a str,
+    pub normalized_name: &'a str,
+    pub version: &'a str,
+    pub filename: &'a str,
+    pub pkg_meta: Value,
+}
+
+fn safe_sub_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.contains(['?', '#', '\\', '%'])
+        && p.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// Reads an upstream response body, refusing anything over `MAX_PROXIED_BYTES`.
+async fn read_capped(mut resp: reqwest::Response) -> Option<Vec<u8>> {
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_PROXIED_BYTES as u64)
+    {
+        return None;
+    }
+    let mut data = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if data.len() + chunk.len() > MAX_PROXIED_BYTES {
+            return None;
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Some(data)
+}
+
+/// Fetches a file through the project's enabled upstream proxies for `f.format`, in priority
+/// order, and caches the first hit as a local package version. Remote addresses are resolved
+/// and pinned (private networks refused unless the server allows them); redirects are not
+/// followed.
+async fn proxy_fetch_and_cache(
     state: &AppState,
     project_id: i64,
     actor: Option<&User>,
-    format: &str,
-    sub_path: &str,
-    pkg_name: &str,
-    pkg_norm: &str,
-    version: &str,
-    filename: &str,
-    pkg_meta: Value,
+    f: &ProxiedFile<'_>,
 ) -> ApiResult<Option<(Vec<u8>, String)>> {
+    if !safe_sub_path(f.sub_path)
+        || state
+            .store
+            .package_has_local_versions(project_id, f.format, f.normalized_name)
+            .await?
+    {
+        return Ok(None);
+    }
     let proxies = state
         .store
-        .list_upstream_proxies(project_id, Some(format.into()))
+        .list_upstream_proxies(project_id, Some(f.format.into()))
         .await?;
-    for proxy in proxies {
+    for proxy in proxies.into_iter().filter(|p| p.enabled) {
         let url = format!(
             "{}/{}",
             proxy.upstream_url.trim_end_matches('/'),
-            sub_path.trim_start_matches('/')
+            f.sub_path.trim_start_matches('/')
         );
         let Ok(client) = pinned_client(&url, state.config.remotes_allow_private).await else {
             continue;
         };
         let mut req = client.get(&url);
-        if let Ok(cipher) = state.store.upstream_proxy_credentials(proxy.id).await
-            && !cipher.is_empty()
+        if proxy.has_credentials
+            && let Ok(cipher) = state.store.upstream_proxy_credentials(proxy.id).await
             && let Ok(raw) = state.secrets.open(&cipher, &proxy_ctx(proxy.id))
             && let Ok(creds) = serde_json::from_slice::<ProxyCreds>(&raw)
             && !creds.password.is_empty()
@@ -620,23 +660,22 @@ pub(super) async fn proxy_fetch_and_cache(
         if !resp.status().is_success() {
             continue;
         }
-        let Ok(bytes) = resp.bytes().await else {
+        let Some(data) = read_capped(resp).await else {
             continue;
         };
-        let data = bytes.to_vec();
         let (_p, ver, file) = save_package_file(
             state,
             project_id,
-            format,
-            pkg_name,
-            pkg_norm,
+            f.format,
+            f.name,
+            f.normalized_name,
             "Cached from upstream proxy",
-            pkg_meta,
-            version,
+            f.pkg_meta.clone(),
+            f.version,
             json!({ "upstreamUrl": url, "upstreamProxyId": proxy.id }),
             "",
             actor.map(|u| u.id),
-            filename,
+            f.filename,
             &data,
         )
         .await?;
@@ -647,9 +686,9 @@ pub(super) async fn proxy_fetch_and_cache(
             project_id,
             actor,
             "cached",
-            format,
-            pkg_name,
-            version,
+            f.format,
+            f.name,
+            f.version,
             &file.sha256,
             "",
             json!({ "proxy": proxy.name, "upstreamUrl": url }),
@@ -660,22 +699,145 @@ pub(super) async fn proxy_fetch_and_cache(
     Ok(None)
 }
 
-/// Checks if a locally found file was cached from an upstream proxy and handles TTL / hit counting.
-pub(super) async fn check_proxy_cache_hit(
-    state: &AppState,
-    project_id: i64,
-    file: &crate::store::PackageFile,
-) -> Option<i64> {
-    let info = state.store.package_version_cache_info(file.version_id).await.ok()?;
-    let pid = info.cached_from_proxy_id?;
-    let proxy = state.store.get_upstream_proxy(project_id, pid).await.ok()?;
+/// Whether a local file came from an upstream proxy whose cache lifetime has run out.
+/// Counts a cache hit when it is still fresh.
+async fn cached_copy_expired(state: &AppState, project_id: i64, file: &PackageFile) -> bool {
+    let Ok(info) = state
+        .store
+        .package_version_cache_info(file.version_id)
+        .await
+    else {
+        return false;
+    };
+    let Some(pid) = info.cached_from_proxy_id else {
+        return false;
+    };
+    let Ok(proxy) = state.store.get_upstream_proxy(project_id, pid).await else {
+        return false;
+    };
     if proxy.cache_ttl_seconds > 0
         && now_millis() > file.created_at + proxy.cache_ttl_seconds * 1000
     {
-        return Some(pid);
+        return true;
     }
     let _ = state.store.bump_proxy_hit(pid).await;
-    None
+    false
+}
+
+/// Serves a package file from local storage, falling back to the project's upstream proxies
+/// when it is missing, and refreshing a proxied copy whose cache lifetime has expired (the stale
+/// copy is served when the upstream cannot be reached).
+pub(super) async fn serve_or_proxy(
+    state: &AppState,
+    project_id: i64,
+    actor: Option<&User>,
+    f: ProxiedFile<'_>,
+) -> ApiResult<axum::response::Response> {
+    match state
+        .store
+        .get_package_file_by_name(
+            project_id,
+            f.format,
+            f.normalized_name,
+            Some(f.version),
+            f.filename,
+        )
+        .await
+    {
+        Ok(file) => {
+            if cached_copy_expired(state, project_id, &file).await
+                && let Ok(Some((data, sha))) =
+                    proxy_fetch_and_cache(state, project_id, actor, &f).await
+            {
+                return Ok(serve_file_bytes(data, f.filename, Some(&sha)));
+            }
+            let bytes = tokio::fs::read(pkg_file_path(state, file.id))
+                .await
+                .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "artifact missing on disk"))?;
+            Ok(serve_file_bytes(bytes, &file.filename, Some(&file.sha256)))
+        }
+        Err(StoreError::NotFound) => {
+            match proxy_fetch_and_cache(state, project_id, actor, &f).await? {
+                Some((data, sha)) => Ok(serve_file_bytes(data, f.filename, Some(&sha))),
+                None => Err(ApiError::new(StatusCode::NOT_FOUND, "artifact not found")),
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ReplicaQuery {
+    format: String,
+    name: String,
+    normalized: String,
+    version: String,
+    filename: String,
+}
+
+/// `PUT /pkg/{project}/replica?format=&name=&normalized=&version=&filename=`: stores one package
+/// file sent by another Bytewharf region's replication rule. Needs registry push access.
+pub(super) async fn receive_replica(
+    state: &AppState,
+    project_id: i64,
+    actor: Option<&User>,
+    uri: &axum::http::Uri,
+    body: &[u8],
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let Query(q) = Query::<ReplicaQuery>::try_from_uri(uri).map_err(|_| {
+        ApiError::bad_request("format, name, normalized, version and filename are required")
+    })?;
+    if !matches!(
+        q.format.as_str(),
+        "helm" | "npm" | "pypi" | "maven" | "nuget" | "go" | "generic"
+    ) {
+        return Err(ApiError::bad_request("invalid format"));
+    }
+    if q.name.is_empty()
+        || q.normalized.is_empty()
+        || q.version.is_empty()
+        || char_len(&q.name) > 255
+        || char_len(&q.version) > 128
+    {
+        return Err(ApiError::bad_request("invalid name or version"));
+    }
+    let filename =
+        safe_filename(&q.filename).ok_or_else(|| ApiError::bad_request("invalid filename"))?;
+    let (_p, _v, file) = save_package_file(
+        state,
+        project_id,
+        &q.format,
+        &q.name,
+        &q.normalized,
+        "",
+        json!({ "replicated": true }),
+        &q.version,
+        json!({}),
+        "",
+        actor.map(|u| u.id),
+        &filename,
+        body,
+    )
+    .await?;
+    audit_artifact(
+        state,
+        project_id,
+        actor,
+        "replica_received",
+        &q.format,
+        &q.name,
+        &q.version,
+        &file.sha256,
+        "",
+        json!({ "filename": filename }),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "sha256": file.sha256, "sizeBytes": file.size_bytes })),
+    )
+        .into_response())
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -845,91 +1007,46 @@ async fn execute_single_replication_rule(
                 let Ok(bytes) = tokio::fs::read(pkg_file_path(state, f.id)).await else {
                     continue;
                 };
-                let push_url = match pkg.format.as_str() {
-                    "generic" => format!(
-                        "{}/pkg/{}/generic/{}/{}/{}",
+                let push_url = match reqwest::Url::parse_with_params(
+                    &format!(
+                        "{}/pkg/{}/replica",
                         rule.target_url.trim_end_matches('/'),
-                        rule.target_project,
-                        pkg.name,
-                        v.version,
-                        f.filename
+                        rule.target_project
                     ),
-                    "helm" => format!(
-                        "{}/pkg/{}/helm/charts/{}",
-                        rule.target_url.trim_end_matches('/'),
-                        rule.target_project,
-                        f.filename
-                    ),
-                    "go" => format!(
-                        "{}/pkg/{}/go/{}/@v/{}",
-                        rule.target_url.trim_end_matches('/'),
-                        rule.target_project,
-                        pkg.name,
-                        f.filename
-                    ),
-                    "maven" => {
-                        let (g, a) = pkg.name.split_once(':').unwrap_or(("group", &pkg.name));
-                        format!(
-                            "{}/pkg/{}/maven/{}/{}/{}/{}",
-                            rule.target_url.trim_end_matches('/'),
-                            rule.target_project,
-                            g.replace('.', "/"),
-                            a,
-                            v.version,
-                            f.filename
-                        )
-                    }
-                    "pypi" => format!(
-                        "{}/pkg/{}/pypi/?name={}&version={}&filename={}",
-                        rule.target_url.trim_end_matches('/'),
-                        rule.target_project,
-                        pkg.name,
-                        v.version,
-                        f.filename
-                    ),
-                    "nuget" => format!(
-                        "{}/pkg/{}/nuget/api/v2/package?id={}&version={}",
-                        rule.target_url.trim_end_matches('/'),
-                        rule.target_project,
-                        pkg.name,
-                        v.version
-                    ),
-                    "npm" => format!(
-                        "{}/pkg/{}/npm/{}",
-                        rule.target_url.trim_end_matches('/'),
-                        rule.target_project,
-                        pkg.name
-                    ),
-                    _ => continue,
+                    &[
+                        ("format", pkg.format.as_str()),
+                        ("name", pkg.name.as_str()),
+                        ("normalized", pkg.normalized_name.as_str()),
+                        ("version", v.version.as_str()),
+                        ("filename", f.filename.as_str()),
+                    ],
+                ) {
+                    Ok(u) => u.to_string(),
+                    Err(_) => continue,
                 };
-
-                let client = match pinned_client(&push_url, state.config.remotes_allow_private).await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        failed += 1;
-                        let run = state
-                            .store
-                            .insert_replication_run(
-                                rule.id,
-                                project_id,
-                                &rule.region,
-                                &pkg.format,
-                                &pkg.name,
-                                &v.version,
-                                "failed",
-                                &e.to_string(),
-                            )
-                            .await?;
-                        runs.push(run);
-                        continue;
-                    }
-                };
-
-                let mut req = if pkg.format == "pypi" {
-                    client.post(&push_url).body(bytes)
-                } else {
-                    client.put(&push_url).body(bytes)
-                };
+                let client =
+                    match pinned_client(&push_url, state.config.remotes_allow_private).await {
+                        Ok(c) => c,
+                        Err(e) => {
+                            failed += 1;
+                            let run = state
+                                .store
+                                .insert_replication_run(
+                                    rule.id,
+                                    project_id,
+                                    &rule.region,
+                                    &pkg.format,
+                                    &pkg.name,
+                                    &v.version,
+                                    "failed",
+                                    &e.to_string(),
+                                )
+                                .await?;
+                            runs.push(run);
+                            continue;
+                        }
+                    };
+                let mut req = client.put(&push_url).body(bytes);
                 if let Some(c) = &creds
                     && !c.password.is_empty()
                 {
@@ -942,11 +1059,17 @@ async fn execute_single_replication_rule(
                 let (st, detail) = match req.send().await {
                     Ok(r) if r.status().is_success() => {
                         succeeded += 1;
-                        ("succeeded", format!("HTTP {} -> {}", r.status().as_u16(), rule.region))
+                        (
+                            "succeeded",
+                            format!("HTTP {} -> {}", r.status().as_u16(), rule.region),
+                        )
                     }
                     Ok(r) => {
                         failed += 1;
-                        ("failed", format!("HTTP {} from {}", r.status().as_u16(), push_url))
+                        (
+                            "failed",
+                            format!("HTTP {} from {push_url}", r.status().as_u16()),
+                        )
                     }
                     Err(e) => {
                         failed += 1;
@@ -1079,7 +1202,9 @@ pub async fn list_artifact_promotions(
     Path(project_slug): Path<String>,
 ) -> ApiResult<Json<Vec<ArtifactPromotion>>> {
     let (project, _) = load_project(&state, &user, &project_slug, Perm::Read).await?;
-    Ok(Json(state.store.list_artifact_promotions(project.id).await?))
+    Ok(Json(
+        state.store.list_artifact_promotions(project.id).await?,
+    ))
 }
 
 pub async fn promote_artifact(
@@ -1250,7 +1375,10 @@ pub async fn list_artifact_metadata(
 ) -> ApiResult<Json<Vec<ArtifactMetadataEntry>>> {
     let (project, _) = load_project(&state, &user, &project_slug, Perm::Read).await?;
     Ok(Json(
-        state.store.list_artifact_metadata(project.id, q.name).await?,
+        state
+            .store
+            .list_artifact_metadata(project.id, q.name)
+            .await?,
     ))
 }
 
@@ -1262,7 +1390,9 @@ pub async fn upsert_artifact_metadata(
 ) -> ApiResult<Json<ArtifactMetadataEntry>> {
     let (project, _) = load_project(&state, &user, &project_slug, Perm::RegistryPush).await?;
     if !matches!(input.artifact_kind.as_str(), "package" | "image") {
-        return Err(ApiError::bad_request("artifactKind must be package or image"));
+        return Err(ApiError::bad_request(
+            "artifactKind must be package or image",
+        ));
     }
     if input.artifact_name.trim().is_empty() || input.version_or_tag.trim().is_empty() {
         return Err(ApiError::bad_request(
@@ -1342,8 +1472,4 @@ pub async fn list_artifact_audit(
             .list_artifact_audit(project.id, q.format, q.action)
             .await?,
     ))
-}
-
-pub(super) fn hash_sha256_str(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
 }

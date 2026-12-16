@@ -272,6 +272,20 @@ pub async fn check_workspace_quota(state: &AppState, project_id: i64) -> ApiResu
     Ok(())
 }
 
+/// How many more bytes the project may store, if its quota limits storage.
+pub async fn remaining_storage(state: &AppState, project_id: i64) -> ApiResult<Option<u64>> {
+    let q = effective_quota(state, project_id).await?;
+    if q.max_storage_bytes <= 0 {
+        return Ok(None);
+    }
+    let usage = project_usage(state, project_id).await?;
+    Ok(Some(
+        q.max_storage_bytes
+            .saturating_sub(usage.total_storage_bytes)
+            .max(0) as u64,
+    ))
+}
+
 pub async fn check_storage_quota(
     state: &AppState,
     project_id: i64,

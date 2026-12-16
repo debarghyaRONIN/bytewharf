@@ -1257,6 +1257,7 @@ pub async fn approve_deployment(
             .store
             .update_deployment_status(dep.id, "in_progress", None)
             .await?;
+        release_held_job(&state, &dep, true).await;
         let recips: Vec<i64> = dep.triggered_by.into_iter().collect();
         notify_deployment(&state, &dep, "approved", recips).await;
     }
@@ -1300,6 +1301,7 @@ pub async fn reject_deployment(
             },
         )
         .await?;
+    release_held_job(&state, &cancelled, false).await;
     let recips: Vec<i64> = cancelled.triggered_by.into_iter().collect();
     notify_deployment(&state, &cancelled, "rejected", recips).await;
     Ok(Json(deployment_view(&state, cancelled).await?))
@@ -1516,7 +1518,7 @@ pub async fn check_and_track_job_deployment(
     run: &Run,
     job: &RunJob,
     env_slug: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let env = match state
         .store
         .get_environment_by_slug(repo.project_id, env_slug)
@@ -1575,6 +1577,10 @@ pub async fn check_and_track_job_deployment(
             env.slug, freeze.name
         ));
     }
+    // An environment that needs approvals holds the job (and its secrets) until the
+    // deployment is approved; approving it queues the job, rejecting it fails the job.
+    let needs_approval = env.protection_rules.min_approvals > 0
+        || !env.protection_rules.required_approvers.is_empty();
     let d = state
         .store
         .create_deployment(NewDeployment {
@@ -1589,7 +1595,11 @@ pub async fn check_and_track_job_deployment(
             release_ref: run.branch.clone(),
             commit_sha: run.commit_sha.clone(),
             strategy: "basic".into(),
-            status: "queued".into(),
+            status: if needs_approval {
+                "pending_approval".into()
+            } else {
+                "queued".into()
+            },
             summary: format!("CI run #{} job {}", run.number, job.name),
             variables: env.variables.clone(),
             rolled_back_from_id: None,
@@ -1597,6 +1607,11 @@ pub async fn check_and_track_job_deployment(
         })
         .await
         .map_err(|e| e.to_string())?;
+    if needs_approval {
+        let recipients = resolve_approver_ids(state, &env.protection_rules).await;
+        notify_deployment(state, &d, "approval_required", recipients).await;
+        return Ok(false);
+    }
     notify_deployment(
         state,
         &d,
@@ -1604,7 +1619,79 @@ pub async fn check_and_track_job_deployment(
         run.triggered_by_id.into_iter().collect(),
     )
     .await;
-    Ok(())
+    Ok(true)
+}
+
+/// Direct deployments (rollouts, multi-target deploys) skip the approval step, so into an
+/// environment that needs approvals only someone who could approve it may start one.
+pub(super) async fn require_direct_deploy_allowed(
+    state: &AppState,
+    project_id: i64,
+    env_slug: &str,
+    user: &crate::store::User,
+    access: &crate::access::Access,
+) -> ApiResult<()> {
+    let env = match state
+        .store
+        .get_environment_by_slug(project_id, env_slug)
+        .await
+    {
+        Ok(e) => e,
+        Err(StoreError::NotFound) => {
+            return Err(ApiError::bad_request(format!(
+                "environment {env_slug:?} not found"
+            )));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let rules = &env.protection_rules;
+    if rules.min_approvals == 0 && rules.required_approvers.is_empty() {
+        return Ok(());
+    }
+    let listed = rules.required_approvers.is_empty()
+        || rules
+            .required_approvers
+            .iter()
+            .any(|u| u.eq_ignore_ascii_case(&user.username));
+    if access.has(Perm::PipelinesApprove) && listed {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        format!(
+            "environment {:?} requires approval: deploy through a deployment that its approvers approve",
+            env.slug
+        ),
+    ))
+}
+
+/// Releases or fails the CI job held by a deployment once its approval is decided.
+async fn release_held_job(state: &AppState, dep: &crate::store::Deployment, approved: bool) {
+    let (Some(job_id), Some(run_id)) = (dep.job_id, dep.run_id) else {
+        return;
+    };
+    let (to, msg) = if approved {
+        (crate::store::JobStatus::Queued, String::new())
+    } else {
+        (
+            crate::store::JobStatus::Failure,
+            "deployment was rejected".to_string(),
+        )
+    };
+    match state
+        .store
+        .move_job(job_id, &[crate::store::JobStatus::Waiting], to, msg)
+        .await
+    {
+        Ok(_) => {
+            if approved {
+                state.run_queued.notify_waiters();
+            } else {
+                super::ci::advance(state, run_id).await;
+            }
+        }
+        Err(e) => tracing::warn!(job_id, "release held deployment job: {e}"),
+    }
 }
 
 /// Injects environment variables and decrypted environment secrets into a claimed CI job step.

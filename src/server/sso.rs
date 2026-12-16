@@ -2,6 +2,7 @@
 //! through them (OpenID Connect and OAuth 2.0 redirects, SAML posts). LDAP signs in through
 //! the password form (see identity.rs).
 
+use crate::auth::hash_token;
 use axum::Form;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -68,8 +69,28 @@ pub(super) async fn resolve_identity(
                     .as_deref()
                     .is_some_and(|e| u.email.eq_ignore_ascii_case(e))
             });
+            // A provider vouching for an email must not be enough to take over a site admin
+            // or an account protected by a second factor: those link from their own settings.
+            if existing
+                .as_ref()
+                .is_some_and(|u| u.is_admin || u.two_factor)
+            {
+                return Err(
+                    "an account with your email exists; sign in to it and link this provider from your settings"
+                        .into(),
+                );
+            }
             let user = match existing {
-                Some(u) => u,
+                Some(u) => {
+                    if u.source == "local" {
+                        state
+                            .store
+                            .reset_local_credentials(u.id)
+                            .await
+                            .map_err(internal)?;
+                    }
+                    u
+                }
                 None if !rules.auto_create => {
                     return Err(
                         "no account is linked to this identity; ask an admin to create one".into(),
@@ -408,7 +429,13 @@ async fn start_inner(
         let url = oidc::authorize_url(&ep, &cfg, f, &callback, &state_value, &nonce, &verifier)
             .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.0))?;
         save_state(state, &p, &state_value, nonce, verifier, next).await?;
-        return Ok(Redirect::to(&url).into_response());
+        let mut res = Redirect::to(&url).into_response();
+        if let Some(c) = binding_cookie(state, &state_value, false)
+            && let Ok(v) = c.parse()
+        {
+            res.headers_mut().append(header::SET_COOKIE, v);
+        }
+        return Ok(res);
     }
     // SAML: the request's ID is the state, and RelayState carries it too.
     let cfg: SamlConfig = serde_json::from_value(p.config.clone()).unwrap_or_default();
@@ -416,7 +443,7 @@ async fn start_inner(
     let request_id = format!("_{}", hex::encode(&state_value.as_bytes()[..20]));
     let request = saml::authn_request(&cfg, &sp, &request_id, now_millis() / 1000);
     save_state(state, &p, &request_id, nonce, verifier, next).await?;
-    Ok((
+    let mut res = (
         [(header::CACHE_CONTROL, "no-store")],
         Html(saml::post_form(
             &cfg.idp_sso_url,
@@ -425,7 +452,54 @@ async fn start_inner(
             &request_id,
         )),
     )
-        .into_response())
+        .into_response();
+    if let Some(c) = binding_cookie(state, &request_id, true)
+        && let Ok(v) = c.parse()
+    {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+    Ok(res)
+}
+
+/// Cookie that ties a pending sign-in to the browser that started it, so a sign-in (or an
+/// identity link) started by someone else cannot be completed in this browser.
+const BINDING_COOKIE: &str = "bw_sso";
+
+fn binding_cookie(state: &AppState, key: &str, saml: bool) -> Option<String> {
+    let secure = state.config.base_url.starts_with("https://");
+    // SAML responses arrive as a cross-site POST, which carries only SameSite=None cookies, and
+    // browsers accept those only over HTTPS.
+    let same_site = match (saml, secure) {
+        (false, _) => "Lax",
+        (true, true) => "None",
+        (true, false) => return None,
+    };
+    Some(format!(
+        "{BINDING_COOKIE}={}; Path=/api/v1/sso; Max-Age={}; HttpOnly; SameSite={same_site}{}",
+        hash_token(key),
+        STATE_TTL_MS / 1000,
+        if secure { "; Secure" } else { "" }
+    ))
+}
+
+/// Whether the request's binding cookie matches the pending sign-in `key`.
+fn bound_to_browser(headers: &HeaderMap, key: &str) -> bool {
+    let want = hash_token(key);
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .any(|(name, value)| {
+            name == BINDING_COOKIE
+                && value.len() == want.len()
+                && value
+                    .bytes()
+                    .zip(want.bytes())
+                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                    == 0
+        })
 }
 
 async fn save_state(
@@ -538,6 +612,9 @@ pub async fn callback(
     let (Some(code), Some(key)) = (q.code, q.state) else {
         return back_to_login("the provider sent an incomplete answer");
     };
+    if !bound_to_browser(&headers, &key) {
+        return back_to_login("this sign-in was started in another browser; start again");
+    }
     let (p, pending) = match take_state(&state, &slug, &key).await {
         Ok(x) => x,
         Err(e) => return back_to_login(&e),
@@ -597,6 +674,9 @@ pub async fn acs(
         Ok(id) => id,
         Err(e) => return back_to_login(&e.0),
     };
+    if state.config.base_url.starts_with("https://") && !bound_to_browser(&headers, &request_id) {
+        return back_to_login("this sign-in was started in another browser; start again");
+    }
     let (p, pending) = match take_state(&state, &slug, &request_id).await {
         Ok(x) => x,
         Err(e) => return back_to_login(&e),

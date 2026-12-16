@@ -40,7 +40,7 @@ const MAX_PACKAGE_BYTES: usize = 128 * 1024 * 1024;
 // -------------------------------------------------------------------------------------------------
 // Storage, checksums, and multipart / archive helpers
 
-fn pkg_file_path(state: &AppState, file_id: i64) -> PathBuf {
+pub(super) fn pkg_file_path(state: &AppState, file_id: i64) -> PathBuf {
     state
         .config
         .packages_dir()
@@ -56,7 +56,7 @@ fn sha1_hex(data: &[u8]) -> String {
     hex::encode(Sha1::digest(data))
 }
 
-fn safe_filename(name: &str) -> Option<String> {
+pub(super) fn safe_filename(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty()
         || trimmed.contains('/')
@@ -71,7 +71,7 @@ fn safe_filename(name: &str) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn save_package_file(
+pub(super) async fn save_package_file(
     state: &AppState,
     project_id: i64,
     format: &str,
@@ -127,7 +127,7 @@ async fn save_package_file(
     Ok((pkg, ver, file))
 }
 
-async fn delete_version_files_from_disk(state: &AppState, version_id: i64) {
+pub(super) async fn delete_version_files_from_disk(state: &AppState, version_id: i64) {
     if let Ok(files) = state.store.list_package_files(version_id).await {
         for f in files {
             let _ = tokio::fs::remove_file(pkg_file_path(state, f.id)).await;
@@ -135,7 +135,11 @@ async fn delete_version_files_from_disk(state: &AppState, version_id: i64) {
     }
 }
 
-fn serve_file_bytes(bytes: Vec<u8>, filename: &str, extra_sha256: Option<&str>) -> Response {
+pub(super) fn serve_file_bytes(
+    bytes: Vec<u8>,
+    filename: &str,
+    extra_sha256: Option<&str>,
+) -> Response {
     let mime = mime_guess::from_path(filename)
         .first_raw()
         .unwrap_or("application/octet-stream");
@@ -1106,6 +1110,16 @@ pub async fn dispatch(
         ("nuget", tail) => handle_nuget(&state, &ctx, &method, tail, &uri, &headers, &body).await,
         ("go", tail) => handle_go(&state, &ctx, &method, tail, &body).await,
         ("generic", tail) => handle_generic(&state, &ctx, &method, tail, &body).await,
+        ("replica", "") if method == Method::PUT => {
+            super::registry_ops::receive_replica(
+                &state,
+                ctx.project.id,
+                ctx.user.as_ref(),
+                &uri,
+                &body,
+            )
+            .await
+        }
         _ => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "unknown package format",
@@ -1736,14 +1750,22 @@ async fn handle_maven(
     }
 
     if *method == Method::GET {
-        let file = state
-            .store
-            .get_package_file_by_name(ctx.project.id, "maven", &coord_norm, Some(&version), &fname)
-            .await?;
-        let bytes = tokio::fs::read(pkg_file_path(state, file.id))
-            .await
-            .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "Maven artifact missing"))?;
-        return Ok(serve_file_bytes(bytes, &file.filename, Some(&file.sha256)));
+        let sub_path = format!("{}/{artifact}/{version}/{fname}", group.replace('.', "/"));
+        return super::registry_ops::serve_or_proxy(
+            state,
+            ctx.project.id,
+            ctx.user.as_ref(),
+            super::registry_ops::ProxiedFile {
+                format: "maven",
+                sub_path: &sub_path,
+                name: &coord,
+                normalized_name: &coord_norm,
+                version: &version,
+                filename: &fname,
+                pkg_meta: json!({ "groupId": group, "artifactId": artifact }),
+            },
+        )
+        .await;
     }
 
     Err(ApiError::new(StatusCode::NOT_FOUND, "unknown Maven route"))
@@ -2070,14 +2092,22 @@ async fn handle_generic(
     }
 
     if *method == Method::GET {
-        let file = state
-            .store
-            .get_package_file_by_name(ctx.project.id, "generic", &norm, Some(version), &fname)
-            .await?;
-        let bytes = tokio::fs::read(pkg_file_path(state, file.id))
-            .await
-            .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "artifact missing on disk"))?;
-        return Ok(serve_file_bytes(bytes, &file.filename, Some(&file.sha256)));
+        let sub_path = format!("{name}/{version}/{fname}");
+        return super::registry_ops::serve_or_proxy(
+            state,
+            ctx.project.id,
+            ctx.user.as_ref(),
+            super::registry_ops::ProxiedFile {
+                format: "generic",
+                sub_path: &sub_path,
+                name,
+                normalized_name: &norm,
+                version,
+                filename: &fname,
+                pkg_meta: json!({ "kind": "generic" }),
+            },
+        )
+        .await;
     }
 
     Err(ApiError::new(

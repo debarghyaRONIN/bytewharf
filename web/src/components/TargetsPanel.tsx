@@ -330,7 +330,7 @@ export function DeploymentTargetsPanel({
                           Test
                         </Button>
                         {canManage && (!projectSlug || t.projectId !== null) && (
-                          <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(t.id)}>
+                          <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this deployment target?') && del.mutate(t.id)}>
                             <IconTrash size={14} />
                           </Button>
                         )}
@@ -492,8 +492,8 @@ function HelmReleasesSection({ projectSlug, canDeploy }: { projectSlug: string; 
                   color="orange"
                   variant="light"
                   leftSection={<IconRestore size={14} />}
-                  onClick={() => rollback.mutate(selected.id)}
-                  loading={rollback.isPending}
+                  onClick={() => window.confirm('Roll back this Helm release to the previous revision?') && rollback.mutate(selected.id)}
+                  loading={rollback.isPending && rollback.variables === selected.id}
                 >
                   Rollback
                 </Button>
@@ -564,7 +564,7 @@ function HelmReleasesSection({ projectSlug, canDeploy }: { projectSlug: string; 
                           Manage / History
                         </Button>
                         {canDeploy && (
-                          <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(r.id)}>
+                          <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this Helm release record?') && del.mutate(r.id)}>
                             <IconTrash size={14} />
                           </Button>
                         )}
@@ -732,7 +732,7 @@ function KubeManifestsSection({
                           </Button>
                         )}
                         {canManage && (
-                          <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(m.id)}>
+                          <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this Kubernetes manifest?') && del.mutate(m.id)}>
                             <IconTrash size={14} />
                           </Button>
                         )}

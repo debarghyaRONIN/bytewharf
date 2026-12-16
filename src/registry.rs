@@ -48,6 +48,8 @@ pub enum BlobError {
     BadOffset { got: u64, have: u64 },
     #[error("upload body: {0}")]
     Body(String),
+    #[error("the upload is larger than the {0} bytes allowed")]
+    TooLarge(u64),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -97,6 +99,7 @@ impl BlobStore {
         &self,
         id: &str,
         offset: Option<u64>,
+        limit: u64,
         mut body: S,
     ) -> Result<u64, BlobError>
     where
@@ -116,6 +119,11 @@ impl BlobStore {
         let mut size = have;
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(|e| BlobError::Body(e.to_string()))?;
+            if size + chunk.len() as u64 > limit {
+                drop(f);
+                self.cancel_upload(id).await;
+                return Err(BlobError::TooLarge(limit));
+            }
             f.write_all(&chunk).await?;
             size += chunk.len() as u64;
         }
@@ -264,15 +272,21 @@ mod tests {
             futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b))])
         };
         assert_eq!(
-            store.append(&id, Some(0), chunk(b"hello ")).await.unwrap(),
+            store
+                .append(&id, Some(0), u64::MAX, chunk(b"hello "))
+                .await
+                .unwrap(),
             6
         );
         assert!(matches!(
-            store.append(&id, Some(0), chunk(b"x")).await,
+            store.append(&id, Some(0), u64::MAX, chunk(b"x")).await,
             Err(BlobError::BadOffset { .. })
         ));
         assert_eq!(
-            store.append(&id, Some(6), chunk(b"world")).await.unwrap(),
+            store
+                .append(&id, Some(6), u64::MAX, chunk(b"world"))
+                .await
+                .unwrap(),
             11
         );
         let digest = digest_of(b"hello world");
@@ -283,7 +297,7 @@ mod tests {
 
         let id = store.start_upload().await.unwrap();
         store
-            .append(&id, None, chunk(b"hello world"))
+            .append(&id, None, u64::MAX, chunk(b"hello world"))
             .await
             .unwrap();
         assert_eq!(store.finish_upload(&id, &digest).await.unwrap(), 11);
@@ -302,5 +316,25 @@ mod tests {
         let freed = store.collect_garbage([m.clone()].into(), far_future).await;
         assert_eq!(freed, 11, "the unreferenced blob is removed");
         assert!(store.read(&m).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn uploads_stop_at_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore {
+            root: dir.path().into(),
+        };
+        let id = store.start_upload().await.unwrap();
+        let chunk = |b: &'static [u8]| {
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b))])
+        };
+        assert!(matches!(
+            store.append(&id, None, 4, chunk(b"too long")).await,
+            Err(BlobError::TooLarge(4))
+        ));
+        assert!(matches!(
+            store.upload_size(&id).await,
+            Err(BlobError::NoUpload)
+        ));
     }
 }

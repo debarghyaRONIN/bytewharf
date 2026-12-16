@@ -388,7 +388,7 @@ function SessionsPanel() {
             </Text>
           </div>
           {(sessions.data?.length ?? 0) > 1 && (
-            <Button size="xs" variant="light" color="red" loading={revokeOthers.isPending} onClick={() => revokeOthers.mutate()}>
+            <Button size="xs" variant="light" color="red" loading={revokeOthers.isPending} onClick={() => window.confirm('Sign out every other session?') && revokeOthers.mutate()}>
               Sign out other sessions
             </Button>
           )}
@@ -419,7 +419,7 @@ function SessionsPanel() {
                     <Table.Td>{new Date(s.expiresAt).toLocaleString()}</Table.Td>
                     <Table.Td>
                       {!s.current && (
-                        <Button size="xs" variant="subtle" color="red" onClick={() => revoke.mutate(s.id)}>
+                        <Button size="xs" variant="subtle" color="red" onClick={() => window.confirm('End this session?') && revoke.mutate(s.id)}>
                           Revoke
                         </Button>
                       )}
@@ -584,7 +584,7 @@ function TokensPanel() {
                       <Table.Td>{timeAgo(t.createdAt)}</Table.Td>
                       <Table.Td>{t.lastUsedAt ? timeAgo(t.lastUsedAt) : 'Never'}</Table.Td>
                       <Table.Td>
-                        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(t.id)} aria-label={`Revoke ${t.name}`}>
+                        <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Revoke this token? Anything using it stops working.') && remove.mutate(t.id)} aria-label={`Revoke ${t.name}`}>
                           <IconTrash size={16} />
                         </ActionIcon>
                       </Table.Td>

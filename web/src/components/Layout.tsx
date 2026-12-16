@@ -27,9 +27,14 @@ export function Layout({
   const canAdmin = !twoFactorBlocked && (user.isAdmin || (access.data?.orgPermissions.length ?? 0) > 0)
 
   const logout = async () => {
-    await api.logout()
-    queryClient.clear()
-    navigate('/login')
+    try {
+      await api.logout()
+    } catch {
+      // The session cookie is cleared either way; the server ends the session when it can.
+    } finally {
+      queryClient.clear()
+      navigate('/login')
+    }
   }
 
   return (

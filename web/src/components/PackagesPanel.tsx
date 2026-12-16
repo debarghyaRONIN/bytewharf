@@ -217,7 +217,7 @@ export function ProjectPackagesPanel({
                             color="red"
                             variant="subtle"
                             aria-label="Delete package"
-                            onClick={() => removePkg.mutate(p.id)}
+                            onClick={() => window.confirm('Delete this package and all its versions?') && removePkg.mutate(p.id)}
                           >
                             <IconTrash size={15} />
                           </ActionIcon>
@@ -259,7 +259,7 @@ export function ProjectPackagesPanel({
                       color="red"
                       variant="subtle"
                       aria-label="Delete version"
-                      onClick={() => removeVer.mutate({ id: detail.data!.id, ver: v.version })}
+                      onClick={() => window.confirm('Delete this package version?') && removeVer.mutate({ id: detail.data!.id, ver: v.version })}
                     >
                       <IconTrash size={14} />
                     </ActionIcon>
@@ -635,7 +635,7 @@ export function ContainerRegistriesPanel({
                               color="red"
                               variant="subtle"
                               aria-label="Delete registry integration"
-                              onClick={() => remove.mutate(r.id)}
+                              onClick={() => window.confirm('Remove this registry integration?') && remove.mutate(r.id)}
                             >
                               <IconTrash size={14} />
                             </ActionIcon>

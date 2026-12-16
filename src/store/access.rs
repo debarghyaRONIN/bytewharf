@@ -784,6 +784,27 @@ impl Store {
     }
 
     /// The organization permissions a user holds through organization-scope bindings.
+    /// Every permission a group's members receive through its role bindings, at any scope.
+    pub async fn group_binding_perms(&self, group_id: i64) -> Result<Perms> {
+        self.call(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT r.builtin, r.name, r.permissions FROM role_bindings b
+                 JOIN roles r ON r.id = b.role_id WHERE b.group_id = ?1",
+            )?;
+            let mut perms = Perms::NONE;
+            let mut rows = stmt.query([group_id])?;
+            while let Some(r) = rows.next()? {
+                perms = perms.union(role_perms(
+                    r.get(0)?,
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                ));
+            }
+            Ok(perms)
+        })
+        .await
+    }
+
     pub async fn org_perms(&self, user_id: i64) -> Result<Perms> {
         self.call(move |conn| {
             let mut stmt = conn.prepare(&format!(

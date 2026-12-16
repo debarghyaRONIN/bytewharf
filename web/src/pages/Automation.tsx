@@ -444,7 +444,7 @@ function Schedules({ repo, canEdit, canRun }: { repo: Repo; canEdit: boolean; ca
                           {canEdit && (
                             <>
                               <Switch size="xs" checked={s.active} onChange={() => toggle.mutate(s)} aria-label={`Turn ${s.name} on or off`} />
-                              <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(s.id)} aria-label={`Delete ${s.name}`}>
+                              <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Delete this schedule?') && remove.mutate(s.id)} aria-label={`Delete ${s.name}`}>
                                 <IconTrash size={16} />
                               </ActionIcon>
                             </>
@@ -609,7 +609,7 @@ function Triggers({ repo, canEdit }: { repo: Repo; canEdit: boolean }) {
                       </Table.Td>
                       <Table.Td>{t.lastUsedAt ? timeAgo(t.lastUsedAt) : 'Never'}</Table.Td>
                       <Table.Td>
-                        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(t.id)} aria-label={`Delete ${t.name}`}>
+                        <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Delete this trigger? Callers using its URL will get errors.') && remove.mutate(t.id)} aria-label={`Delete ${t.name}`}>
                           <IconTrash size={16} />
                         </ActionIcon>
                       </Table.Td>
@@ -704,7 +704,7 @@ export function GpgKeys() {
                       <Table.Td>{k.emails.join(', ')}</Table.Td>
                       <Table.Td>{timeAgo(k.createdAt)}</Table.Td>
                       <Table.Td>
-                        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(k.id)} aria-label="Remove key">
+                        <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Remove this key?') && remove.mutate(k.id)} aria-label="Remove key">
                           <IconTrash size={16} />
                         </ActionIcon>
                       </Table.Td>

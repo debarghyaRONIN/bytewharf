@@ -3,9 +3,9 @@ use std::time::Duration;
 use anyhow::Context;
 use bytewharf::config::Config;
 use bytewharf::server::{
-    AppState, gitops_maintenance, init_signing, merge_queue_maintenance, pipeline_maintenance,
-    registry_maintenance, remote_maintenance, router, serve_ssh, webhook_maintenance,
-    workspace_maintenance,
+    AppState, artifact_retention_maintenance, gitops_maintenance, init_signing,
+    merge_queue_maintenance, pipeline_maintenance, registry_maintenance, remote_maintenance,
+    router, serve_ssh, webhook_maintenance, workspace_maintenance,
 };
 use bytewharf::store::{Store, now_millis};
 use tracing_subscriber::EnvFilter;
@@ -36,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(clean_sessions(store.clone()));
     let state = AppState::new(config.clone(), store).context("load the secret encryption key")?;
     tokio::spawn(registry_maintenance(state.clone()));
+    tokio::spawn(artifact_retention_maintenance(state.clone()));
     tokio::spawn(workspace_maintenance(state.clone()));
     tokio::spawn(remote_maintenance(state.clone()));
     tokio::spawn(pipeline_maintenance(state.clone()));

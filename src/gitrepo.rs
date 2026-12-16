@@ -45,6 +45,8 @@ pub struct GitManager {
     pub root: PathBuf,
     /// The git executable.
     pub git: String,
+    /// Whether imports and mirrors may reach loopback and private-network servers.
+    pub allow_private_remotes: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -699,6 +701,7 @@ mod tests {
         let m = GitManager {
             root: dir.path().into(),
             git: "git".into(),
+            allow_private_remotes: false,
         };
         assert!(matches!(
             m.tree(1, "--output=/tmp/x", "").await,

@@ -31,6 +31,8 @@ pub const REGISTRY_TOKEN_PREFIX: &str = "bwi_";
 /// The username that goes with a pipeline's registry token (any username is accepted).
 pub const PIPELINE_REGISTRY_USER: &str = "bytewharf-ci";
 const MAX_MANIFEST: usize = 4 * 1024 * 1024;
+/// Largest single blob (image layer) accepted.
+const MAX_BLOB: u64 = 16 * 1024 * 1024 * 1024;
 
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
@@ -113,6 +115,9 @@ async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principal, R
     let mut only_auth = HeaderMap::new();
     only_auth.insert(header::AUTHORIZATION, auth.clone());
     match state.auth.authenticate(&only_auth).await {
+        Ok(Some(u)) if super::password_basic_refused(state, &only_auth, &u).await => {
+            Err(unauthorized())
+        }
         Ok(Some(u)) => Ok(Principal::User(u)),
         Ok(None) => Ok(Principal::Anonymous),
         Err(AuthError::Invalid) => Err(unauthorized()),
@@ -423,6 +428,19 @@ impl Ctx<'_> {
                     .map(str::to_string)
             })
             .unwrap_or_else(|| OCI_MANIFEST.to_string());
+        // The stored type is sent back as the Content-Type of every pull, so only manifest
+        // types are accepted: anything else (text/html, image/svg+xml, ...) would be rendered
+        // by a browser on this site's origin.
+        if !matches!(
+            media_type.as_str(),
+            OCI_MANIFEST | OCI_INDEX | DOCKER_MANIFEST | DOCKER_LIST
+        ) {
+            return Err(oci_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "MANIFEST_INVALID",
+                format!("unsupported manifest media type {media_type}"),
+            ));
+        }
 
         let digests_in = |field: &str| -> Vec<String> {
             doc.get(field)
@@ -739,10 +757,11 @@ impl Ctx<'_> {
                     .parse::<u64>()
                     .ok()
             });
+        let limit = self.upload_limit().await?;
         let size = self
             .state
             .blobs
-            .append(id, offset, req.into_body().into_data_stream())
+            .append(id, offset, limit, req.into_body().into_data_stream())
             .await
             .map_err(upload_error)?;
         Ok(self.upload_accepted(StatusCode::ACCEPTED, id, size))
@@ -779,8 +798,9 @@ impl Ctx<'_> {
             ));
         }
         if let Some(req) = req {
+            let limit = self.upload_limit().await?;
             blobs
-                .append(id, None, req.into_body().into_data_stream())
+                .append(id, None, limit, req.into_body().into_data_stream())
                 .await
                 .map_err(upload_error)?;
         }
@@ -790,6 +810,15 @@ impl Ctx<'_> {
             .map_err(upload_error)?;
         self.link(digest, size).await?;
         Ok(self.blob_created(digest))
+    }
+
+    /// The most an upload may grow to: the blob size cap, or less when the project's storage
+    /// quota has less room left.
+    async fn upload_limit(&self) -> Result<u64, Response> {
+        let left = super::operations::remaining_storage(self.state, self.project.id)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Ok(left.map_or(MAX_BLOB, |l| l.min(MAX_BLOB)))
     }
 
     async fn upload_status(&self, id: &str) -> RegResult {
@@ -864,6 +893,9 @@ fn upload_error(e: BlobError) -> Response {
             "BLOB_UPLOAD_INVALID",
             e.to_string(),
         ),
+        BlobError::TooLarge(_) => {
+            oci_error(StatusCode::PAYLOAD_TOO_LARGE, "SIZE_INVALID", e.to_string())
+        }
         BlobError::Io(e) => internal(e),
     }
 }

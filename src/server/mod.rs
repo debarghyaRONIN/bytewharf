@@ -16,7 +16,9 @@ mod operations;
 mod packages;
 mod progressive;
 mod pulls;
+mod ratelimit;
 mod registry;
+mod registry_ops;
 mod review;
 mod settings;
 mod sources;
@@ -30,6 +32,7 @@ pub use ci::maintenance as pipeline_maintenance;
 pub use events::maintenance as webhook_maintenance;
 pub use gitops::maintenance as gitops_maintenance;
 pub use registry::maintenance as registry_maintenance;
+pub use registry_ops::maintenance as artifact_retention_maintenance;
 pub use review::init_signing;
 pub use review::maintenance as merge_queue_maintenance;
 pub use sources::maintenance as remote_maintenance;
@@ -41,7 +44,7 @@ use std::sync::{Arc, LazyLock};
 use tokio::sync::Notify;
 
 use axum::extract::{FromRequest, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
@@ -81,6 +84,8 @@ pub struct AppState {
     pub run_lock: ci::RunLock,
     /// Organization settings, cached.
     pub settings: settings::SettingsCache,
+    /// Failed sign-in attempts, for throttling.
+    pub limiter: Arc<ratelimit::Limiter>,
     /// For talking to sign-in providers.
     pub http: reqwest::Client,
     /// Unix epoch milliseconds when the server started.
@@ -92,6 +97,7 @@ impl AppState {
         let git = GitManager {
             root: config.repos_dir(),
             git: config.git_binary.clone(),
+            allow_private_remotes: config.remotes_allow_private,
         };
         git.install_hooks()?;
         git.install_signing()?;
@@ -109,6 +115,7 @@ impl AppState {
         Ok(Self {
             started_at: crate::store::now_millis(),
             settings: settings::SettingsCache::new(store.clone(), config.open_signup),
+            limiter: Default::default(),
             http,
             docker,
             activity: Default::default(),
@@ -950,6 +957,66 @@ pub fn router(state: AppState) -> Router {
             "/admin/container-registries/{id}/test",
             post(packages::admin_test_container_registry),
         )
+        .route(
+            "/projects/{project}/registry/retention-policies",
+            get(registry_ops::list_retention_policies).post(registry_ops::create_retention_policy),
+        )
+        .route(
+            "/projects/{project}/registry/retention-policies/{id}",
+            delete(registry_ops::delete_retention_policy),
+        )
+        .route(
+            "/projects/{project}/registry/retention-policies/run",
+            post(registry_ops::run_retention_policies),
+        )
+        .route(
+            "/projects/{project}/registry/upstream-proxies",
+            get(registry_ops::list_upstream_proxies).post(registry_ops::create_upstream_proxy),
+        )
+        .route(
+            "/projects/{project}/registry/upstream-proxies/{id}",
+            delete(registry_ops::delete_upstream_proxy),
+        )
+        .route(
+            "/projects/{project}/registry/upstream-proxies/{id}/purge",
+            post(registry_ops::purge_upstream_proxy_cache),
+        )
+        .route(
+            "/projects/{project}/registry/replication-rules",
+            get(registry_ops::list_replication_rules).post(registry_ops::create_replication_rule),
+        )
+        .route(
+            "/projects/{project}/registry/replication-rules/{id}",
+            delete(registry_ops::delete_replication_rule),
+        )
+        .route(
+            "/projects/{project}/registry/replication-rules/{id}/run",
+            post(registry_ops::run_replication_rule),
+        )
+        .route(
+            "/projects/{project}/registry/replication-sync",
+            post(registry_ops::sync_all_replications),
+        )
+        .route(
+            "/projects/{project}/registry/replication-runs",
+            get(registry_ops::list_replication_runs),
+        )
+        .route(
+            "/projects/{project}/registry/promotions",
+            get(registry_ops::list_artifact_promotions).post(registry_ops::promote_artifact),
+        )
+        .route(
+            "/projects/{project}/registry/metadata",
+            get(registry_ops::list_artifact_metadata).put(registry_ops::upsert_artifact_metadata),
+        )
+        .route(
+            "/projects/{project}/registry/metadata/{id}",
+            delete(registry_ops::delete_artifact_metadata),
+        )
+        .route(
+            "/projects/{project}/registry/audit",
+            get(registry_ops::list_artifact_audit),
+        )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(
@@ -971,6 +1038,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v2/{*rest}", any(registry::handle))
         .route("/pkg/{project}/{*rest}", any(packages::dispatch))
         .fallback(ui::serve)
+        .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Workspace hosts are a separate site: they never reach the main site's routes or its
         // cookie authentication.
@@ -1040,7 +1108,31 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
                 .into_response(),
         };
     }
-    match state.auth.authenticate(req.headers()).await {
+    // Account passwords sent with HTTP Basic auth count towards the same throttle as the
+    // sign-in form.
+    let basic_login = crate::auth::basic_credentials(req.headers())
+        .filter(|(_, secret)| !secret.starts_with(crate::auth::TOKEN_PREFIX))
+        .map(|(name, _)| format!("login:{}", name.to_lowercase()));
+    if let Some(key) = &basic_login
+        && state.limiter.blocked(key, ratelimit::ACCOUNT_LIMIT)
+    {
+        return ratelimit::too_many().into_response();
+    }
+    let result = state.auth.authenticate(req.headers()).await;
+    if let Some(key) = &basic_login {
+        match &result {
+            Err(AuthError::Invalid) => state.limiter.fail(key),
+            Ok(Some(_)) => state.limiter.clear(key),
+            _ => {}
+        }
+    }
+    match result {
+        Ok(Some(user)) if password_basic_refused(&state, req.headers(), &user).await => (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, r#"Basic realm="Bytewharf""#)],
+            "password sign-in is limited to admins here: use an API token",
+        )
+            .into_response(),
         Ok(user) => {
             req.extensions_mut().insert(CurrentUser(user));
             next.run(req).await
@@ -1273,4 +1365,53 @@ pub(crate) fn valid_branch(b: &str) -> bool {
         && !b.contains("..")
         && !b.ends_with(".lock")
         && !b.ends_with('/')
+}
+
+/// Headers that keep content stored by users from running as part of this site. Every response
+/// gets `nosniff`, a referrer policy, and is not frameable by other sites; responses that carry
+/// stored artifacts or repository content are also sandboxed, so a browser opening one directly
+/// runs no script with this origin's cookies.
+async fn security_headers(req: axum::extract::Request, next: middleware::Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("same-origin"));
+    h.entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+    let stored_content = path.starts_with("/v2/")
+        || path.starts_with("/pkg/")
+        || path.starts_with("/git/")
+        || (path.starts_with("/api/v1/") && (path.contains("/raw/") || path.contains("/download")));
+    if stored_content {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox; default-src 'none'"),
+        );
+    }
+    res
+}
+
+/// Whether a request authenticated with an account password over HTTP Basic auth must be
+/// refused because the organization limits password sign-in to site admins. API tokens are
+/// still accepted.
+pub(super) async fn password_basic_refused(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    user: &crate::store::User,
+) -> bool {
+    if user.is_admin {
+        return false;
+    }
+    let Some((_, secret)) = crate::auth::basic_credentials(headers) else {
+        return false;
+    };
+    if secret.starts_with(crate::auth::TOKEN_PREFIX) {
+        return false;
+    }
+    state.settings.get().await.password_login == "admins"
 }

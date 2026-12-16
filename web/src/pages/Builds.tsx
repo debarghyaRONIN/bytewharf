@@ -396,6 +396,7 @@ export function Caches({ repo, canEdit }: { repo: Repo; canEdit: boolean }) {
                 <Table.Thead>
                   <Table.Tr>
                     <Table.Th>Key</Table.Th>
+                    <Table.Th>Branch</Table.Th>
                     <Table.Th>Size</Table.Th>
                     <Table.Th>Saved</Table.Th>
                     <Table.Th>Last used</Table.Th>
@@ -408,12 +409,17 @@ export function Caches({ repo, canEdit }: { repo: Repo; canEdit: boolean }) {
                       <Table.Td ff="monospace">
                         {c.key} {!c.complete && <Badge variant="light">saving</Badge>}
                       </Table.Td>
+                      <Table.Td>
+                        <Badge variant="outline" tt="none">
+                          {c.branch}
+                        </Badge>
+                      </Table.Td>
                       <Table.Td>{bytes(c.size)}</Table.Td>
                       <Table.Td>{timeAgo(c.createdAt)}</Table.Td>
                       <Table.Td>{timeAgo(c.lastUsedAt)}</Table.Td>
                       <Table.Td>
                         {canEdit && (
-                          <ActionIcon variant="subtle" color="red" aria-label={`Delete cache ${c.key}`} onClick={() => remove.mutate(c.id)}>
+                          <ActionIcon variant="subtle" color="red" aria-label={`Delete cache ${c.key}`} onClick={() => window.confirm('Delete this cache?') && remove.mutate(c.id)}>
                             <IconTrash size={16} />
                           </ActionIcon>
                         )}
@@ -554,6 +560,7 @@ function addJobText(source: string, job: { name: string; image: string; needs: s
 
 export function PipelineEditor({ repo }: { repo: Repo }) {
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const path = '.bytewharf/pipeline.yaml'
   const branches = useQuery({ queryKey: ['branches', repo.project, repo.slug], queryFn: () => api.branches(repo.project, repo.slug) })
   const head = branches.data?.find((b) => b.name === repo.defaultBranch)?.commit
@@ -605,12 +612,18 @@ export function PipelineEditor({ repo }: { repo: Repo }) {
         baseSha: toBranch ? undefined : head,
         newBranch: toBranch ? newBranch : undefined,
       }),
-    onSuccess: (r) =>
+    onSuccess: async (r) => {
+      // The commit changed branches, files and history: drop what was cached of them, so the
+      // next screen (and reopening the editor) sees the new state.
+      for (const key of ['branches', 'file', 'tree', 'commits', 'pipeline-config']) {
+        await qc.invalidateQueries({ queryKey: [key, repo.project, repo.slug] })
+      }
       navigate(
         r.branch === repo.defaultBranch
           ? `/${repo.project}/${repo.slug}/pipelines`
           : `/${repo.project}/${repo.slug}/pulls/new?source=${encodeURIComponent(r.branch)}`,
-      ),
+      )
+    },
   })
 
   return (

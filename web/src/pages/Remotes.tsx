@@ -182,7 +182,7 @@ export function Remotes({ repo }: { repo: Repo }) {
                             </ActionIcon>
                           </Tooltip>
                           <Tooltip label="Remove">
-                            <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(r.id)} aria-label="Remove mirror">
+                            <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Remove this mirror?') && remove.mutate(r.id)} aria-label="Remove mirror">
                               <IconTrash size={16} />
                             </ActionIcon>
                           </Tooltip>
@@ -276,7 +276,7 @@ export function SshKeys() {
                       </Table.Td>
                       <Table.Td>{k.lastUsedAt ? timeAgo(k.lastUsedAt) : 'Never'}</Table.Td>
                       <Table.Td>
-                        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(k.id)} aria-label={`Remove ${k.name}`}>
+                        <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Remove this SSH key? Clients using it can no longer connect.') && remove.mutate(k.id)} aria-label={`Remove ${k.name}`}>
                           <IconTrash size={16} />
                         </ActionIcon>
                       </Table.Td>

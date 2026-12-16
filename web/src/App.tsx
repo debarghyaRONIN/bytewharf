@@ -1,4 +1,4 @@
-import { Center, Loader } from '@mantine/core'
+import { Alert, Button, Center, Loader, Stack } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
 
@@ -39,6 +39,22 @@ export function App() {
     return (
       <Center h="100vh">
         <Loader />
+      </Center>
+    )
+  }
+
+  if (me.isError) {
+    // The server answered, but not with "signed out": say so rather than show the sign-in page.
+    return (
+      <Center h="100vh">
+        <Stack align="center" maw={420}>
+          <Alert color="red" title="Bytewharf could not load your account">
+            {me.error instanceof Error ? me.error.message : 'The server did not answer.'}
+          </Alert>
+          <Button variant="light" onClick={() => me.refetch()}>
+            Try again
+          </Button>
+        </Stack>
       </Center>
     )
   }

@@ -278,8 +278,13 @@ function UsersPanel({ me }: { me: User }) {
                     <Table.Td>
                       <Switch
                         checked={u.isAdmin}
-                        disabled={!me.isAdmin}
-                        onChange={(e) => update.mutate({ username: u.username, patch: { isAdmin: e.currentTarget.checked } })}
+                        disabled={!me.isAdmin || u.username === me.username}
+                        title={u.username === me.username ? 'You cannot change your own admin status' : undefined}
+                        onChange={(e) => {
+                          const isAdmin = e.currentTarget.checked
+                          if (window.confirm(isAdmin ? `Make ${u.username} a site admin?` : `Remove site admin from ${u.username}?`))
+                            update.mutate({ username: u.username, patch: { isAdmin } })
+                        }}
                         aria-label={`Site admin for ${u.username}`}
                       />
                     </Table.Td>
@@ -287,8 +292,13 @@ function UsersPanel({ me }: { me: User }) {
                       <Switch
                         color="red"
                         checked={u.disabled}
-                        disabled={u.isAdmin && !me.isAdmin}
-                        onChange={(e) => update.mutate({ username: u.username, patch: { disabled: e.currentTarget.checked } })}
+                        disabled={(u.isAdmin && !me.isAdmin) || u.username === me.username}
+                        title={u.username === me.username ? 'You cannot disable your own account' : undefined}
+                        onChange={(e) => {
+                          const disabled = e.currentTarget.checked
+                          if (!disabled || window.confirm(`Disable ${u.username}? They are signed out and their tokens and keys stop working.`))
+                            update.mutate({ username: u.username, patch: { disabled } })
+                        }}
                         aria-label={`Disable ${u.username}`}
                       />
                     </Table.Td>
@@ -607,7 +617,7 @@ function GroupMembersModal({ group }: { group: UserGroup }) {
                     <Table.Td>{m.username}</Table.Td>
                     <Table.Td c="dimmed">{m.email}</Table.Td>
                     <Table.Td w={40}>
-                      <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(m.username)} aria-label={`Remove ${m.username}`}>
+                      <ActionIcon variant="subtle" color="red" onClick={() => window.confirm('Remove this member from the group?') && remove.mutate(m.username)} aria-label={`Remove ${m.username}`}>
                         <IconTrash size={15} />
                       </ActionIcon>
                     </Table.Td>

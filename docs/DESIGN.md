@@ -556,7 +556,58 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   registries, with credentials encrypted in `SecretBox` under `container-registry:<id>` and
   SSRF-safe health checks (`connectors::pinned_client` against `/v2/`).
 
+## Registry operations (phase 20)
 
+`src/server/registry_ops.rs`, `src/store/registry_ops.rs`, migration `0020`. Routes live under
+`/api/v1/projects/{project}/registry/...`; reading needs `read`, changing needs `registry.push`.
 
+- **Retention and cleanup policies:** per project, by format (`all`, `oci` or a package format), a
+  name pattern (`*` wildcards), "keep the newest N", "delete after N days", and a protect regex.
+  A run (`.../retention-policies/run`, `dryRun` to preview) deletes package versions and image
+  tags; blobs no longer referenced are freed by the registry's hourly garbage collection. The
+  `artifact_retention_maintenance` task applies every project's policies hourly.
+- **Upstream proxies and caching:** generic and Maven downloads that miss locally are fetched from
+  the project's upstreams for that format, in priority order, through `connectors::pinned_client`
+  (resolved and pinned, private networks refused unless allowed, no redirects), capped at the
+  upload size limit, and stored as package versions marked `cached_from_proxy_id`. A copy older
+  than the proxy's TTL is refreshed on read; when the upstream is down the stale copy is served.
+  Names that have any version published locally are never proxied (no dependency confusion).
+  Credentials are sealed under `upstream-proxy:<id>`.
+- **Replication:** rules push each package file of matching packages to
+  `PUT <target>/pkg/<project>/replica?format&name&normalized&version&filename` on another
+  Bytewharf server, authenticating with a token sealed under `artifact-replication:<id>`. Each
+  transfer is recorded in `artifact_replication_runs`; the rule keeps a summary status.
+- **Promotion:** package versions carry a `stage` (default `development`); promoting records
+  from/to stages, can copy files into another project (push access needed there), and for images
+  re-tags the same digest in place or in the other project.
+- **Metadata:** JSON labels and annotations per artifact version.
+- **Audit trail:** `artifact_audit_events` records caching, deletion, promotion, replication,
+  received replicas, purges and metadata edits, filterable by format and action.
 
+## Security model notes
 
+- Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and
+  `X-Frame-Options: SAMEORIGIN`; registry, package and git responses are additionally sent with
+  `Content-Security-Policy: sandbox`, and manifests are accepted only with OCI/Docker media types.
+- Failed passwords are throttled per account (10 per 15 minutes) and per address (50), over the
+  sign-in form and HTTP Basic auth alike; one-time codes are throttled per account (10). Counts
+  live in memory (`src/server/ratelimit.rs`).
+- Delegated organization managers can only create or widen roles, and join or re-point groups,
+  within permissions they hold themselves.
+- Sign-in providers never link by email to site admins or two-factor accounts; linking a local
+  account by email removes its password, sessions, tokens and SSH keys. SSO flows are bound to
+  the starting browser with a `bw_sso` cookie.
+- Remote git operations pin the addresses that passed the private-network check
+  (`http.curloptResolve`); the check also covers NAT64, 6to4, Teredo and IPv4-compatible IPv6.
+- Deployment targets, repositories and environments named by GitOps apps, CRD installs and
+  rollouts must belong to the project (or be organization targets). Release references are
+  limited to version/tag characters before they reach any target, and SSH targets can pin a host
+  key fingerprint (`hostKeyFingerprint`).
+- Jobs that deploy to an environment needing approval wait (`waiting`) until the deployment is
+  approved; rejection fails them. Direct rollouts and multi-target deploys into such
+  environments need someone who could approve them.
+- Pipeline caches are stored per branch: a job restores its own branch's cache, then the default
+  branch's, never another branch's.
+- Workspaces only receive project secrets when their owner holds `secrets.manage`.
+- Changing a connector's settings needs its secret entered again; external secret paths may not
+  contain `..` or escapes.

@@ -381,17 +381,38 @@ async fn advance_one(state: &AppState, run_id: i64, todo: &mut VecDeque<i64>) ->
             }
             match &spec.kind {
                 JobKind::Steps { .. } => {
-                    if let Some(env_slug) = spec.environment.as_deref()
-                        && let Err(msg) = super::cd::check_and_track_job_deployment(
+                    if let Some(env_slug) = spec.environment.as_deref() {
+                        match super::cd::check_and_track_job_deployment(
                             state, &repo, &run, job, env_slug,
                         )
                         .await
-                    {
-                        state
-                            .store
-                            .move_job(job.id, &[JobStatus::Pending], JobStatus::Failure, msg)
-                            .await?;
-                        continue;
+                        {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                state
+                                    .store
+                                    .move_job(
+                                        job.id,
+                                        &[JobStatus::Pending],
+                                        JobStatus::Waiting,
+                                        format!("waiting for approval to deploy to {env_slug}"),
+                                    )
+                                    .await?;
+                                continue;
+                            }
+                            Err(msg) => {
+                                state
+                                    .store
+                                    .move_job(
+                                        job.id,
+                                        &[JobStatus::Pending],
+                                        JobStatus::Failure,
+                                        msg,
+                                    )
+                                    .await?;
+                                continue;
+                            }
+                        }
                     }
                     state
                         .store

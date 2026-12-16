@@ -87,6 +87,25 @@ impl Store {
         .await
     }
 
+    /// Removes every way to use an account without its identity provider: its password,
+    /// sessions, API tokens and SSH keys. Used when an existing local account is linked to a
+    /// provider by email, since nothing proved who chose that account's password.
+    pub async fn reset_local_credentials(&self, user_id: i64) -> Result<()> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE users SET password_hash = '' WHERE id = ?1",
+                [user_id],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
+            tx.execute("DELETE FROM api_tokens WHERE user_id = ?1", [user_id])?;
+            tx.execute("DELETE FROM ssh_keys WHERE user_id = ?1", [user_id])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Ends every session of a user except `keep` (a session token hash).
     pub async fn end_other_sessions(&self, user_id: i64, keep: Option<String>) -> Result<()> {
         self.call(move |conn| {

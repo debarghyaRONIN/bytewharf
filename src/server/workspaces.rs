@@ -23,7 +23,9 @@ use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 
-use super::api::{ApiResult, char_len, load_project, load_repo, require_user};
+use super::api::{
+    ApiResult, char_len, load_project, load_repo, load_repo_access, require, require_user,
+};
 use super::identity::require_org;
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch, valid_slug};
 use crate::access::Perm;
@@ -277,8 +279,13 @@ pub async fn create(
     let user = require_user(&current)?.clone();
     super::operations::check_not_maintenance(&state).await?;
     workspaces_enabled(&state)?;
-    let (project, repo) =
-        load_repo(&state, &current, &input.project, &input.repo, Perm::Read).await?;
+    let (project, repo, access) =
+        load_repo_access(&state, &current, &input.project, &input.repo, Perm::Read).await?;
+    // Secrets go into the container's environment, where the owner can read them: only people
+    // who may manage the project's secrets can ask for them.
+    if !input.secret_names.is_empty() {
+        require(&access, Perm::SecretsManage)?;
+    }
     super::operations::check_workspace_quota(&state, project.id).await?;
     let branch = input
         .branch
@@ -436,6 +443,15 @@ pub async fn update_config(
     }
     if let Some(env) = &input.env {
         check_env(env)?;
+    }
+    if input.secret_names.as_ref().is_some_and(|n| !n.is_empty()) {
+        let project_id = state.store.repo_project_id(ws.repo_id).await?;
+        let project = state.store.project_by_id(project_id).await?;
+        let access = state
+            .auth
+            .access(Some(user), &project, Some(ws.repo_id))
+            .await?;
+        require(&access, Perm::SecretsManage)?;
     }
     let ports = match input.ports {
         Some(p) => Some(check_ports(&p)?),
@@ -981,6 +997,14 @@ async fn start_container(state: &AppState, id: i64) -> anyhow::Result<(u16, BTre
         let secrets_map = if ws.secret_names.is_empty() {
             BTreeMap::new()
         } else {
+            let project = state.store.project_by_id(project_id).await?;
+            let access = state
+                .auth
+                .access(Some(&owner), &project, Some(ws.repo_id))
+                .await?;
+            if !access.has(Perm::SecretsManage) {
+                anyhow::bail!("the workspace owner may no longer use this project's secrets");
+            }
             let resolved = super::connectors::resolve_job_secrets(
                 state,
                 project_id,

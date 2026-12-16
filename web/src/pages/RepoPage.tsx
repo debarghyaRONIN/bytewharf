@@ -1,6 +1,7 @@
-import { Alert, Anchor, Badge, Breadcrumbs, Card, Code, Group, Loader, Select, Stack, Tabs, Text, Title } from '@mantine/core'
-import { IconArrowsExchange, IconCode, IconDatabaseExport, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconShieldLock, IconStack2, IconUsers } from '@tabler/icons-react'
-import { useQuery } from '@tanstack/react-query'
+import { Alert, Anchor, Badge, Breadcrumbs, Button, Card, Code, Group, Loader, Select, Stack, Tabs, Text, TextInput, Title } from '@mantine/core'
+import { IconArrowsExchange, IconCode, IconDatabaseExport, IconFile, IconFolder, IconFolderSymlink, IconGitCommit, IconGitPullRequest, IconRocket, IconSettings, IconShieldLock, IconStack2, IconUsers } from '@tabler/icons-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { api, type Repo } from '../api'
@@ -71,12 +72,11 @@ export function RepoPage() {
             ) : r.importStatus === 'failed' ? (
               <Alert color="red" title="The import failed">
                 {r.importError}
-                <Text size="sm" mt="xs">
+                <Text size="sm" mt="xs" mb="sm">
                   Delete this repository and import it again.
                 </Text>
+                <DeleteRepo repo={r} />
               </Alert>
-            ) : r.empty && view !== 'mirrors' ? (
-              <EmptyRepo repo={r} />
             ) : (
               <RepoBody repo={r} view={view || 'tree'} path={path} gitRef={ref} />
             )}
@@ -121,15 +121,23 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
   const isAutomation = view === 'automation'
   const isBackups = view === 'backups'
   const isAccess = view === 'access'
+  const isSettings = view === 'settings'
   const tab =
-    isPulls || isPipelines || isRules || isMirrors || isAutomation || isBackups || isAccess
+    isPulls || isPipelines || isRules || isMirrors || isAutomation || isBackups || isAccess || isSettings
       ? view
       : view === 'commits'
         ? 'commits'
         : 'code'
   const goTab = (v: string | null) =>
     navigate(
-      v === 'pulls' || v === 'pipelines' || v === 'rules' || v === 'mirrors' || v === 'automation' || v === 'backups' || v === 'access'
+      v === 'pulls' ||
+        v === 'pipelines' ||
+        v === 'rules' ||
+        v === 'mirrors' ||
+        v === 'automation' ||
+        v === 'backups' ||
+        v === 'access' ||
+        v === 'settings'
         ? `${base}/${v}`
         : withRef(v === 'commits' ? `${base}/commits` : base),
     )
@@ -169,9 +177,14 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
               Access
             </Tabs.Tab>
           )}
+          {canManageRepos && (
+            <Tabs.Tab value="settings" leftSection={<IconSettings size={16} />}>
+              Settings
+            </Tabs.Tab>
+          )}
         </Tabs.List>
       </Tabs>
-      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && !isBackups && !isAccess && (
+      {!isPulls && !isPipelines && !isRules && !isMirrors && !isAutomation && !isBackups && !isAccess && !isSettings && !repo.empty && (
         <Group justify="space-between" align="flex-end">
           <Select
             w={240}
@@ -195,7 +208,17 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
           </div>
         </Group>
       )}
-      {isAccess ? (
+      {isSettings ? (
+        <Card withBorder>
+          <Stack>
+            <Title order={4}>Delete this repository</Title>
+            <Text size="sm" c="dimmed">
+              Deletes the repository with its branches, pull requests and pipeline runs. This cannot be undone.
+            </Text>
+            <DeleteRepo repo={repo} />
+          </Stack>
+        </Card>
+      ) : isAccess ? (
         <RepoAccess repo={repo} canManage={canManageAccess} />
       ) : isBackups ? (
         <RepoBackupsPanel repo={repo} />
@@ -213,7 +236,11 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
         ) : path === 'tests' ? (
           <RepoTests repo={repo} />
         ) : (
-          <RunDetail key={path} repo={repo} number={Number(path)} />
+          Number.isInteger(Number(path)) ? (
+            <RunDetail key={path} repo={repo} number={Number(path)} />
+          ) : (
+            <Alert color="gray">There is no pipeline run {path}.</Alert>
+          )
         )
       ) : isPulls ? (
         path === '' ? (
@@ -221,8 +248,14 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
         ) : path === 'new' ? (
           <NewPull repo={repo} />
         ) : (
-          <PullDetail key={path} repo={repo} number={Number(path)} />
+          Number.isInteger(Number(path)) ? (
+            <PullDetail key={path} repo={repo} number={Number(path)} />
+          ) : (
+            <Alert color="gray">There is no pull request {path}.</Alert>
+          )
         )
+      ) : repo.empty ? (
+        <EmptyRepo repo={repo} />
       ) : view === 'commits' ? (
         <CommitList repo={repo} gitRef={gitRef} />
       ) : view === 'blob' ? (
@@ -231,6 +264,38 @@ function RepoBody({ repo, view, path, gitRef }: { repo: Repo; view: string; path
         <TreeView repo={repo} gitRef={gitRef} path={path} withRef={withRef} />
       )}
     </Stack>
+  )
+}
+
+/** A repository path for a URL: each segment encoded, so `#`, `?` and `%` in names survive. */
+function encodePath(path: string) {
+  return path.split('/').map(encodeURIComponent).join('/')
+}
+
+/** Deletes the repository after the user types its name. */
+function DeleteRepo({ repo }: { repo: Repo }) {
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const [confirm, setConfirm] = useState('')
+  const del = useMutation({
+    mutationFn: () => api.deleteRepo(repo.project, repo.slug),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['repos', repo.project] })
+      navigate(`/${repo.project}`)
+    },
+  })
+  return (
+    <Group align="flex-end">
+      <TextInput
+        label={`Type ${repo.slug} to confirm`}
+        value={confirm}
+        onChange={(e) => setConfirm(e.currentTarget.value)}
+        w={260}
+      />
+      <Button color="red" disabled={confirm !== repo.slug} loading={del.isPending} onClick={() => del.mutate()}>
+        Delete repository
+      </Button>
+    </Group>
   )
 }
 
@@ -252,7 +317,7 @@ function PathCrumbs({ repo, path, withRef }: { repo: Repo; path: string; withRef
             {part}
           </Text>
         ) : (
-          <Anchor key={i} component={Link} to={withRef(`${base}/tree/${parts.slice(0, i + 1).join('/')}`)}>
+          <Anchor key={i} component={Link} to={withRef(`${base}/tree/${encodePath(parts.slice(0, i + 1).join('/'))}`)}>
             {part}
           </Anchor>
         ),
@@ -276,7 +341,7 @@ function TreeView({ repo, gitRef, path, withRef }: { repo: Repo; gitRef: string;
         {(entries) => (
           <Card withBorder p={0}>
             {path && (
-              <Link to={withRef(parentOf(path) ? `${base}/tree/${parentOf(path)}` : base)} className="file-row">
+              <Link to={withRef(parentOf(path) ? `${base}/tree/${encodePath(parentOf(path))}` : base)} className="file-row">
                 <IconFolder size={18} color="var(--mantine-color-dimmed)" />
                 <Text size="sm">..</Text>
               </Link>
@@ -284,7 +349,7 @@ function TreeView({ repo, gitRef, path, withRef }: { repo: Repo; gitRef: string;
             {entries.map((e) => (
               <Link
                 key={e.path}
-                to={withRef(`${base}/${e.type === 'dir' ? 'tree' : 'blob'}/${e.path}`)}
+                to={withRef(`${base}/${e.type === 'dir' ? 'tree' : 'blob'}/${encodePath(e.path)}`)}
                 className="file-row"
                 onClick={(ev) => e.type === 'submodule' && ev.preventDefault()}
               >

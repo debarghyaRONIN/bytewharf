@@ -130,6 +130,12 @@ pub async fn fetch(
 ) -> Result<String, ConnectorError> {
     let mount = cfg.mount.trim_matches('/');
     let path = path.trim_start_matches('/');
+    if path.contains(['\\', '%', '?', '#']) || path.split('/').any(|seg| seg == ".." || seg == ".")
+    {
+        return Err(ConnectorError(
+            "the secret path may not contain '..', '%', '?', '#' or backslashes".into(),
+        ));
+    }
     let url = if cfg.kv_version == 2 {
         format!("{}/v1/{mount}/data/{path}", cfg.base())
     } else {

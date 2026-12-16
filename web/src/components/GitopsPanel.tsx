@@ -276,7 +276,7 @@ export function GitopsAppsSection({
                           History
                         </Button>
                         {canManage && (
-                          <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(a.id)}>
+                          <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this GitOps application? Resources already in the cluster stay.') && del.mutate(a.id)}>
                             <IconTrash size={14} />
                           </Button>
                         )}
@@ -318,6 +318,7 @@ export function CrdManagementSection({
   const [crNs, setCrNs] = useState('default')
   const [crYaml, setCrYaml] = useState('')
   const [installTarget, setInstallTarget] = useState<string | null>(null)
+  const [versionsOf, setVersionsOf] = useState<number | null>(null)
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['crds', projectSlug] })
@@ -486,6 +487,9 @@ export function CrdManagementSection({
                     <Table.Td>{c.scope}</Table.Td>
                     <Table.Td>
                       <Group gap="xs" justify="flex-end">
+                        <Button size="xs" variant="default" onClick={() => setVersionsOf(c.id)}>
+                          Versions
+                        </Button>
                         {canDeploy && (
                           <Button
                             size="xs"
@@ -498,7 +502,7 @@ export function CrdManagementSection({
                           </Button>
                         )}
                         {canManage && (
-                          <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(c.id)}>
+                          <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this CRD package and its versions?') && del.mutate(c.id)}>
                             <IconTrash size={14} />
                           </Button>
                         )}
@@ -511,6 +515,10 @@ export function CrdManagementSection({
           )
         }
       </PageState>
+
+      <Modal opened={versionsOf !== null} onClose={() => setVersionsOf(null)} title="CRD versions" size="xl">
+        {versionsOf !== null && <CrdVersions projectSlug={projectSlug} crdId={versionsOf} canManage={canManage} />}
+      </Modal>
 
       {(insts.data ?? []).length > 0 && (
         <Stack gap="xs">
@@ -568,5 +576,79 @@ export function CrdManagementSection({
         </Stack>
       )}
     </Stack>
+  )
+}
+
+function CrdVersions({ projectSlug, crdId, canManage }: { projectSlug: string; crdId: number; canManage: boolean }) {
+  const qc = useQueryClient()
+  const detail = useQuery({ queryKey: ['crd', projectSlug, crdId], queryFn: () => api.crdDetail(projectSlug, crdId) })
+  const [shown, setShown] = useState<string | null>(null)
+  const publish = useMutation({
+    mutationFn: (ver: string) => api.publishCrdVersion(projectSlug, crdId, ver),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['crd', projectSlug, crdId] })
+      qc.invalidateQueries({ queryKey: ['crds', projectSlug] })
+    },
+  })
+  return (
+    <PageState query={detail}>
+      {(d) => (
+        <Stack>
+          <Text size="sm">
+            <Code>
+              {d.plural}.{d.groupName}
+            </Code>{' '}
+            · {d.scope} · {d.description || 'no description'}
+          </Text>
+          <Table withTableBorder>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Version</Table.Th>
+                <Table.Th>Validation</Table.Th>
+                <Table.Th>Depends on</Table.Th>
+                <Table.Th>State</Table.Th>
+                <Table.Th />
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {d.versions.map((v) => (
+                <Table.Tr key={v.id}>
+                  <Table.Td fw={600}>{v.version}</Table.Td>
+                  <Table.Td>
+                    <Badge color={v.validationOk ? 'teal' : 'red'} variant="light">
+                      {v.validationOk ? 'valid' : 'invalid'}
+                    </Badge>
+                  </Table.Td>
+                  <Table.Td>{v.dependencies.map((x) => `${x.crdSlug} ≥ ${x.minVersion}`).join(', ') || '—'}</Table.Td>
+                  <Table.Td>{v.published ? <Badge color="teal">published</Badge> : <Badge color="gray">draft</Badge>}</Table.Td>
+                  <Table.Td>
+                    <Group gap="xs" justify="flex-end">
+                      <Button size="xs" variant="subtle" onClick={() => setShown(shown === v.version ? null : v.version)}>
+                        {shown === v.version ? 'Hide YAML' : 'YAML'}
+                      </Button>
+                      {canManage && !v.published && (
+                        <Button
+                          size="xs"
+                          disabled={!v.validationOk}
+                          loading={publish.isPending && publish.variables === v.version}
+                          onClick={() => publish.mutate(v.version)}
+                        >
+                          Publish
+                        </Button>
+                      )}
+                    </Group>
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+          {shown && (
+            <Code block style={{ maxHeight: 360, overflow: 'auto' }}>
+              {d.versions.find((v) => v.version === shown)?.crdYaml}
+            </Code>
+          )}
+        </Stack>
+      )}
+    </PageState>
   )
 }

@@ -70,6 +70,8 @@ pub async fn resolve_url(
             None => (authority.to_string(), default_port),
         }
     };
+    // Hosts are case-insensitive; HTTP clients look pinned addresses up by the lowercase name.
+    let host = host.to_ascii_lowercase();
     if host.is_empty() {
         return Err("the URL has no host".into());
     }
@@ -114,7 +116,29 @@ pub fn is_public(ip: IpAddr) -> bool {
                 return is_public(IpAddr::V4(v4));
             }
             let s = v6.segments();
+            let embedded = |hi: u16, lo: u16| {
+                IpAddr::V4(std::net::Ipv4Addr::new(
+                    (hi >> 8) as u8,
+                    hi as u8,
+                    (lo >> 8) as u8,
+                    lo as u8,
+                ))
+            };
+            // Addresses that carry an IPv4 address and can reach it through a translator or
+            // tunnel: judge them by that address.
+            if s[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_loopback() && !v6.is_unspecified() {
+                return is_public(embedded(s[6], s[7])); // IPv4-compatible ::a.b.c.d
+            }
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return is_public(embedded(s[6], s[7])); // NAT64
+            }
+            if s[0] == 0x2002 {
+                return is_public(embedded(s[1], s[2])); // 6to4
+            }
             !(v6.is_loopback()
+                || (s[0] == 0x64 && s[1] == 0xff9b) // local-use NAT64 64:ff9b:1::/48
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo
+                || (s[0] & 0xffc0) == 0xfec0 // site local (deprecated)
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
@@ -151,13 +175,38 @@ impl GitManager {
         cmd
     }
 
+    /// Runs git against the remote `url`. The host is resolved and checked here, and git is
+    /// told to use exactly those addresses (`http.curloptResolve`), so a DNS answer that
+    /// changes between the check and the connection cannot point it at a private network.
     async fn run_remote(
         &self,
         repo_id: Option<i64>,
         creds: Option<&Credentials>,
+        url: &str,
         args: &[&str],
     ) -> Result<String> {
+        let pinned = resolve_url(url, self.allow_private_remotes)
+            .await
+            .map_err(|msg| GitError::Failed {
+                cmd: args[0].into(),
+                msg,
+            })?;
         let mut cmd = self.remote_command(creds);
+        if let Some((host, addrs)) = &pinned
+            && let Some(port) = addrs.first().map(|a| a.port())
+        {
+            let ips: Vec<String> = addrs
+                .iter()
+                .map(|a| match a.ip() {
+                    IpAddr::V6(v6) => format!("[{v6}]"),
+                    ip => ip.to_string(),
+                })
+                .collect();
+            cmd.args([
+                "-c",
+                &format!("http.curloptResolve={host}:{port}:{}", ips.join(",")),
+            ]);
+        }
         cmd.args(args);
         if let Some(id) = repo_id {
             cmd.current_dir(self.path(id));
@@ -190,7 +239,7 @@ impl GitManager {
         creds: Option<&Credentials>,
     ) -> Result<Option<String>> {
         let out = self
-            .run_remote(None, creds, &["ls-remote", "--symref", url, "HEAD"])
+            .run_remote(None, creds, url, &["ls-remote", "--symref", url, "HEAD"])
             .await?;
         Ok(out.lines().find_map(|l| {
             l.strip_prefix("ref: refs/heads/")
@@ -210,6 +259,7 @@ impl GitManager {
         self.run_remote(
             Some(repo_id),
             creds,
+            url,
             &[
                 "fetch",
                 "--prune",
@@ -234,6 +284,7 @@ impl GitManager {
         self.run_remote(
             Some(repo_id),
             creds,
+            url,
             &[
                 "push",
                 "--prune",
@@ -291,5 +342,10 @@ mod tests {
         assert!(is_public("93.184.216.34".parse().unwrap()));
         assert!(is_public("2606:4700::1111".parse().unwrap()));
         assert!(!is_public("::ffff:192.168.0.1".parse().unwrap()));
+        assert!(!is_public("64:ff9b::7f00:1".parse().unwrap()));
+        assert!(!is_public("2002:a9fe:a9fe::".parse().unwrap()));
+        assert!(!is_public("::10.0.0.1".parse().unwrap()));
+        assert!(!is_public("2001:0:4136:e378::1".parse().unwrap()));
+        assert!(is_public("64:ff9b::5db8:d822".parse().unwrap()));
     }
 }

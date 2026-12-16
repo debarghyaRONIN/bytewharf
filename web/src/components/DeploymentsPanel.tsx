@@ -39,6 +39,7 @@ import {
   type DeploymentView,
   type EnvironmentView,
   type PipelineStage,
+  type RolloutStrategy,
   type RolloutView,
 } from '../api'
 import { PageState } from './PageState'
@@ -106,7 +107,10 @@ export function ProjectCdPanel({
         />
       </Tabs.Panel>
       <Tabs.Panel value="rollouts" pt="md">
-        <RolloutsSection projectSlug={projectSlug} canDeploy={canDeploy} />
+        <Stack gap="xl">
+          <RolloutsSection projectSlug={projectSlug} canDeploy={canDeploy} />
+          <RolloutStrategiesSection projectSlug={projectSlug} canManage={canDeploy} />
+        </Stack>
       </Tabs.Panel>
       <Tabs.Panel value="environments" pt="md">
         <EnvironmentsSection projectSlug={projectSlug} canManage={canManage} />
@@ -338,7 +342,7 @@ function DeploymentsHistorySection({
                               color="teal"
                               variant="light"
                               leftSection={<IconCheck size={14} />}
-                              onClick={() => approve.mutate(d.id)}
+                              onClick={() => window.confirm('Approve this deployment?') && approve.mutate(d.id)}
                             >
                               Approve
                             </Button>
@@ -347,7 +351,7 @@ function DeploymentsHistorySection({
                               color="red"
                               variant="subtle"
                               leftSection={<IconX size={14} />}
-                              onClick={() => reject.mutate(d.id)}
+                              onClick={() => window.confirm('Reject this deployment? It will be cancelled.') && reject.mutate(d.id)}
                             >
                               Reject
                             </Button>
@@ -359,7 +363,7 @@ function DeploymentsHistorySection({
                               size="xs"
                               color="teal"
                               variant="light"
-                              onClick={() => complete.mutate({ id: d.id, status: 'succeeded' })}
+                              onClick={() => window.confirm('Mark this deployment as succeeded?') && complete.mutate({ id: d.id, status: 'succeeded' })}
                             >
                               Mark succeeded
                             </Button>
@@ -367,7 +371,7 @@ function DeploymentsHistorySection({
                               size="xs"
                               color="red"
                               variant="subtle"
-                              onClick={() => complete.mutate({ id: d.id, status: 'failed' })}
+                              onClick={() => window.confirm('Mark this deployment as failed?') && complete.mutate({ id: d.id, status: 'failed' })}
                             >
                               Mark failed
                             </Button>
@@ -378,7 +382,7 @@ function DeploymentsHistorySection({
                             size="xs"
                             variant="light"
                             leftSection={<IconArrowForward size={14} />}
-                            onClick={() => promote.mutate(d.id)}
+                            onClick={() => window.confirm('Promote this release to the next environment?') && promote.mutate(d.id)}
                           >
                             Promote
                           </Button>
@@ -389,7 +393,7 @@ function DeploymentsHistorySection({
                             color="orange"
                             variant="light"
                             leftSection={<IconRestore size={14} />}
-                            onClick={() => rollback.mutate(d.id)}
+                            onClick={() => window.confirm('Roll back to this deployment\'s previous release?') && rollback.mutate(d.id)}
                           >
                             Rollback
                           </Button>
@@ -452,6 +456,12 @@ function EnvironmentsSection({
       setNewGroup('')
       refresh()
     },
+    onError,
+  })
+
+  const delGrp = useMutation({
+    mutationFn: (id: number) => api.deleteEnvironmentGroup(projectSlug, id),
+    onSuccess: refresh,
     onError,
   })
 
@@ -540,7 +550,22 @@ function EnvironmentsSection({
             Groups:
           </Text>
           {(groups.data ?? []).map((g) => (
-            <Badge key={g.id} variant="light">
+            <Badge
+              key={g.id}
+              variant="light"
+              rightSection={
+                canManage ? (
+                  <IconX
+                    size={12}
+                    style={{ cursor: 'pointer' }}
+                    aria-label={`Delete group ${g.name}`}
+                    onClick={() =>
+                      window.confirm(`Delete the group ${g.name}? Its environments stay, without a group.`) && delGrp.mutate(g.id)
+                    }
+                  />
+                ) : undefined
+              }
+            >
               {g.name} ({g.slug})
             </Badge>
           ))}
@@ -575,7 +600,7 @@ function EnvironmentsSection({
                         <Button size="xs" variant="light" onClick={() => setSecretEnv(e)}>
                           Secrets ({e.secretNames.length})
                         </Button>
-                        <Button size="xs" color="red" variant="subtle" onClick={() => delEnv.mutate(e.id)}>
+                        <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this environment, its secrets and its history?') && delEnv.mutate(e.id)}>
                           <IconTrash size={14} />
                         </Button>
                       </Group>
@@ -668,7 +693,7 @@ function EnvironmentsSection({
                   size="xs"
                   color="red"
                   variant="subtle"
-                  onClick={() => delSec.mutate({ envId: secretEnv.id, n: s.name })}
+                  onClick={() => window.confirm('Delete this environment secret?') && delSec.mutate({ envId: secretEnv.id, n: s.name })}
                 >
                   <IconTrash size={14} />
                 </Button>
@@ -801,7 +826,7 @@ function CdPipelinesSection({
                         </Button>
                       )}
                       {canManage && (
-                        <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(p.id)}>
+                        <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this deployment pipeline?') && del.mutate(p.id)}>
                           <IconTrash size={14} />
                         </Button>
                       )}
@@ -912,7 +937,7 @@ export function FreezeWindowsPanel({
                     </Table.Td>
                     <Table.Td>
                       {canManage && (!projectSlug || f.projectId !== null) && (
-                        <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(f.id)}>
+                        <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this freeze window?') && del.mutate(f.id)}>
                           <IconTrash size={14} />
                         </Button>
                       )}
@@ -1032,7 +1057,7 @@ export function DeploymentTemplatesPanel({
                     <Table.Td>{t.projectId === null ? 'Organization' : 'Project'}</Table.Td>
                     <Table.Td>
                       {canManage && (!projectSlug || t.projectId !== null) && (
-                        <Button size="xs" color="red" variant="subtle" onClick={() => del.mutate(t.id)}>
+                        <Button size="xs" color="red" variant="subtle" onClick={() => window.confirm('Delete this deployment template?') && del.mutate(t.id)}>
                           <IconTrash size={14} />
                         </Button>
                       )}
@@ -1052,8 +1077,12 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
   const qc = useQueryClient()
   const rollouts = useQuery({ queryKey: ['rollouts', projectSlug], queryFn: () => api.rollouts(projectSlug) })
   const envs = useQuery({ queryKey: ['cd-envs', projectSlug], queryFn: () => api.environments(projectSlug) })
+  const strategies = useQuery({ queryKey: ['rollout-strategies', projectSlug], queryFn: () => api.rolloutStrategies(projectSlug) })
+  const targets = useQuery({ queryKey: ['project-targets', projectSlug], queryFn: () => api.projectTargets(projectSlug) })
 
   const [creating, setCreating] = useState(false)
+  const [strategyId, setStrategyId] = useState<string | null>(null)
+  const [targetId, setTargetId] = useState<string | null>(null)
   const [envSlug, setEnvSlug] = useState('')
   const [kind, setKind] = useState<'canary' | 'blue_green' | 'rolling'>('canary')
   const [releaseRef, setReleaseRef] = useState('main')
@@ -1068,7 +1097,9 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
     mutationFn: () =>
       api.createRollout(projectSlug, {
         environment: envSlug,
-        strategyKind: kind,
+        strategyKind: strategies.data?.find((x) => String(x.id) === strategyId)?.kind ?? kind,
+        strategyId: strategyId ? Number(strategyId) : null,
+        targetId: targetId ? Number(targetId) : null,
         releaseRef,
         autoRollback,
         healthChecks: healthUrl.trim()
@@ -1119,6 +1150,15 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
     onError,
   })
 
+  const pause = useMutation({
+    mutationFn: (id: number) => api.pauseRollout(projectSlug, id),
+    onSuccess: () => {
+      refresh()
+      notifications.show({ color: 'blue', message: 'Rollout paused; Advance resumes it' })
+    },
+    onError,
+  })
+
   const rollback = useMutation({
     mutationFn: (id: number) => api.rollbackRollout(projectSlug, id),
     onSuccess: (r) => {
@@ -1158,7 +1198,24 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
           <Stack>
             <Select label="Environment" data={envOptions} value={envSlug} onChange={(v) => v && setEnvSlug(v)} required />
             <Select
-              label="Strategy"
+              label="Saved strategy"
+              description="Its steps, health checks and metrics; leave empty for a built-in one"
+              data={(strategies.data ?? []).map((x) => ({ value: String(x.id), label: `${x.name} (${x.kind})` }))}
+              value={strategyId}
+              onChange={setStrategyId}
+              clearable
+            />
+            <Select
+              label="Target"
+              description="Optional: the cluster whose rollout status is checked"
+              data={(targets.data ?? []).map((t) => ({ value: String(t.id), label: `${t.name} (${t.kind})` }))}
+              value={targetId}
+              onChange={setTargetId}
+              clearable
+            />
+            <Select
+              label="Built-in strategy"
+              disabled={strategyId !== null}
               data={[
                 { value: 'canary', label: 'Canary (10% -> 25% -> 50% -> 100%)' },
                 { value: 'blue_green', label: 'Blue-Green (Preview -> Slot Swap)' },
@@ -1279,10 +1336,15 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
                             <Button size="xs" variant="light" onClick={() => verify.mutate(r.id)}>
                               Verify
                             </Button>
-                            <Button size="xs" color="teal" onClick={() => advance.mutate(r.id)}>
-                              Advance
+                            <Button size="xs" color="teal" loading={advance.isPending && advance.variables === r.id} onClick={() => advance.mutate(r.id)}>
+                              {r.status === 'paused' ? 'Resume' : 'Advance'}
                             </Button>
-                            <Button size="xs" color="orange" variant="subtle" onClick={() => rollback.mutate(r.id)}>
+                            {r.status !== 'paused' && (
+                              <Button size="xs" variant="subtle" loading={pause.isPending && pause.variables === r.id} onClick={() => pause.mutate(r.id)}>
+                                Pause
+                              </Button>
+                            )}
+                            <Button size="xs" color="orange" variant="subtle" onClick={() => window.confirm('Roll back this rollout?') && rollback.mutate(r.id)}>
                               Rollback
                             </Button>
                           </>
@@ -1296,6 +1358,163 @@ function RolloutsSection({ projectSlug, canDeploy }: { projectSlug: string; canD
           )
         }
       </PageState>
+    </Stack>
+  )
+}
+
+/** Parses "10 canary, 50, 100 promote" into rollout steps. */
+function parseSteps(raw: string) {
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const [w, ...label] = part.split(/\s+/)
+      return { weight: Number(w), label: label.join(' ') || `${w}%`, pauseApproval: false }
+    })
+}
+
+function RolloutStrategiesSection({ projectSlug, canManage }: { projectSlug: string; canManage: boolean }) {
+  const qc = useQueryClient()
+  const strategies = useQuery({ queryKey: ['rollout-strategies', projectSlug], queryFn: () => api.rolloutStrategies(projectSlug) })
+  const [name, setName] = useState('')
+  const [kind, setKind] = useState<RolloutStrategy['kind']>('canary')
+  const [steps, setSteps] = useState('10 canary, 50, 100 promote')
+  const [healthUrl, setHealthUrl] = useState('')
+  const [workload, setWorkload] = useState('')
+  const [namespace, setNamespace] = useState('default')
+  const [metricsUrl, setMetricsUrl] = useState('')
+  const [metricKey, setMetricKey] = useState('errorRate')
+  const [metricMax, setMetricMax] = useState<number>(0.01)
+  const [autoRollback, setAutoRollback] = useState(true)
+  const refresh = () => qc.invalidateQueries({ queryKey: ['rollout-strategies', projectSlug] })
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.createRolloutStrategy(projectSlug, {
+        name,
+        kind,
+        description: '',
+        steps: parseSteps(steps),
+        healthChecks: [
+          ...(healthUrl.trim()
+            ? [{ name: 'health endpoint', kind: 'http_health' as const, url: healthUrl.trim(), expectedStatus: 200, maxLatencyMs: 5000, namespace: '', workload: '' }]
+            : []),
+          ...(workload.trim()
+            ? [{ name: 'pods ready', kind: 'kubernetes_rollout' as const, url: '', expectedStatus: 0, maxLatencyMs: 0, namespace, workload: workload.trim() }]
+            : []),
+        ],
+        metricsRules: metricsUrl.trim()
+          ? [{ name: metricKey, url: metricsUrl.trim(), jsonKey: metricKey, maxThreshold: metricMax, minThreshold: null, unit: '' }]
+          : [],
+        autoRollback,
+      }),
+    onSuccess: () => {
+      setName('')
+      refresh()
+    },
+  })
+  const remove = useMutation({ mutationFn: (id: number) => api.deleteRolloutStrategy(projectSlug, id), onSuccess: refresh })
+
+  return (
+    <Stack>
+      <Text fw={600}>Rollout strategies</Text>
+      <Text size="sm" c="dimmed">
+        Reusable plans: traffic steps, the checks each step must pass, and whether a failure rolls back on its own.
+      </Text>
+      <PageState query={strategies} empty="No saved strategies; rollouts use the built-in ones.">
+        {(rows) => (
+          <Table withTableBorder>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Name</Table.Th>
+                <Table.Th>Steps</Table.Th>
+                <Table.Th>Checks</Table.Th>
+                <Table.Th />
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {rows.map((x) => (
+                <Table.Tr key={x.id}>
+                  <Table.Td>
+                    <Text fw={600}>{x.name}</Text>
+                    <Badge variant="light" size="sm">
+                      {x.kind}
+                    </Badge>{' '}
+                    {x.autoRollback && (
+                      <Badge variant="outline" size="sm" color="orange">
+                        auto rollback
+                      </Badge>
+                    )}
+                  </Table.Td>
+                  <Table.Td>{x.steps.map((st) => `${st.weight}%`).join(' → ')}</Table.Td>
+                  <Table.Td>
+                    {[...x.healthChecks.map((h) => h.name), ...x.metricsRules.map((m) => `${m.name} ≤ ${m.maxThreshold ?? '∞'}`)].join(', ') || '—'}
+                  </Table.Td>
+                  <Table.Td>
+                    {canManage && (
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        color="red"
+                        leftSection={<IconTrash size={14} />}
+                        loading={remove.isPending && remove.variables === x.id}
+                        onClick={() => window.confirm(`Delete the strategy ${x.name}?`) && remove.mutate(x.id)}
+                      >
+                        Delete
+                      </Button>
+                    )}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+      </PageState>
+      {canManage && (
+        <Card
+          withBorder
+          component="form"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            create.mutate()
+          }}
+        >
+          <Stack>
+            <SimpleGrid cols={3}>
+              <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} required />
+              <Select
+                label="Kind"
+                data={[
+                  { value: 'canary', label: 'Canary' },
+                  { value: 'blue_green', label: 'Blue-green' },
+                  { value: 'rolling', label: 'Rolling' },
+                ]}
+                value={kind}
+                onChange={(v) => v && setKind(v as RolloutStrategy['kind'])}
+              />
+              <TextInput label="Steps" description="Traffic percentages, e.g. 10 canary, 50, 100" value={steps} onChange={(e) => setSteps(e.currentTarget.value)} />
+            </SimpleGrid>
+            <SimpleGrid cols={3}>
+              <TextInput label="Health URL" placeholder="https://staging.example.com/healthz" value={healthUrl} onChange={(e) => setHealthUrl(e.currentTarget.value)} />
+              <TextInput label="Kubernetes workload" placeholder="checkout-api" value={workload} onChange={(e) => setWorkload(e.currentTarget.value)} />
+              <TextInput label="Namespace" value={namespace} onChange={(e) => setNamespace(e.currentTarget.value)} />
+            </SimpleGrid>
+            <SimpleGrid cols={3}>
+              <TextInput label="Metrics URL" description="Returns JSON" value={metricsUrl} onChange={(e) => setMetricsUrl(e.currentTarget.value)} />
+              <TextInput label="Metric key" value={metricKey} onChange={(e) => setMetricKey(e.currentTarget.value)} />
+              <NumberInput label="Highest allowed value" value={metricMax} decimalScale={4} onChange={(v) => setMetricMax(Number(v) || 0)} />
+            </SimpleGrid>
+            <Checkbox label="Roll back automatically when a check fails" checked={autoRollback} onChange={(e) => setAutoRollback(e.currentTarget.checked)} />
+            {create.error && <Alert color="red">{create.error.message}</Alert>}
+            <Group justify="flex-end">
+              <Button type="submit" loading={create.isPending}>
+                Save strategy
+              </Button>
+            </Group>
+          </Stack>
+        </Card>
+      )}
     </Stack>
   )
 }

@@ -93,11 +93,9 @@ async fn inspect_cluster_drift(
     app: &GitopsApp,
     docs: &[Value],
 ) -> Result<(Vec<DriftItem>, Vec<Value>), String> {
-    let target = state
-        .store
-        .get_deployment_target(app.target_id)
+    let target = super::targets::load_project_target(state, app.project_id, app.target_id, true)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.message().to_string())?;
     let creds = super::targets::load_target_creds(state, target.id)
         .await
         .map_err(|e| e.message().to_string())?;
@@ -161,11 +159,9 @@ pub async fn reconcile_one_app(
         }
     };
     let count = docs.len() as i64;
-    let target = state
-        .store
-        .get_deployment_target(app.target_id)
+    let target = super::targets::load_project_target(state, app.project_id, app.target_id, true)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.message().to_string())?;
     let creds = super::targets::load_target_creds(state, target.id)
         .await
         .map_err(|e| e.message().to_string())?;
@@ -368,11 +364,19 @@ pub async fn create_app(
     if !(0..=86400).contains(&input.interval_seconds) {
         return Err(ApiError::bad_request("intervalSeconds must be 0-86400"));
     }
-    let target = state.store.get_deployment_target(input.target_id).await?;
+    let target =
+        super::targets::load_project_target(&state, project.id, input.target_id, true).await?;
     if target.kind != "kubernetes" {
         return Err(ApiError::bad_request(
             "GitOps apps require a kubernetes target",
         ));
+    }
+    let repo = state.store.repo(input.repo_id).await?;
+    if repo.project_id != project.id {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "repository not found"));
+    }
+    if let Some(env_id) = input.environment_id {
+        state.store.get_environment(project.id, env_id).await?;
     }
     let app = state
         .store
@@ -605,7 +609,8 @@ pub async fn install_crd(
     let pkg = state.store.get_crd(project.id, id).await?;
     let ver_str = input.version.unwrap_or_else(|| pkg.latest_version.clone());
     let ver = state.store.get_crd_version(pkg.id, &ver_str).await?;
-    let target = state.store.get_deployment_target(input.target_id).await?;
+    let target =
+        super::targets::load_project_target(&state, project.id, input.target_id, true).await?;
     if target.kind != "kubernetes" {
         return Err(ApiError::bad_request("CRDs require a kubernetes target"));
     }
@@ -749,7 +754,8 @@ pub async fn deploy_custom_resource(
 ) -> ApiResult<(StatusCode, Json<CustomResourceRecord>)> {
     let (project, _) = load_project(&state, &user, &project, Perm::PipelinesRun).await?;
     let pkg = state.store.get_crd(project.id, input.crd_id).await?;
-    let target = state.store.get_deployment_target(input.target_id).await?;
+    let target =
+        super::targets::load_project_target(&state, project.id, input.target_id, true).await?;
     let ver = state
         .store
         .get_crd_version(pkg.id, &pkg.latest_version)

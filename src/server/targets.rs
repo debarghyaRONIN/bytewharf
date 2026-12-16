@@ -233,7 +233,7 @@ pub async fn create_project_target(
     Ok((StatusCode::CREATED, Json(t)))
 }
 
-async fn load_project_target(
+pub(super) async fn load_project_target(
     state: &AppState,
     project_id: i64,
     id: i64,
@@ -339,10 +339,14 @@ pub async fn multi_target_deploy(
     Path(project): Path<String>,
     JsonBody(input): JsonBody<MultiDeployInput>,
 ) -> ApiResult<Json<MultiDeployResponse>> {
-    let _actor = require_user(&user)?.clone();
-    let (project, _) = load_project(&state, &user, &project, Perm::PipelinesRun).await?;
+    let actor = require_user(&user)?.clone();
+    let (project, access) = load_project(&state, &user, &project, Perm::PipelinesRun).await?;
     if input.target_ids.is_empty() || input.target_ids.len() > 32 {
         return Err(ApiError::bad_request("targetIds must have 1-32 entries"));
+    }
+    if let Some(env_slug) = input.environment.as_deref().filter(|s| !s.is_empty()) {
+        super::cd::require_direct_deploy_allowed(&state, project.id, env_slug, &actor, &access)
+            .await?;
     }
     if let Some(env_slug) = input.environment.as_deref().filter(|s| !s.is_empty())
         && let Some(freeze) = super::cd::find_active_freeze(&state, project.id, env_slug).await?

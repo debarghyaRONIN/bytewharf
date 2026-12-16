@@ -68,6 +68,40 @@ fn yes() -> bool {
     true
 }
 
+/// A stored credential is only ever sent where it was first configured to go: changing a
+/// connector's settings (its address, endpoint, account, ...) needs the secret entered again.
+fn require_secret_for_new_settings(
+    existing: &SecretConnector,
+    input: &ConnectorInput,
+) -> ApiResult<()> {
+    if existing.has_secret
+        && input.secret.is_none()
+        && (existing.config != input.config || existing.auth_mode != input.auth_mode)
+    {
+        return Err(ApiError::bad_request(
+            "enter the secret again when changing a connector's settings",
+        ));
+    }
+    Ok(())
+}
+
+/// An external secret's path within its connector (`path#key`): no `..` segments, no leading
+/// `/`, no escapes, so it cannot step outside the place the connector is meant to read from.
+fn check_external_ref(r: &str) -> ApiResult<()> {
+    let r = r.trim();
+    if r.len() > 512
+        || r.starts_with('/')
+        || r.contains(['\\', '%', '?'])
+        || r.chars().any(char::is_control)
+        || r.split('/').any(|seg| seg == ".." || seg == ".")
+    {
+        return Err(ApiError::bad_request(
+            "externalRef must be a relative path (with an optional #key) without '..', '%', '?' or backslashes",
+        ));
+    }
+    Ok(())
+}
+
 fn build_connector_input(
     state: &AppState,
     project_id: Option<i64>,
@@ -166,6 +200,7 @@ pub async fn update_org_connector(
         return Err(ApiError::bad_request("a connector's kind cannot change"));
     }
     let input = build_connector_input(&state, None, body)?;
+    require_secret_for_new_settings(&existing, &input)?;
     Ok(Json(
         state
             .store
@@ -245,6 +280,7 @@ pub async fn update_project_connector(
         return Err(ApiError::bad_request("a connector's kind cannot change"));
     }
     let input = build_connector_input(&state, Some(project.id), body)?;
+    require_secret_for_new_settings(&existing, &input)?;
     Ok(Json(
         state
             .store
@@ -377,6 +413,9 @@ pub async fn set_secret(
         return Err(ApiError::bad_request(
             "rotation interval must be non-negative",
         ));
+    }
+    if let Some(r) = input.external_ref.as_deref() {
+        check_external_ref(r)?;
     }
     let existing = state.store.secret_meta(project.id, name.clone()).await.ok();
     let final_connector = match connector_id {

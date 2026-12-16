@@ -152,17 +152,44 @@ pub(super) async fn prepare_cache(
         return Ok((None, vec![]));
     };
     let key = resolve_key(state, run, &cache.key).await?;
-    let mut prefixes = Vec::new();
+    let mut restore_keys = Vec::new();
     for k in &cache.restore_keys {
-        prefixes.push(resolve_key(state, run, k).await?);
+        restore_keys.push(resolve_key(state, run, k).await?);
     }
-    let found = state
-        .store
-        .find_cache(run.repo_id, key.clone(), prefixes)
-        .await?;
+    // Caches are kept per branch. A job restores its own branch's cache, else the default
+    // branch's, but never another branch's: otherwise any branch could plant files that the
+    // default branch's builds (with their secrets) would then run.
+    let default_branch = state.store.repo(run.repo_id).await?.default_branch;
+    let mut scopes = vec![run.branch.clone()];
+    if default_branch != run.branch {
+        scopes.push(default_branch);
+    }
+    let mut found = None;
+    for branch in &scopes {
+        found = state
+            .store
+            .find_cache(
+                run.repo_id,
+                cache_scope(branch, &key),
+                restore_keys
+                    .iter()
+                    .map(|k| cache_scope(branch, k))
+                    .collect(),
+            )
+            .await?;
+        if found.is_some() {
+            break;
+        }
+    }
+    let own_key = cache_scope(&run.branch, &key);
+    let found_key = found.as_ref().map(|(c, _)| c.key.clone());
     let (restored, downloads) = match found {
         Some((c, files)) => (
-            Some(c.key),
+            Some(
+                c.key
+                    .split_once(':')
+                    .map_or(c.key.clone(), |(_, k)| k.to_string()),
+            ),
             files
                 .into_iter()
                 .map(|f| Download {
@@ -177,7 +204,7 @@ pub(super) async fn prepare_cache(
     };
     Ok((
         Some(ClaimedCache {
-            exact: restored.as_deref() == Some(key.as_str()),
+            exact: found_key.as_deref() == Some(own_key.as_str()),
             key,
             paths: cache.paths,
             restored,
@@ -342,6 +369,12 @@ pub async fn upload_report(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The stored key of a cache saved by `branch`. Git ref names cannot contain `:`, so the
+/// branch part is unambiguous.
+fn cache_scope(branch: &str, key: &str) -> String {
+    format!("{branch}:{key}")
+}
+
 async fn job_cache(state: &AppState, run: &Run, job: &RunJob) -> ApiResult<(String, Cache)> {
     let (_, kind) = steps_kind(job)?;
     let JobKind::Steps {
@@ -370,7 +403,7 @@ pub async fn begin_cache(
     let (key, _) = job_cache(&state, &run, &job).await?;
     let upload = state
         .store
-        .begin_cache(run.repo_id, key.clone(), job.id)
+        .begin_cache(run.repo_id, cache_scope(&run.branch, &key), job.id)
         .await?
         .is_some();
     Ok(Json(BeginCache { upload, key }))
@@ -709,9 +742,36 @@ pub async fn list_caches(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
-) -> ApiResult<Json<Vec<PipelineCache>>> {
+) -> ApiResult<Json<Vec<CacheView>>> {
     let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
-    Ok(Json(state.store.caches(repo.id).await?))
+    Ok(Json(
+        state
+            .store
+            .caches(repo.id)
+            .await?
+            .into_iter()
+            .map(|mut cache| {
+                let branch = match cache.key.split_once(':') {
+                    Some((b, k)) => {
+                        let b = b.to_string();
+                        cache.key = k.to_string();
+                        Some(b)
+                    }
+                    None => None,
+                };
+                CacheView { cache, branch }
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheView {
+    #[serde(flatten)]
+    cache: PipelineCache,
+    /// The branch that saved it.
+    branch: Option<String>,
 }
 
 pub async fn delete_cache(

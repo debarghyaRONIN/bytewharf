@@ -19,7 +19,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconBox, IconFileSearch, IconGauge, IconGitBranch, IconKey, IconPlus, IconRocket, IconSettings, IconTerminal2, IconUsers, IconWebhook } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconFileSearch, IconGauge, IconGitBranch, IconKey, IconPlus, IconRocket, IconSettings, IconTerminal2, IconUsers, IconWebhook, IconArchive } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -31,6 +31,7 @@ import { ProjectCdPanel } from '../components/DeploymentsPanel'
 import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { ProjectPackagesPanel } from '../components/PackagesPanel'
+import { RegistryOpsPanel } from '../components/RegistryOpsPanel'
 import { ProjectTargetsPanel } from '../components/TargetsPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { WebhooksPanel } from './Automation'
@@ -86,6 +87,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="packages" leftSection={<IconBox size={16} />}>
                     Packages
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="registry-ops" leftSection={<IconArchive size={16} />}>
+                    Registry operations
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -157,6 +163,11 @@ export function ProjectPage() {
                     projectSlug={p.slug}
                     canPush={has('registry.push') || has('code.write')}
                   />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="registry-ops" pt="md">
+                  <RegistryOpsPanel projectSlug={p.slug} canPush={has('registry.push')} />
                 </Tabs.Panel>
               )}
               {!p.limited && (

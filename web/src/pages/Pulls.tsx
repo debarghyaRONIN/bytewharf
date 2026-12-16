@@ -219,18 +219,30 @@ export function PullDetail({ repo, number }: { repo: Repo; number: number }) {
     },
   })
   const [tab, setTab] = useState<string | null>('conversation')
+  const [editing, setEditing] = useState(false)
 
   return (
     <PageState query={pr}>
       {(p) => (
         <Stack>
           <div>
-            <Title order={3}>
-              {p.title}{' '}
-              <Text span c="dimmed" inherit fw={400}>
-                #{p.number}
-              </Text>
-            </Title>
+            {editing ? (
+              <EditPull repo={repo} pr={p} onDone={() => setEditing(false)} />
+            ) : (
+              <Group justify="space-between" align="flex-start" wrap="nowrap">
+                <Title order={3}>
+                  {p.title}{' '}
+                  <Text span c="dimmed" inherit fw={400}>
+                    #{p.number}
+                  </Text>
+                </Title>
+                {p.permissions.canEdit && (
+                  <Button size="xs" variant="default" onClick={() => setEditing(true)}>
+                    Edit
+                  </Button>
+                )}
+              </Group>
+            )}
             <Group gap="xs" mt={6}>
               <StateBadge state={p.state} />
               <Text size="sm" c="dimmed">
@@ -265,6 +277,42 @@ export function PullDetail({ repo, number }: { repo: Repo; number: number }) {
         </Stack>
       )}
     </PageState>
+  )
+}
+
+function EditPull({ repo, pr, onDone }: { repo: Repo; pr: PullRequest; onDone: () => void }) {
+  const qc = useQueryClient()
+  const [title, setTitle] = useState(pr.title)
+  const [body, setBody] = useState(pr.body)
+  const save = useMutation({
+    mutationFn: () => api.editPull(repo.project, repo.slug, pr.number, title, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['pull', repo.project, repo.slug, pr.number] })
+      qc.invalidateQueries({ queryKey: ['pulls', repo.project, repo.slug] })
+      onDone()
+    },
+  })
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack gap="xs">
+        <TextInput aria-label="Title" value={title} onChange={(e) => setTitle(e.currentTarget.value)} required />
+        <Textarea aria-label="Description" autosize minRows={3} value={body} onChange={(e) => setBody(e.currentTarget.value)} />
+        {save.error && <Alert color="red">{save.error.message}</Alert>}
+        <Group gap="xs">
+          <Button type="submit" size="xs" loading={save.isPending} disabled={!title.trim()}>
+            Save
+          </Button>
+          <Button size="xs" variant="subtle" onClick={onDone}>
+            Cancel
+          </Button>
+        </Group>
+      </Stack>
+    </form>
   )
 }
 
@@ -353,7 +401,7 @@ function Conversation({ repo, pr }: { repo: Repo; pr: PullRequestView }) {
 
   return (
     <Stack>
-      <EventCard author={pr.author} when={pr.createdAt} verb="opened this pull request" body={pr.body || '_No description._'} />
+      <EventCard author={pr.author} when={pr.createdAt} verb="opened this pull request" body={pr.body || 'No description.'} />
       <PageState query={events}>
         {(list) => (
           <>

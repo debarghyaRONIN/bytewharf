@@ -229,6 +229,36 @@ pub fn render_helm_release_manifest(
     )
 }
 
+/// A Kubernetes object or namespace name (RFC 1123 subdomain): lowercase letters, digits, `-` and
+/// `.`, starting and ending with a letter or digit. Anything else could change the API path the
+/// request goes to.
+pub fn valid_kube_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 253
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'.')
+        && b[0].is_ascii_alphanumeric()
+        && b[b.len() - 1].is_ascii_alphanumeric()
+        && !s.contains("..")
+}
+
+/// `v1` or `group/version`, as in a manifest's `apiVersion`.
+fn valid_api_version(s: &str) -> bool {
+    if s == "v1" {
+        return true;
+    }
+    let Some((group, ver)) = s.split_once('/') else {
+        return false;
+    };
+    valid_kube_name(group)
+        && ver.starts_with('v')
+        && ver.len() <= 32
+        && ver
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
 pub fn kube_collection_path(doc: &Value, default_ns: &str) -> Result<(String, String), String> {
     let api_ver = doc
         .get("apiVersion")
@@ -250,6 +280,18 @@ pub fn kube_collection_path(doc: &Value, default_ns: &str) -> Result<(String, St
         .filter(|s| !s.is_empty())
         .unwrap_or(default_ns);
 
+    if !valid_api_version(api_ver) {
+        return Err(format!("invalid apiVersion {api_ver:?}"));
+    }
+    if kind.is_empty() || kind.len() > 63 || !kind.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("invalid kind {kind:?}"));
+    }
+    if !valid_kube_name(name) {
+        return Err(format!("invalid metadata.name {name:?}"));
+    }
+    if !valid_kube_name(ns) {
+        return Err(format!("invalid namespace {ns:?}"));
+    }
     let (plural, namespaced) = match kind {
         "Pod" => ("pods", true),
         "Service" => ("services", true),
@@ -429,6 +471,15 @@ pub async fn apply_kubernetes_docs(
     Ok(format!("Applied {applied} Kubernetes resource(s)"))
 }
 
+/// A release reference safe to put in a shell command: empty, or up to 200 of
+/// `A-Z a-z 0-9 . _ - / : @ +`, not starting with `-`.
+pub fn valid_release_ref(r: &str) -> bool {
+    r.len() <= 200
+        && !r.starts_with('-')
+        && r.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-/:@+".contains(&c))
+}
+
 pub async fn deploy_to_target(
     kind: &str,
     config: &Value,
@@ -438,6 +489,13 @@ pub async fn deploy_to_target(
     default_ns: &str,
     allow_private: bool,
 ) -> Result<String, String> {
+    // The release reference is substituted into commands run on target hosts and into image
+    // names, so it is limited to the characters versions, tags and image references use.
+    if !valid_release_ref(release_ref) {
+        return Err(format!(
+            "invalid release reference {release_ref:?}: use letters, digits and . _ - / : @ +"
+        ));
+    }
     match kind {
         "kubernetes" => {
             if let Some(d) = docs {
@@ -558,16 +616,30 @@ pub async fn deploy_to_target(
     }
 }
 
-struct SshClientHandler;
+/// Checks the host's key against the target's `hostKeyFingerprint` (`SHA256:...`, as printed by
+/// `ssh-keygen -lf`) when one is set. Without one any key is accepted, as on first contact.
+struct SshClientHandler {
+    expected_fingerprint: Option<String>,
+}
 
 impl client::Handler for SshClientHandler {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let Some(expected) = &self.expected_fingerprint else {
+            return Ok(true);
+        };
+        let key = match server_public_key {
+            russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            russh::keys::PublicKeyOrCertificate::Certificate(c) => {
+                russh::keys::PublicKey::from(c.public_key().clone())
+            }
+        };
+        let actual = key.fingerprint(russh::keys::HashAlg::Sha256).to_string();
+        Ok(actual == expected.trim())
     }
 }
 
@@ -613,7 +685,18 @@ async fn ssh_exec(
     });
     let mut handle = tokio::time::timeout(
         Duration::from_secs(10),
-        client::connect(cfg, addr, SshClientHandler),
+        client::connect(
+            cfg,
+            addr,
+            SshClientHandler {
+                expected_fingerprint: config
+                    .get("hostKeyFingerprint")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            },
+        ),
     )
     .await
     .map_err(|_| "SSH connection timed out".to_string())?

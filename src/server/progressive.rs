@@ -256,7 +256,15 @@ pub async fn create_rollout(
     JsonBody(input): JsonBody<CreateRolloutInput>,
 ) -> ApiResult<(StatusCode, Json<RolloutDetail>)> {
     let actor = require_user(&user)?.clone();
-    let (project, _) = load_project(&state, &user, &project, Perm::PipelinesRun).await?;
+    let (project, access) = load_project(&state, &user, &project, Perm::PipelinesRun).await?;
+    super::cd::require_direct_deploy_allowed(
+        &state,
+        project.id,
+        &input.environment,
+        &actor,
+        &access,
+    )
+    .await?;
     let env = state
         .store
         .get_environment_by_slug(project.id, &input.environment)
@@ -264,6 +272,9 @@ pub async fn create_rollout(
         .map_err(|_| {
             ApiError::bad_request(format!("environment {:?} not found", input.environment))
         })?;
+    if let Some(tid) = input.target_id {
+        super::targets::load_project_target(&state, project.id, tid, true).await?;
+    }
     if let Some(freeze) = super::cd::find_active_freeze(&state, project.id, &env.slug).await? {
         return Err(ApiError::new(
             StatusCode::LOCKED,
@@ -401,23 +412,34 @@ async fn run_one_health_check(
                     details: "kubernetes_rollout check requires rollout.targetId".into(),
                 };
             };
-            let target = match state.store.get_deployment_target(tid).await {
-                Ok(t) => t,
-                Err(e) => {
-                    return NewVerification {
-                        rollout_id: rollout.id,
-                        step_index: rollout.current_step,
-                        check_name: hc.name.clone(),
-                        check_kind: "kubernetes_rollout".into(),
-                        status: "fail".into(),
-                        value: 0.0,
-                        threshold: 1.0,
-                        unit: "replicas".into(),
-                        latency_ms: started.elapsed().as_millis() as i64,
-                        details: e.to_string(),
-                    };
-                }
-            };
+            let ns_ok = hc.namespace.is_empty() || crate::targets::valid_kube_name(&hc.namespace);
+            let target =
+                match super::targets::load_project_target(state, rollout.project_id, tid, true)
+                    .await
+                    .map_err(|e| e.message().to_string())
+                    .and_then(|t| {
+                        if ns_ok && crate::targets::valid_kube_name(&hc.workload) {
+                            Ok(t)
+                        } else {
+                            Err("namespace and workload must be Kubernetes names".to_string())
+                        }
+                    }) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return NewVerification {
+                            rollout_id: rollout.id,
+                            step_index: rollout.current_step,
+                            check_name: hc.name.clone(),
+                            check_kind: "kubernetes_rollout".into(),
+                            status: "fail".into(),
+                            value: 0.0,
+                            threshold: 1.0,
+                            unit: "replicas".into(),
+                            latency_ms: started.elapsed().as_millis() as i64,
+                            details: e.to_string(),
+                        };
+                    }
+                };
             let creds = super::targets::load_target_creds(state, tid)
                 .await
                 .unwrap_or_default();

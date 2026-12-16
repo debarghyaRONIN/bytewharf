@@ -154,8 +154,8 @@ export function AccessBindings({
                       <ActionIcon
                         variant="subtle"
                         color="red"
-                        onClick={() => remove.mutate(b.id)}
-                        loading={remove.isPending}
+                        onClick={() => window.confirm('Remove this role binding? Its holder loses the access it grants.') && remove.mutate(b.id)}
+                        loading={remove.isPending && remove.variables === b.id}
                         aria-label={`Remove ${b.subjectName}`}
                       >
                         <IconTrash size={16} />

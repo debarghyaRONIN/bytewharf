@@ -417,7 +417,11 @@ impl Store {
         .await
     }
 
-    pub async fn backdate_package_version_for_test(&self, version_id: i64, created_at: i64) -> Result<()> {
+    pub async fn backdate_package_version_for_test(
+        &self,
+        version_id: i64,
+        created_at: i64,
+    ) -> Result<()> {
         self.call(move |conn| {
             conn.execute(
                 "UPDATE package_versions SET created_at = ?2 WHERE id = ?1",
@@ -585,6 +589,29 @@ impl Store {
         .await
     }
 
+    /// Whether a package has any version published here rather than cached from an upstream
+    /// proxy. Such names are never filled from upstreams, so a public package with the same
+    /// name cannot slip in beside a private one.
+    pub async fn package_has_local_versions(
+        &self,
+        project_id: i64,
+        format: &str,
+        normalized_name: &str,
+    ) -> Result<bool> {
+        let format = format.to_string();
+        let normalized_name = normalized_name.to_string();
+        self.call(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM package_versions pv JOIN packages p ON p.id = pv.package_id
+                  WHERE p.project_id = ?1 AND p.format = ?2 AND p.normalized_name = ?3
+                    AND pv.cached_from_proxy_id IS NULL)",
+                params![project_id, format, normalized_name],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+
     pub async fn bump_proxy_hit(&self, proxy_id: i64) -> Result<()> {
         self.call(move |conn| {
             conn.execute(
@@ -649,7 +676,10 @@ impl Store {
     // -----------------------------------------------------------------------------------------
     // Multi-Region Artifact Replication
 
-    pub async fn list_replication_rules(&self, project_id: i64) -> Result<Vec<ArtifactReplicationRule>> {
+    pub async fn list_replication_rules(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<ArtifactReplicationRule>> {
         self.call(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, project_id, name, region, format_filter, name_pattern, target_url, target_project, container_registry_id, username, has_credentials, enabled, last_synced_at, last_status, last_message, created_at, updated_at
@@ -661,7 +691,11 @@ impl Store {
         .await
     }
 
-    pub async fn get_replication_rule(&self, project_id: i64, id: i64) -> Result<ArtifactReplicationRule> {
+    pub async fn get_replication_rule(
+        &self,
+        project_id: i64,
+        id: i64,
+    ) -> Result<ArtifactReplicationRule> {
         self.call(move |conn| {
             conn.query_row(
                 "SELECT id, project_id, name, region, format_filter, name_pattern, target_url, target_project, container_registry_id, username, has_credentials, enabled, last_synced_at, last_status, last_message, created_at, updated_at
@@ -792,7 +826,10 @@ impl Store {
         .await
     }
 
-    pub async fn list_replication_runs(&self, project_id: i64) -> Result<Vec<ArtifactReplicationRun>> {
+    pub async fn list_replication_runs(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<ArtifactReplicationRun>> {
         self.call(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, rule_id, project_id, region, format, artifact_name, version_or_tag, status, detail, created_at
@@ -938,7 +975,10 @@ impl Store {
         .await
     }
 
-    pub async fn list_artifact_promotions(&self, project_id: i64) -> Result<Vec<ArtifactPromotion>> {
+    pub async fn list_artifact_promotions(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<ArtifactPromotion>> {
         self.call(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, project_id, artifact_kind, package_id, artifact_name, version_or_tag, from_stage, to_stage, retagged_to, target_project_id, promoted_by, notes, created_at
@@ -1033,7 +1073,10 @@ impl Store {
     // -----------------------------------------------------------------------------------------
     // Artifact Audit Trails
 
-    pub async fn record_artifact_audit(&self, ev: NewArtifactAuditEvent) -> Result<ArtifactAuditEvent> {
+    pub async fn record_artifact_audit(
+        &self,
+        ev: NewArtifactAuditEvent,
+    ) -> Result<ArtifactAuditEvent> {
         self.call(move |conn| {
             let now = now_millis();
             let details_s = serde_json::to_string(&ev.details).unwrap_or_else(|_| "{}".into());

@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 203 done, 4 partly done, 278 planned, of 485.
+Status: 212 done, 4 partly done, 269 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -35,7 +35,7 @@ against the real services needs accounts there.
 | 17 | Progressive delivery | 68, 69, 70, 72, 74, 75, 76, 144, 334 | done |
 | 18 | GitOps and Kubernetes resources | 84, 85, 86, 87, 132, 133, 134, 135, 136, 137, 138, 139, 142 | done |
 | 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | done |
-| 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | planned |
+| 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | done |
 | 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | planned |
 | 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | planned |
 | 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | planned |
@@ -181,15 +181,15 @@ against the real services needs accounts there.
 | 105 | Artifact versioning | 4 | done |
 | 106 | Artifact tagging | 4 | done |
 | 107 | Artifact access control | 4 | done |
-| 108 | Artifact retention policies | 20 | planned |
-| 109 | Artifact cleanup policies | 20 | planned |
-| 110 | Artifact replication | 20 | planned |
-| 111 | Multi-region replication | 20 | planned |
-| 112 | Upstream proxying | 20 | planned |
-| 113 | Artifact caching | 20 | planned |
-| 114 | Artifact promotion | 20 | planned |
-| 115 | Artifact metadata | 20 | planned |
-| 116 | Artifact audit trails | 20 | planned |
+| 108 | Artifact retention policies | 20 | done |
+| 109 | Artifact cleanup policies | 20 | done |
+| 110 | Artifact replication | 20 | done |
+| 111 | Multi-region replication | 20 | done |
+| 112 | Upstream proxying | 20 | done |
+| 113 | Artifact caching | 20 | done |
+| 114 | Artifact promotion | 20 | done |
+| 115 | Artifact metadata | 20 | done |
+| 116 | Artifact audit trails | 20 | done |
 | 117 | Artifact vulnerability scanning | 21 | planned |
 | 118 | Artifact signing | 21 | planned |
 | 119 | Artifact verification | 21 | planned |

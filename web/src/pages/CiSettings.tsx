@@ -421,7 +421,7 @@ function SecretVersionsModal({ project, name }: { project: string; name: string 
                 <Table.Td>{timeAgo(v.createdAt)}</Table.Td>
                 <Table.Td>
                   {!v.active && (
-                    <Button size="xs" variant="light" loading={rollback.isPending} onClick={() => rollback.mutate(v.version)}>
+                    <Button size="xs" variant="light" loading={rollback.isPending && rollback.variables === v.version} onClick={() => window.confirm('Roll this secret back to the selected version?') && rollback.mutate(v.version)}>
                       Activate
                     </Button>
                   )}

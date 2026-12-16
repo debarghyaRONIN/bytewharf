@@ -557,6 +557,8 @@ export interface TestRun {
 export interface PipelineCache {
   id: number
   key: string
+  /** The branch whose jobs saved it; jobs restore their own branch's caches, then the default branch's. */
+  branch: string
   complete: boolean
   size: number
   createdAt: number
@@ -2083,6 +2085,48 @@ export const api = {
     body: { crdId: number; targetId: number; namespace: string; crYaml: string },
   ) => request<CustomResourceRecord>('POST', `/projects/${enc(project)}/custom-resources`, body),
 
+  // Registry operations
+  retentionPolicies: (project: string) =>
+    request<ArtifactRetentionPolicy[]>('GET', `/projects/${enc(project)}/registry/retention-policies`),
+  createRetentionPolicy: (project: string, input: RetentionPolicyInput) =>
+    request<ArtifactRetentionPolicy>('POST', `/projects/${enc(project)}/registry/retention-policies`, input),
+  deleteRetentionPolicy: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/registry/retention-policies/${id}`),
+  runRetentionPolicies: (project: string, dryRun: boolean) =>
+    request<RetentionSweepResult>('POST', `/projects/${enc(project)}/registry/retention-policies/run`, { dryRun }),
+  upstreamProxies: (project: string) =>
+    request<UpstreamProxy[]>('GET', `/projects/${enc(project)}/registry/upstream-proxies`),
+  createUpstreamProxy: (project: string, input: UpstreamProxyInput) =>
+    request<UpstreamProxy>('POST', `/projects/${enc(project)}/registry/upstream-proxies`, input),
+  deleteUpstreamProxy: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/registry/upstream-proxies/${id}`),
+  purgeUpstreamProxy: (project: string, id: number) =>
+    request<{ deletedVersions: number }>('POST', `/projects/${enc(project)}/registry/upstream-proxies/${id}/purge`, {}),
+  replicationRules: (project: string) =>
+    request<ReplicationRule[]>('GET', `/projects/${enc(project)}/registry/replication-rules`),
+  createReplicationRule: (project: string, input: ReplicationRuleInput) =>
+    request<ReplicationRule>('POST', `/projects/${enc(project)}/registry/replication-rules`, input),
+  deleteReplicationRule: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/registry/replication-rules/${id}`),
+  runReplicationRule: (project: string, id: number) =>
+    request<ReplicationSummary>('POST', `/projects/${enc(project)}/registry/replication-rules/${id}/run`, {}),
+  syncReplications: (project: string) =>
+    request<ReplicationSummary>('POST', `/projects/${enc(project)}/registry/replication-sync`, {}),
+  replicationRuns: (project: string) =>
+    request<ReplicationRun[]>('GET', `/projects/${enc(project)}/registry/replication-runs`),
+  artifactPromotions: (project: string) =>
+    request<ArtifactPromotion[]>('GET', `/projects/${enc(project)}/registry/promotions`),
+  promoteArtifact: (project: string, input: PromoteArtifactInput) =>
+    request<ArtifactPromotion>('POST', `/projects/${enc(project)}/registry/promotions`, input),
+  artifactMetadata: (project: string, name?: string) =>
+    request<ArtifactMetadata[]>('GET', `/projects/${enc(project)}/registry/metadata${query({ name })}`),
+  saveArtifactMetadata: (project: string, input: ArtifactMetadataInput) =>
+    request<ArtifactMetadata>('PUT', `/projects/${enc(project)}/registry/metadata`, input),
+  deleteArtifactMetadata: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/registry/metadata/${id}`),
+  artifactAudit: (project: string, filter: { format?: string; action?: string }) =>
+    request<ArtifactAuditEvent[]>('GET', `/projects/${enc(project)}/registry/audit${query(filter)}`),
+
   packages: (project: string, format?: string) =>
     request<PackageSummary[]>('GET', `/projects/${enc(project)}/packages${query({ format })}`),
   packageDetail: (project: string, id: number) =>
@@ -2218,4 +2262,175 @@ export interface ContainerRegistryInput {
   url: string
   username?: string
   password?: string
+}
+
+// -------------------------------------------------------------------------------------------------
+// Registry operations
+
+export type ArtifactFormatFilter = 'all' | 'oci' | PackageFormat
+
+export interface ArtifactRetentionPolicy {
+  id: number
+  projectId: number
+  name: string
+  format: ArtifactFormatFilter
+  namePattern: string
+  keepLast: number
+  maxAgeDays: number
+  protectRegex: string
+  enabled: boolean
+  lastRunAt: number | null
+  lastDeletedCount: number
+  createdAt: number
+}
+
+export interface RetentionPolicyInput {
+  name: string
+  format: ArtifactFormatFilter
+  namePattern: string
+  keepLast: number
+  maxAgeDays: number
+  protectRegex: string
+  enabled?: boolean
+}
+
+export interface RetentionSweepResult {
+  dryRun: boolean
+  policiesEvaluated: number
+  deletedCount: number
+  freedBytes: number
+  candidates: {
+    policyName: string
+    format: string
+    artifactName: string
+    versionOrTag: string
+    sizeBytes: number
+    deleted: boolean
+  }[]
+}
+
+export interface UpstreamProxy {
+  id: number
+  name: string
+  format: PackageFormat
+  upstreamUrl: string
+  priority: number
+  cacheTtlSeconds: number
+  username: string
+  hasCredentials: boolean
+  enabled: boolean
+  cacheHits: number
+  upstreamFetches: number
+  lastFetchAt: number | null
+}
+
+export interface UpstreamProxyInput {
+  name: string
+  format: PackageFormat
+  upstreamUrl: string
+  priority: number
+  cacheTtlSeconds: number
+  username?: string
+  password?: string
+}
+
+export interface ReplicationRule {
+  id: number
+  name: string
+  region: string
+  formatFilter: string
+  namePattern: string
+  targetUrl: string
+  targetProject: string
+  username: string
+  hasCredentials: boolean
+  enabled: boolean
+  lastSyncedAt: number | null
+  lastStatus: string
+  lastMessage: string
+}
+
+export interface ReplicationRuleInput {
+  name: string
+  region: string
+  formatFilter: string
+  namePattern: string
+  targetUrl: string
+  targetProject: string
+  username?: string
+  password?: string
+}
+
+export interface ReplicationRun {
+  id: number
+  ruleId: number
+  region: string
+  format: string
+  artifactName: string
+  versionOrTag: string
+  status: 'succeeded' | 'failed' | 'skipped'
+  detail: string
+  createdAt: number
+}
+
+export interface ReplicationSummary {
+  rulesExecuted: number
+  succeeded: number
+  failed: number
+  runs: ReplicationRun[]
+}
+
+export interface ArtifactPromotion {
+  id: number
+  artifactKind: 'package' | 'image'
+  artifactName: string
+  versionOrTag: string
+  fromStage: string
+  toStage: string
+  retaggedTo: string
+  targetProjectId: number | null
+  notes: string
+  createdAt: number
+}
+
+export interface PromoteArtifactInput {
+  artifactKind: 'package' | 'image'
+  packageId?: number
+  artifactName?: string
+  versionOrTag: string
+  toStage: string
+  retagTo?: string
+  targetProjectSlug?: string
+  notes?: string
+}
+
+export interface ArtifactMetadata {
+  id: number
+  artifactKind: 'package' | 'image'
+  artifactName: string
+  versionOrTag: string
+  labels: Record<string, string>
+  annotations: Record<string, string>
+  updatedAt: number
+}
+
+export interface ArtifactMetadataInput {
+  artifactKind: 'package' | 'image'
+  artifactName: string
+  versionOrTag: string
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface ArtifactAuditEvent {
+  id: number
+  actorUsername: string
+  action: string
+  format: string
+  artifactName: string
+  versionOrTag: string
+  digest: string
+  region: string
+  details: Record<string, unknown>
+  createdAt: number
 }
