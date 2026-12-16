@@ -2787,6 +2787,30 @@ export const api = {
     request<InsightReport>('POST', `/projects/${enc(project)}/insights/reports`, { title, windowDays }),
   createInsightKpi: (project: string, body: { name: string; metricKey: string; targetValue: number; comparator?: string }) =>
     request<unknown>('POST', `/projects/${enc(project)}/insights/kpis`, body),
+  releases: (project: string) =>
+    request<ReleaseRecord[]>('GET', `/projects/${enc(project)}/releases`),
+  createRelease: (
+    project: string,
+    body: {
+      version: string
+      title: string
+      previousVersion?: string
+      commitMessages?: string[]
+      artifacts?: { kind: string; name: string; digest?: string }[]
+      environments?: string[]
+      requiresApproval?: boolean
+      changeTicketProvider?: string
+      changeTicketRef?: string
+    },
+  ) => request<ReleaseRecord>('POST', `/projects/${enc(project)}/releases`, body),
+  approveRelease: (project: string, id: number, decision: string, comment?: string) =>
+    request<ReleaseRecord>('POST', `/projects/${enc(project)}/releases/${id}/approve`, { decision, comment: comment ?? '' }),
+  promoteRelease: (project: string, id: number, environment: string, bypassFreeze = false) =>
+    request<ReleaseRecord>('POST', `/projects/${enc(project)}/releases/${id}/promote`, { environment, bypassFreeze }),
+  rollbackRelease: (project: string, id: number, reason?: string) =>
+    request<ReleaseRecord>('POST', `/projects/${enc(project)}/releases/${id}/rollback`, { reason: reason ?? '' }),
+  releaseCalendar: (project: string) =>
+    request<ReleaseCalendarWindow[]>('GET', `/projects/${enc(project)}/releases/calendar`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -3900,4 +3924,30 @@ export interface InsightReport {
   windowDays: number
   markdown: string
   createdAt: number
+}
+
+export interface ReleaseRecord {
+  id: number
+  version: string
+  title: string
+  status: string
+  currentStage: string
+  releaseNotes: string
+  impactScore: number
+  impactReport: { riskLevel?: string }
+  changeTicketProvider: string
+  changeTicketRef: string
+  environments: string[]
+  requiresApproval: boolean
+  createdAt: number
+}
+
+export interface ReleaseCalendarWindow {
+  id: number
+  name: string
+  kind: string
+  environment: string
+  startsAt: number
+  endsAt: number
+  reason: string
 }

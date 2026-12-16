@@ -21,6 +21,7 @@ pub mod pipeline;
 pub mod portal;
 pub mod protection;
 pub mod registry;
+pub mod releases;
 pub mod runner;
 pub mod scanners;
 pub mod server;

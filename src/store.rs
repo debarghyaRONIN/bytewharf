@@ -31,6 +31,7 @@ mod progressive;
 mod pulls;
 mod registry;
 mod registry_ops;
+mod releases;
 mod review;
 mod scanners;
 mod sources;
@@ -62,6 +63,7 @@ pub use progressive::*;
 pub use pulls::*;
 pub use registry::*;
 pub use registry_ops::*;
+pub use releases::*;
 pub use review::*;
 pub use scanners::*;
 pub use sources::*;
@@ -233,6 +235,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0031_insights",
         include_str!("../migrations/0031_insights.sql"),
+    ),
+    (
+        "0032_release_management",
+        include_str!("../migrations/0032_release_management.sql"),
     ),
 ];
 

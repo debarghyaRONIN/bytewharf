@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 404 done, 4 partly done, 77 planned, of 485.
+Status: 417 done, 4 partly done, 64 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -47,7 +47,7 @@ against the real services needs accounts there.
 | 29 | Developer portal | 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355 | done |
 | 30 | Cost management | 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379 | done |
 | 31 | Engineering insights | 56, 94, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 397 | done |
-| 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | planned |
+| 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | done |
 | 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | planned |
 | 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | planned |
 | 35 | AI and autonomous delivery | 20, 284, 300, 396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428 | planned |
@@ -158,7 +158,7 @@ against the real services needs accounts there.
 | 87 | Continuous reconciliation | 18 | done |
 | 88 | Deployment freeze windows | 15 | done |
 | 89 | Deployment templates | 15 | done |
-| 90 | Release orchestration | 32 | planned |
+| 90 | Release orchestration | 32 | done |
 | 91 | Multi-environment deployments | 15 | done |
 | 92 | Multi-cluster deployments | 16 | done |
 | 93 | Deployment notifications | 15 | done |
@@ -631,16 +631,16 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 473 | Release creation | 32 | planned |
-| 474 | Release tracking | 32 | planned |
-| 475 | Release orchestration | 32 | planned |
-| 476 | Release calendars | 32 | planned |
-| 477 | Release approvals | 32 | planned |
-| 478 | Release notes generation | 32 | planned |
-| 479 | Release versioning | 32 | planned |
-| 480 | Release artifact association | 32 | planned |
-| 481 | Release status tracking | 32 | planned |
-| 482 | Release rollback | 32 | planned |
+| 473 | Release creation | 32 | done |
+| 474 | Release tracking | 32 | done |
+| 475 | Release orchestration | 32 | done |
+| 476 | Release calendars | 32 | done |
+| 477 | Release approvals | 32 | done |
+| 478 | Release notes generation | 32 | done |
+| 479 | Release versioning | 32 | done |
+| 480 | Release artifact association | 32 | done |
+| 481 | Release status tracking | 32 | done |
+| 482 | Release rollback | 32 | done |
 | 483 | Deployment freeze management | 15 | done |
-| 484 | Change management integrations | 32 | planned |
-| 485 | Change impact analysis | 32 | planned |
+| 484 | Change management integrations | 32 | done |
+| 485 | Change impact analysis | 32 | done |

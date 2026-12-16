@@ -40,6 +40,7 @@ import { ObservabilityPanel } from '../components/ObservabilityPanel'
 import { PortalPanel } from '../components/PortalPanel'
 import { CostPanel } from '../components/CostPanel'
 import { InsightsPanel } from '../components/InsightsPanel'
+import { ReleasesPanel } from '../components/ReleasesPanel'
 import { TestingPanel } from '../components/TestingPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
@@ -158,6 +159,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="insights" leftSection={<IconGauge size={16} />}>
                     Insights
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="releases" leftSection={<IconRocket size={16} />}>
+                    Releases
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -328,6 +334,15 @@ export function ProjectPage() {
                   <InsightsPanel
                     projectSlug={p.slug}
                     canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="releases" pt="md">
+                  <ReleasesPanel
+                    projectSlug={p.slug}
+                    canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                    canApprove={has('pipelines.approve') || has('project.manage')}
                   />
                 </Tabs.Panel>
               )}

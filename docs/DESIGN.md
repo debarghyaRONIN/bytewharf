@@ -810,6 +810,22 @@ live native delivery telemetry (`pipeline_runs`, `run_jobs`, `pull_requests`, `d
   CI stages, review delays, and high change-failure rates (`identify_bottlenecks`), tracks
   custom KPI targets, and generates exportable Markdown/JSON executive reports.
 
+## Release management (phase 32)
+
+`src/releases.rs`, `src/server/releases.rs`, `src/store/releases.rs`, migration `0032`. Provides
+governed multi-stage release orchestration, calendars, and rollback:
+
+- **SemVer releases, release notes & artifact linking (`releases`):** Validates SemVer tags
+  (`validate_semver`), automatically compiles categorized Markdown release notes from commit subjects
+  and linked artifacts (`generate_release_notes`), and binds ServiceNow/Jira change ticket
+  references.
+- **Change impact analysis (`analyze_change_impact`):** Scores release blast radius from affected
+  Tier-1 catalog services, catalog dependencies, open incidents, open critical vulnerabilities, and
+  changed-file volume.
+- **Approvals, freeze calendars & promotion (`release_approvals`, `release_calendar_windows`):**
+  Gates environment promotions behind CAB approvals and active calendar freeze windows while
+  recording immutable audit events (`release_events`) and 1-click rollback (`POST …/rollback`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

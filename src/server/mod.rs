@@ -27,6 +27,7 @@ mod pulls;
 mod ratelimit;
 mod registry;
 mod registry_ops;
+mod releases;
 mod review;
 mod scanners;
 mod settings;
@@ -1654,6 +1655,31 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/insights/reports",
             get(insights::list_reports).post(insights::create_report),
+        )
+        // Release management (Phase 32)
+        .route(
+            "/projects/{project}/releases",
+            get(releases::list_releases).post(releases::create_release),
+        )
+        .route(
+            "/projects/{project}/releases/{id}",
+            get(releases::get_release),
+        )
+        .route(
+            "/projects/{project}/releases/{id}/approve",
+            post(releases::approve_release),
+        )
+        .route(
+            "/projects/{project}/releases/{id}/promote",
+            post(releases::promote_release),
+        )
+        .route(
+            "/projects/{project}/releases/{id}/rollback",
+            post(releases::rollback_release),
+        )
+        .route(
+            "/projects/{project}/releases/calendar",
+            get(releases::list_calendar).post(releases::create_calendar_window),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
