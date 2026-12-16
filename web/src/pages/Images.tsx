@@ -69,7 +69,7 @@ export function ImagesPanel({ project }: { project: ProjectWithRole }) {
 function ImageRow({ project, image, prefix }: { project: ProjectWithRole; image: ImageSummary; prefix: string }) {
   const [open, setOpen] = useState(false)
   const qc = useQueryClient()
-  const canDelete = project.role === 'admin'
+  const canDelete = project.permissions.includes('registry.delete')
   const remove = useMutation({
     mutationFn: () => api.deleteImage(project.slug, image.name),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['images', project.slug] }),
@@ -112,7 +112,7 @@ function ImageRow({ project, image, prefix }: { project: ProjectWithRole; image:
 function TagTable({ project, name, prefix }: { project: ProjectWithRole; name: string; prefix: string }) {
   const qc = useQueryClient()
   const tags = useQuery({ queryKey: ['image-tags', project.slug, name], queryFn: () => api.imageTags(project.slug, name) })
-  const canWrite = project.role === 'writer' || project.role === 'admin'
+  const canWrite = project.permissions.includes('registry.push')
   const remove = useMutation({
     mutationFn: (tag: string) => api.deleteImageTag(project.slug, name, tag),
     onSuccess: () => {

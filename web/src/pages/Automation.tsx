@@ -309,6 +309,7 @@ function pretty(json: string) {
 
 export function RepoAutomation({ repo }: { repo: Repo }) {
   const project = useQuery({ queryKey: ['project', repo.project], queryFn: () => api.project(repo.project) })
+  const perms = project.data?.permissions ?? []
   return (
     <Stack>
       <Title order={4}>Merge queue</Title>
@@ -316,15 +317,15 @@ export function RepoAutomation({ repo }: { repo: Repo }) {
       <Title order={4} mt="md">
         Schedules
       </Title>
-      <Schedules repo={repo} canEdit={project.data?.role === 'admin'} canRun={project.data?.role === 'admin' || project.data?.role === 'writer'} />
+      <Schedules repo={repo} canEdit={perms.includes('pipelines.manage')} canRun={perms.includes('pipelines.run')} />
       <Title order={4} mt="md">
         Caches
       </Title>
-      <Caches repo={repo} canEdit={project.data?.role === 'admin' || project.data?.role === 'writer'} />
+      <Caches repo={repo} canEdit={perms.includes('pipelines.run')} />
       <Title order={4} mt="md">
         Pipeline triggers
       </Title>
-      <Triggers repo={repo} canEdit={project.data?.role === 'admin'} />
+      <Triggers repo={repo} canEdit={perms.includes('pipelines.manage')} />
     </Stack>
   )
 }

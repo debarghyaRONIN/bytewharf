@@ -370,7 +370,7 @@ pub fn format_time(secs: i64) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs1v15::SigningKey;
     use rsa::pkcs8::{EncodePublicKey, LineEnding};
     use rsa::signature::{SignatureEncoding, Signer};
@@ -378,7 +378,7 @@ pub(crate) mod tests {
 
     /// Signs the element with `id` inside `doc` the way identity providers do: an enveloped
     /// signature inserted after its Issuer.
-    pub(crate) fn sign(doc: &str, id: &str, key: &RsaPrivateKey) -> String {
+    pub(crate) fn sign(doc: &str, id: &str, key: &PrivateKey) -> String {
         let root = xml::parse(doc).unwrap();
         let target = root
             .descendants()
@@ -419,8 +419,8 @@ pub(crate) mod tests {
         )
     }
 
-    pub(crate) fn test_key() -> (RsaPrivateKey, String) {
-        let key = RsaPrivateKey::new(&mut rand::rng(), 2048).unwrap();
+    pub(crate) fn test_key() -> (PrivateKey, String) {
+        let key = PrivateKey::new(&mut rand::rng(), 2048).unwrap();
         let pem = key
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)

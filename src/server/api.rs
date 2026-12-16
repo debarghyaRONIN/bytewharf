@@ -319,7 +319,7 @@ pub async fn create_project(
     // Pages of the web UI live at these paths, where a project's page would be.
     if matches!(
         slug.as_str(),
-        "settings" | "workspaces" | "login" | "api" | "git" | "v2" | "assets"
+        "admin" | "settings" | "workspaces" | "login" | "api" | "git" | "v2" | "assets"
     ) {
         return Err(ApiError::bad_request(format!(
             "{slug:?} is reserved; choose another project id"

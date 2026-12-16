@@ -82,10 +82,9 @@ PHASES = [
 ]
 
 # Phases that have shipped.
-DONE_THROUGH = 10
+DONE_THROUGH = 11
 # Items shipped in part, with what is missing.
 PARTIAL = {
-    213: "fixed roles (reader, writer, admin, site admin); custom roles in phase 11",
     204: "pipeline secrets; workspace secrets in phase 13",
     36: "Docker-based runners only",
     39: "queue report and one-job (ephemeral) runners for an external scaler; no built-in scaler",

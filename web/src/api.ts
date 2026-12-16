@@ -1,6 +1,6 @@
 // Typed client for the Bytewharf API.
 
-export type Role = 'reader' | 'writer' | 'admin'
+export type Role = 'reader' | 'writer' | 'admin' | 'none'
 
 export interface User {
   id: number
@@ -8,6 +8,9 @@ export interface User {
   email: string
   isAdmin: boolean
   createdAt: number
+  disabled: boolean
+  source: string
+  twoFactor: boolean
 }
 
 export interface Project {
@@ -21,6 +24,8 @@ export interface Project {
 
 export interface ProjectWithRole extends Project {
   role: Role
+  permissions: string[]
+  limited: boolean
 }
 
 export interface Member {
@@ -549,10 +554,192 @@ export interface WorkspaceList {
   workspaces: Workspace[]
 }
 
+export type LoginResult = User | { twoFactorRequired: true; ticket: string }
+
+export interface TwoFactorStatus {
+  enabled: boolean
+  recoveryCodesLeft: number
+  required: boolean
+}
+
+export interface TwoFactorSetup {
+  secret: string
+  uri: string
+  qrSvg: string
+}
+
+export interface SessionInfo {
+  id: string
+  expiresAt: number
+  current: boolean
+}
+
+export interface LinkedIdentity {
+  provider: string
+  providerName: string
+  subject: string
+  createdAt: number
+  lastLogin: number | null
+}
+
+export interface PermissionInfo {
+  key: string
+  description: string
+  org: boolean
+}
+
+export interface RoleDef {
+  id: number
+  name: string
+  description: string
+  permissions: string[]
+  builtin: boolean
+  bindings: number
+}
+
+export interface Group {
+  id: number
+  name: string
+  description: string
+  provider: string | null
+  members: number
+  createdAt: number
+}
+
+export interface GroupMember {
+  userId: number
+  username: string
+  email: string
+}
+
+export interface ResourceGroup {
+  id: number
+  name: string
+  description: string
+  projects: string[]
+  createdAt: number
+}
+
+export type BindingScope = 'org' | 'resource_group' | 'project' | 'repo'
+
+export interface Binding {
+  id: number
+  scope: BindingScope
+  scopeId: number
+  scopeName: string
+  subjectKind: 'user' | 'group'
+  subjectId: number
+  subjectName: string
+  roleId: number
+  role: string
+  createdAt: number
+}
+
+export interface BindingInput {
+  user?: string
+  group?: string
+  role: string
+}
+
+export interface MyAccess {
+  orgPermissions: string[]
+  groups: Group[]
+  bindings: Binding[]
+}
+
+export interface UserAccessDetail extends MyAccess {
+  identities: LinkedIdentity[]
+}
+
+export interface OrgSettings {
+  openSignup: boolean
+  requireTwoFactor: boolean
+  passwordLogin: 'everyone' | 'admins'
+  projectCreation: 'everyone' | 'permitted'
+  allowPublicProjects: boolean
+  sessionHours: number
+  defaultBranch: string
+  workspacesEnabled: boolean
+}
+
+export interface ProjectOverrides {
+  defaultBranch?: string | null
+  workspacesEnabled?: boolean | null
+  requireTwoFactor?: boolean | null
+}
+
+export interface EffectiveProjectSettings {
+  defaultBranch: string
+  workspacesEnabled: boolean
+  requireTwoFactor: boolean
+  projectCreation: string
+  allowPublicProjects: boolean
+}
+
+export interface ProjectSettingsView {
+  overrides: ProjectOverrides
+  effective: EffectiveProjectSettings
+}
+
+export type SsoKind = 'oidc' | 'oauth2' | 'saml' | 'ldap'
+
+export interface PublicSsoProvider {
+  slug: string
+  name: string
+  kind: SsoKind
+}
+
+export interface SsoProvider {
+  id: number
+  slug: string
+  name: string
+  kind: SsoKind
+  config: Record<string, unknown>
+  hasSecret: boolean
+  enabled: boolean
+  createdAt: number
+  redirectUri: string
+  acsUrl: string
+  spEntityId: string
+}
+
+export interface SsoProviderInput {
+  slug: string
+  name: string
+  kind: SsoKind
+  config: Record<string, unknown>
+  secret?: string
+  enabled: boolean
+}
+
+export interface AuditEvent {
+  id: number
+  at: number
+  actorId: number | null
+  actor: string
+  action: string
+  target: string
+  projectId: number | null
+  project: string | null
+  ip: string
+  status: number
+  details: Record<string, unknown>
+  prevHash: string
+  hash: string
+}
+
+export interface AuditVerification {
+  events: number
+  intact: boolean
+  firstBroken: number | null
+  lastHash: string
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message)
   }
@@ -569,7 +756,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   })
   if (res.status === 204) return undefined as T
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText)
+  if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText, data.code)
   return data as T
 }
 
@@ -587,9 +774,112 @@ export const api = {
   setup: () => request<{ needsFirstUser: boolean; signupOpen: boolean }>('GET', '/setup'),
   signup: (username: string, email: string, password: string) =>
     request<User>('POST', '/auth/signup', { username, email, password }),
-  login: (login: string, password: string) => request<User>('POST', '/auth/login', { login, password }),
+  login: (login: string, password: string) => request<LoginResult>('POST', '/auth/login', { login, password }),
+  loginSecondFactor: (ticket: string, code: string) =>
+    request<User>('POST', '/auth/login/two-factor', { ticket, code }),
   logout: () => request<void>('POST', '/auth/logout'),
   me: () => request<User>('GET', '/user'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<void>('PUT', '/user/password', { currentPassword, newPassword }),
+  sessions: () => request<SessionInfo[]>('GET', '/user/sessions'),
+  endSession: (id: string) => request<void>('DELETE', `/user/sessions/${enc(id)}`),
+  endOtherSessions: () => request<void>('DELETE', '/user/sessions/others'),
+  twoFactorStatus: () => request<TwoFactorStatus>('GET', '/user/two-factor'),
+  twoFactorSetup: () => request<TwoFactorSetup>('POST', '/user/two-factor/setup'),
+  twoFactorEnable: (code: string) => request<{ recoveryCodes: string[] }>('POST', '/user/two-factor/enable', { code }),
+  twoFactorDisable: (code: string) => request<void>('POST', '/user/two-factor/disable', { code }),
+  twoFactorRecoveryCodes: (code: string) =>
+    request<{ recoveryCodes: string[] }>('POST', '/user/two-factor/recovery-codes', { code }),
+  identities: () => request<LinkedIdentity[]>('GET', '/user/identities'),
+  unlinkIdentity: (provider: string) => request<void>('DELETE', `/user/identities/${enc(provider)}`),
+  myAccess: () => request<MyAccess>('GET', '/user/access'),
+  searchUsers: (q?: string) => request<{ id: number; username: string }[]>('GET', `/users${query({ q })}`),
+  publicSsoProviders: () =>
+    request<{ providers: PublicSsoProvider[]; settings: { passwordLogin: 'everyone' | 'admins' } }>('GET', '/sso/providers'),
+
+  permissions: () => request<PermissionInfo[]>('GET', '/permissions'),
+  roles: () => request<RoleDef[]>('GET', '/roles'),
+  createRole: (r: { name: string; description: string; permissions: string[] }) =>
+    request<RoleDef>('POST', '/admin/roles', r),
+  updateRole: (id: number, r: { name: string; description: string; permissions: string[] }) =>
+    request<RoleDef>('PUT', `/admin/roles/${id}`, r),
+  deleteRole: (id: number) => request<void>('DELETE', `/admin/roles/${id}`),
+
+  groups: () => request<Group[]>('GET', '/groups'),
+  groupMembers: (id: number) => request<GroupMember[]>('GET', `/groups/${id}/members`),
+  createGroup: (g: { name: string; description: string; provider?: string | null }) =>
+    request<Group>('POST', '/admin/groups', g),
+  updateGroup: (id: number, g: { name: string; description: string; provider?: string | null }) =>
+    request<Group>('PUT', `/admin/groups/${id}`, g),
+  deleteGroup: (id: number) => request<void>('DELETE', `/admin/groups/${id}`),
+  addGroupMember: (id: number, username: string) =>
+    request<void>('PUT', `/admin/groups/${id}/members/${enc(username)}`, {}),
+  removeGroupMember: (id: number, username: string) =>
+    request<void>('DELETE', `/admin/groups/${id}/members/${enc(username)}`),
+
+  resourceGroups: () => request<ResourceGroup[]>('GET', '/admin/resource-groups'),
+  createResourceGroup: (rg: { name: string; description: string; projects: string[] }) =>
+    request<ResourceGroup>('POST', '/admin/resource-groups', rg),
+  updateResourceGroup: (id: number, rg: { name: string; description: string; projects: string[] }) =>
+    request<ResourceGroup>('PUT', `/admin/resource-groups/${id}`, rg),
+  deleteResourceGroup: (id: number) => request<void>('DELETE', `/admin/resource-groups/${id}`),
+  resourceGroupBindings: (id: number) => request<Binding[]>('GET', `/admin/resource-groups/${id}/access`),
+  addResourceGroupBinding: (id: number, b: BindingInput) =>
+    request<Binding>('POST', `/admin/resource-groups/${id}/access`, b),
+  removeResourceGroupBinding: (id: number, binding: number) =>
+    request<void>('DELETE', `/admin/resource-groups/${id}/access/${binding}`),
+
+  orgBindings: () => request<Binding[]>('GET', '/admin/access'),
+  addOrgBinding: (b: BindingInput) => request<Binding>('POST', '/admin/access', b),
+  removeOrgBinding: (id: number) => request<void>('DELETE', `/admin/access/${id}`),
+
+  adminUsers: () => request<User[]>('GET', '/admin/users'),
+  adminCreateUser: (u: { username: string; email: string; password: string }) =>
+    request<User>('POST', '/admin/users', u),
+  adminUpdateUser: (username: string, u: { isAdmin?: boolean; disabled?: boolean }) =>
+    request<User>('PATCH', `/admin/users/${enc(username)}`, u),
+  adminResetTwoFactor: (username: string) =>
+    request<void>('DELETE', `/admin/users/${enc(username)}/two-factor`),
+  adminUserAccess: (username: string) => request<UserAccessDetail>('GET', `/admin/users/${enc(username)}/access`),
+
+  orgSettings: () => request<OrgSettings>('GET', '/admin/settings'),
+  updateOrgSettings: (s: Partial<OrgSettings>) => request<OrgSettings>('PATCH', '/admin/settings', s),
+  ssoProviders: () => request<SsoProvider[]>('GET', '/admin/sso-providers'),
+  createSsoProvider: (p: SsoProviderInput) => request<SsoProvider>('POST', '/admin/sso-providers', p),
+  updateSsoProvider: (id: number, p: SsoProviderInput) => request<SsoProvider>('PUT', `/admin/sso-providers/${id}`, p),
+  deleteSsoProvider: (id: number) => request<void>('DELETE', `/admin/sso-providers/${id}`),
+
+  adminAudit: (f?: { actor?: string; action?: string; project?: string; limit?: number }) =>
+    request<AuditEvent[]>(
+      'GET',
+      `/admin/audit${query({ actor: f?.actor, action: f?.action, project: f?.project, limit: f?.limit ? String(f.limit) : undefined })}`,
+    ),
+  verifyAudit: () => request<AuditVerification>('GET', '/admin/audit/verify'),
+  auditExportUrl: (format: 'jsonl' | 'csv', f?: { actor?: string; action?: string; project?: string }) =>
+    `/api/v1/admin/audit/export${query({ format, actor: f?.actor, action: f?.action, project: f?.project })}`,
+
+  projectAccess: (slug: string) =>
+    request<{ bindings: Binding[]; inherited: Binding[] }>('GET', `/projects/${enc(slug)}/access`),
+  addProjectBinding: (slug: string, b: BindingInput) =>
+    request<Binding>('POST', `/projects/${enc(slug)}/access`, b),
+  removeProjectBinding: (slug: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(slug)}/access/${id}`),
+  repoAccess: (project: string, repo: string) =>
+    request<Binding[]>('GET', `${repoPath(project, repo)}/access`),
+  addRepoBinding: (project: string, repo: string, b: BindingInput) =>
+    request<Binding>('POST', `${repoPath(project, repo)}/access`, b),
+  removeRepoBinding: (project: string, repo: string, id: number) =>
+    request<void>('DELETE', `${repoPath(project, repo)}/access/${id}`),
+  projectSettings: (slug: string) => request<ProjectSettingsView>('GET', `/projects/${enc(slug)}/settings`),
+  updateProjectSettings: (slug: string, s: ProjectOverrides) =>
+    request<ProjectSettingsView>('PATCH', `/projects/${enc(slug)}/settings`, s),
+  editProject: (slug: string, p: { name?: string; description?: string; isPublic?: boolean }) =>
+    request<Project>('PATCH', `/projects/${enc(slug)}`, p),
+  projectAudit: (slug: string, f?: { actor?: string; action?: string; limit?: number }) =>
+    request<AuditEvent[]>(
+      'GET',
+      `/projects/${enc(slug)}/audit${query({ actor: f?.actor, action: f?.action, limit: f?.limit ? String(f.limit) : undefined })}`,
+    ),
 
   tokens: () => request<ApiToken[]>('GET', '/user/tokens'),
   createToken: (name: string) => request<ApiToken & { token: string }>('POST', '/user/tokens', { name }),

@@ -89,7 +89,7 @@ function eventLabel(r: Run) {
 
 function useCanWrite(project: string) {
   const p = useQuery({ queryKey: ['project', project], queryFn: () => api.project(project) })
-  return p.data?.role === 'writer' || p.data?.role === 'admin'
+  return p.data?.permissions.includes('pipelines.run') ?? false
 }
 
 export function RunList({ repo }: { repo: Repo }) {

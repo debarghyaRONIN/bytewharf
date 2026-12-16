@@ -43,7 +43,7 @@ export function BranchRules({ repo }: { repo: Repo }) {
     queryFn: () => api.branchRules(repo.project, repo.slug),
   })
   const [adding, setAdding] = useState(false)
-  const canEdit = project.data?.role === 'admin'
+  const canEdit = project.data?.permissions.includes('repos.manage') ?? false
 
   return (
     <PageState query={rules}>

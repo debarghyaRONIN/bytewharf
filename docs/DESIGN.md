@@ -49,8 +49,9 @@ platform's source code, and it uses only permissively licensed third-party compo
 | 8. Code review and events | Merge queue, commit signature verification, code owners, outgoing webhooks, inbound pipeline triggers, event-driven pipeline filters | A queued pull request is tested as merged and lands; a webhook receives signed events; a URL starts a pipeline |
 | 9. Pipeline model | Jobs with needs, parallel and matrix jobs, conditions, retries, approvals, templates and includes, chained pipelines, generated jobs, cron schedules | A run fans out into parallel jobs, waits for an approval, starts another repository's pipeline and retries what failed |
 | 10. Build execution | Runner labels, pausing and queue reports, ephemeral runners, per-job CPU and memory, artifacts passed between jobs, keyed caches, JUnit test reports with history and flakiness, parallel test shards, debug reruns, notifications, a pipeline editor | A build uploads an artifact and a cache, parallel test jobs get the artifact, failures show in the run's Tests tab and notify the pusher |
+| 11. Identity and access | Custom roles, user groups, resource groups, org/project/repo role bindings, OIDC/OAuth2/SAML/LDAP SSO, TOTP two-factor authentication, organization & project settings, hash-chained audit trail | Teams sign in with SSO and 2FA, hold custom roles across scopes, and every change is recorded in a verifiable audit log |
 
-Phases 1-10 are done. Phases 11-36 grow Bytewharf into a full delivery suite; they are listed in
+Phases 1-11 are done. Phases 12-36 grow Bytewharf into a full delivery suite; they are listed in
 [ROADMAP.md](ROADMAP.md) with every capability each one covers. Phase 2 shipped merge commit, squash and fast-forward; rebase merges and
 branch protection followed in phase 6. Phase 5 runs one admin-chosen image for every workspace;
 `devcontainer.json` support is deferred.
@@ -353,3 +354,30 @@ workspace traffic. Workspaces run code-server (MIT) as a separate image, not par
   `merge_queue`, `webhook`; all by default) says which events start it.
 - **Not yet:** organisation-wide webhooks, batching several queue entries into one run, and
   X.509 signatures.
+
+## Identity and access (phase 11)
+
+- **RBAC and scopes:** Permissions (`crate::access::Perm`) cover project actions and organization
+  administration (`org.*`). Roles are the three built-ins (`reader`, `writer`, `admin`) plus
+  custom roles stored as permission sets. Role bindings (`role_bindings`) assign a role to a user
+  or group at one of four scopes: `org`, `resource_group`, `project`, or `repo`. A user's
+  effective permissions in a project or repository are the union of every matching binding.
+- **Groups and resource groups:** Groups hold users (managed manually or synced from an SSO
+  provider's group claims on sign-in). Resource groups bundle projects so a single binding reaches
+  all of them. Safety checks prevent removing the last enabled site admin or the last manager of a
+  project that has project-level managers.
+- **SSO and directory auth:** OpenID Connect (PKCE + ID token/userinfo), OAuth 2.0, SAML 2.0
+  (HTTP-POST AuthnRequest + XML Signature verification via `sso::xml`), and LDAP (`ldap3` bind +
+  search + group lookup). Provider client secrets and bind passwords are encrypted with
+  `SecretBox`. Account rules control auto-creation, allowed email domains, email linking, and
+  group sync.
+- **Two-factor authentication:** TOTP (`crate::totp`, SHA-1, 6 digits, 30 s step with ±1 skew and
+  replay protection via `totp_last_step`) with encrypted secrets and 10 one-time recovery codes.
+  Organizations and individual projects can require 2FA (`require_two_factor`), gating API/Git
+  access until enrolled.
+- **Settings and audit trail:** Organization settings (`settings` table, cached in `SettingsCache`)
+  and project overrides (`project_settings`) control sign-up, password login policy, project
+  creation, public projects, session lifetime, default branch, workspaces, and 2FA enforcement.
+  Mutating API requests and sign-in events are recorded in `audit_events` with SQLite triggers
+  forbidding `UPDATE`/`DELETE` and a SHA-256 hash chain verifiable via `/admin/audit/verify` and
+  exportable as CSV or JSON Lines.

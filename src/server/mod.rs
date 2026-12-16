@@ -677,8 +677,12 @@ fn signed_out_route(path: &str) -> bool {
 async fn require_json_for_writes(req: Request, next: Next) -> Response {
     // Identity providers post SAML responses as forms, from their own site; the response is
     // checked by its signature and the pending sign-in it answers, not by a cookie.
-    let path = req.uri().path();
-    let saml_post = path.starts_with("/api/v1/sso/") && path.ends_with("/acs");
+    let path = req
+        .uri()
+        .path()
+        .strip_prefix("/api/v1")
+        .unwrap_or(req.uri().path());
+    let saml_post = path.starts_with("/sso/") && path.ends_with("/acs");
     let safe = saml_post || matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS");
     let json = req
         .headers()
@@ -712,13 +716,17 @@ async fn require_two_factor(State(state): State<AppState>, req: Request, next: N
         .and_then(|u| u.0.as_ref())
         .is_some_and(|u| !u.two_factor);
     if needs && state.settings.get().await.require_two_factor {
-        let path = req.uri().path();
-        let allowed = path == "/api/v1/user"
-            || path.starts_with("/api/v1/user/two-factor")
-            || path.starts_with("/api/v1/auth/")
-            || path.starts_with("/api/v1/sso/")
-            || path.starts_with("/api/v1/runner/")
-            || path == "/api/v1/setup";
+        let path = req
+            .uri()
+            .path()
+            .strip_prefix("/api/v1")
+            .unwrap_or(req.uri().path());
+        let allowed = path == "/user"
+            || path.starts_with("/user/two-factor")
+            || path.starts_with("/auth/")
+            || path.starts_with("/sso/")
+            || path.starts_with("/runner/")
+            || path == "/setup";
         if !allowed {
             return (
                 StatusCode::FORBIDDEN,

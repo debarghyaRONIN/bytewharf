@@ -4,6 +4,7 @@ import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-rou
 
 import { api, ApiError } from './api'
 import { Layout } from './components/Layout'
+import { AdminPage } from './pages/AdminPage'
 import { LoginPage } from './pages/LoginPage'
 import { ProjectPage } from './pages/ProjectPage'
 import { ProjectsPage } from './pages/ProjectsPage'
@@ -28,8 +29,13 @@ export function useCurrentUser() {
 export function App() {
   const me = useCurrentUser()
   const location = useLocation()
+  const twoFactor = useQuery({
+    queryKey: ['two-factor'],
+    queryFn: api.twoFactorStatus,
+    enabled: Boolean(me.data),
+  })
 
-  if (me.isPending) {
+  if (me.isPending || (me.data && twoFactor.isPending)) {
     return (
       <Center h="100vh">
         <Loader />
@@ -49,12 +55,26 @@ export function App() {
     )
   }
 
+  const twoFactorBlocked = Boolean(twoFactor.data?.required && !me.data.twoFactor)
+
+  if (twoFactorBlocked) {
+    return (
+      <Layout user={me.data} twoFactorBlocked>
+        <Routes>
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/settings" replace />} />
+        </Routes>
+      </Layout>
+    )
+  }
+
   return (
     <Layout user={me.data}>
       <Routes>
         <Route path="/" element={<ProjectsPage />} />
         <Route path="/login" element={<AfterLogin />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/admin" element={<AdminPage />} />
         <Route path="/workspaces" element={<WorkspacesPage />} />
         <Route path="/:project" element={<ProjectPage />} />
         <Route path="/:project/:repo/*" element={<RepoPage />} />

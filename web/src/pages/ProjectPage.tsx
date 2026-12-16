@@ -1,17 +1,16 @@
 import {
-  Checkbox,
-  ActionIcon,
   Alert,
   Anchor,
   Badge,
   Breadcrumbs,
   Button,
   Card,
+  Checkbox,
   Group,
   Modal,
   Select,
   Stack,
-  Table,
+  Switch,
   Tabs,
   Text,
   Textarea,
@@ -20,12 +19,14 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
-import { IconBook2, IconBox, IconGitBranch, IconKey, IconPlus, IconTrash, IconUsers, IconWebhook } from '@tabler/icons-react'
+import { IconBook2, IconBox, IconFileSearch, IconGitBranch, IconKey, IconPlus, IconSettings, IconUsers, IconWebhook } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 
-import { api, type ProjectWithRole, type RemoteInput, type Role } from '../api'
+import { api, type ProjectSettingsView, type ProjectWithRole, type RemoteInput } from '../api'
+import { AccessBindings } from '../components/AccessBindings'
+import { AuditLogPanel } from '../components/AuditLogPanel'
 import { PageState } from '../components/PageState'
 import { WebhooksPanel } from './Automation'
 import { SecretsPanel } from './CiSettings'
@@ -38,67 +39,98 @@ export function ProjectPage() {
 
   return (
     <PageState query={project}>
-      {(p) => (
-        <Stack>
-          <Breadcrumbs>
-            <Anchor component={Link} to="/">
-              Projects
-            </Anchor>
-            <Text>{p.slug}</Text>
-          </Breadcrumbs>
-          <Group justify="space-between" align="flex-start">
-            <div>
-              <Title order={2}>{p.name}</Title>
-              {p.description && <Text c="dimmed">{p.description}</Text>}
-            </div>
-            <Badge variant="light" size="lg">
-              Your role: {p.role}
-            </Badge>
-          </Group>
-          <Tabs defaultValue="repos" keepMounted={false}>
-            <Tabs.List>
-              <Tabs.Tab value="repos" leftSection={<IconBook2 size={16} />}>
-                Repositories
-              </Tabs.Tab>
-              <Tabs.Tab value="images" leftSection={<IconBox size={16} />}>
-                Images
-              </Tabs.Tab>
-              <Tabs.Tab value="members" leftSection={<IconUsers size={16} />}>
-                Members
-              </Tabs.Tab>
-              {p.role === 'admin' && (
-                <Tabs.Tab value="secrets" leftSection={<IconKey size={16} />}>
-                  Secrets
+      {(p) => {
+        const has = (perm: string) => p.permissions.includes(perm)
+        return (
+          <Stack>
+            <Breadcrumbs>
+              <Anchor component={Link} to="/">
+                Projects
+              </Anchor>
+              <Text>{p.slug}</Text>
+            </Breadcrumbs>
+            <Group justify="space-between" align="flex-start">
+              <div>
+                <Title order={2}>{p.name}</Title>
+                {p.description && <Text c="dimmed">{p.description}</Text>}
+              </div>
+              <Badge variant="light" size="lg">
+                {p.limited ? 'Repository access' : `Your role: ${p.role}`}
+              </Badge>
+            </Group>
+            <Tabs defaultValue="repos" keepMounted={false}>
+              <Tabs.List>
+                <Tabs.Tab value="repos" leftSection={<IconBook2 size={16} />}>
+                  Repositories
                 </Tabs.Tab>
-              )}
-              {p.role === 'admin' && (
-                <Tabs.Tab value="webhooks" leftSection={<IconWebhook size={16} />}>
-                  Webhooks
-                </Tabs.Tab>
-              )}
-            </Tabs.List>
-            <Tabs.Panel value="repos" pt="md">
-              <RepoList project={p} />
-            </Tabs.Panel>
-            <Tabs.Panel value="images" pt="md">
-              <ImagesPanel project={p} />
-            </Tabs.Panel>
-            <Tabs.Panel value="members" pt="md">
-              <MemberList project={p} />
-            </Tabs.Panel>
-            {p.role === 'admin' && (
-              <Tabs.Panel value="secrets" pt="md">
-                <SecretsPanel project={p.slug} />
+                {!p.limited && (
+                  <Tabs.Tab value="images" leftSection={<IconBox size={16} />}>
+                    Images
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="members" leftSection={<IconUsers size={16} />}>
+                    Access
+                  </Tabs.Tab>
+                )}
+                {has('secrets.manage') && (
+                  <Tabs.Tab value="secrets" leftSection={<IconKey size={16} />}>
+                    Secrets
+                  </Tabs.Tab>
+                )}
+                {has('webhooks.manage') && (
+                  <Tabs.Tab value="webhooks" leftSection={<IconWebhook size={16} />}>
+                    Webhooks
+                  </Tabs.Tab>
+                )}
+                {has('audit.read') && (
+                  <Tabs.Tab value="audit" leftSection={<IconFileSearch size={16} />}>
+                    Audit log
+                  </Tabs.Tab>
+                )}
+                {has('project.manage') && (
+                  <Tabs.Tab value="settings" leftSection={<IconSettings size={16} />}>
+                    Settings
+                  </Tabs.Tab>
+                )}
+              </Tabs.List>
+              <Tabs.Panel value="repos" pt="md">
+                <RepoList project={p} />
               </Tabs.Panel>
-            )}
-            {p.role === 'admin' && (
-              <Tabs.Panel value="webhooks" pt="md">
-                <WebhooksPanel project={p} />
-              </Tabs.Panel>
-            )}
-          </Tabs>
-        </Stack>
-      )}
+              {!p.limited && (
+                <Tabs.Panel value="images" pt="md">
+                  <ImagesPanel project={p} />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="members" pt="md">
+                  <ProjectAccessPanel project={p} />
+                </Tabs.Panel>
+              )}
+              {has('secrets.manage') && (
+                <Tabs.Panel value="secrets" pt="md">
+                  <SecretsPanel project={p.slug} />
+                </Tabs.Panel>
+              )}
+              {has('webhooks.manage') && (
+                <Tabs.Panel value="webhooks" pt="md">
+                  <WebhooksPanel project={p} />
+                </Tabs.Panel>
+              )}
+              {has('audit.read') && (
+                <Tabs.Panel value="audit" pt="md">
+                  <AuditLogPanel project={p.slug} />
+                </Tabs.Panel>
+              )}
+              {has('project.manage') && (
+                <Tabs.Panel value="settings" pt="md">
+                  <ProjectSettingsPanel project={p} />
+                </Tabs.Panel>
+              )}
+            </Tabs>
+          </Stack>
+        )
+      }}
     </PageState>
   )
 }
@@ -106,11 +138,11 @@ export function ProjectPage() {
 function RepoList({ project }: { project: ProjectWithRole }) {
   const repos = useQuery({ queryKey: ['repos', project.slug], queryFn: () => api.repos(project.slug) })
   const [opened, { open, close }] = useDisclosure(false)
-  const isAdmin = project.role === 'admin'
+  const canCreate = project.permissions.includes('repos.manage')
 
   return (
     <Stack>
-      {isAdmin && (
+      {canCreate && (
         <Group justify="flex-end">
           <Button leftSection={<IconPlus size={16} />} onClick={open}>
             New repository
@@ -122,7 +154,7 @@ function RepoList({ project }: { project: ProjectWithRole }) {
           list.length === 0 ? (
             <Card withBorder p="xl">
               <Text c="dimmed" ta="center">
-                No repositories yet.{isAdmin ? ' Create one to push code to.' : ''}
+                No repositories yet.{canCreate ? ' Create one to push code to.' : ''}
               </Text>
             </Card>
           ) : (
@@ -164,7 +196,7 @@ function RepoList({ project }: { project: ProjectWithRole }) {
 function CreateRepoForm({ project, onDone }: { project: string; onDone: () => void }) {
   const [slug, setSlug] = useState('')
   const [description, setDescription] = useState('')
-  const [defaultBranch, setDefaultBranch] = useState('main')
+  const [defaultBranch, setDefaultBranch] = useState('')
   const [importing, setImporting] = useState(false)
   const [source, setSource] = useState<RemoteInput>({ url: '', mirror: false, intervalMinutes: 60 })
   const queryClient = useQueryClient()
@@ -206,7 +238,12 @@ function CreateRepoForm({ project, onDone }: { project: string; onDone: () => vo
             />
           </>
         ) : (
-          <TextInput label="Default branch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.currentTarget.value)} required />
+          <TextInput
+            label="Default branch"
+            placeholder="Project default"
+            value={defaultBranch}
+            onChange={(e) => setDefaultBranch(e.currentTarget.value)}
+          />
         )}
         <Group justify="flex-end">
           <Button type="submit" loading={create.isPending}>
@@ -218,94 +255,115 @@ function CreateRepoForm({ project, onDone }: { project: string; onDone: () => vo
   )
 }
 
-const roles: Role[] = ['reader', 'writer', 'admin']
+function ProjectAccessPanel({ project }: { project: ProjectWithRole }) {
+  const access = useQuery({ queryKey: ['project-access', project.slug], queryFn: () => api.projectAccess(project.slug) })
+  const canManage = project.permissions.includes('project.manage')
 
-function MemberList({ project }: { project: ProjectWithRole }) {
-  const members = useQuery({ queryKey: ['members', project.slug], queryFn: () => api.members(project.slug) })
-  const queryClient = useQueryClient()
-  const isAdmin = project.role === 'admin'
-  const [username, setUsername] = useState('')
-  const [role, setRole] = useState<Role>('writer')
+  return (
+    <PageState query={access}>
+      {(view) => (
+        <AccessBindings
+          queryKey={['project-access', project.slug]}
+          bindings={view.bindings}
+          inherited={view.inherited}
+          canManage={canManage}
+          onAdd={(b) => api.addProjectBinding(project.slug, b)}
+          onRemove={(id) => api.removeProjectBinding(project.slug, id)}
+        />
+      )}
+    </PageState>
+  )
+}
 
-  const onError = (err: Error) => notifications.show({ color: 'red', message: err.message })
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['members', project.slug] })
+function ProjectSettingsPanel({ project }: { project: ProjectWithRole }) {
+  const settings = useQuery({ queryKey: ['project-settings', project.slug], queryFn: () => api.projectSettings(project.slug) })
+  return (
+    <PageState query={settings}>
+      {(view) => <ProjectSettingsForm project={project} view={view} />}
+    </PageState>
+  )
+}
 
-  const setMember = useMutation({
-    mutationFn: (v: { username: string; role: Role }) => api.setMember(project.slug, v.username, v.role),
-    onSuccess: () => {
-      setUsername('')
-      refresh()
+function ProjectSettingsForm({ project, view }: { project: ProjectWithRole; view: ProjectSettingsView }) {
+  const qc = useQueryClient()
+  const [name, setName] = useState(project.name)
+  const [description, setDescription] = useState(project.description)
+  const [isPublic, setIsPublic] = useState(project.isPublic)
+  const [defaultBranch, setDefaultBranch] = useState(view.overrides.defaultBranch ?? '')
+  const [workspaces, setWorkspaces] = useState(
+    view.overrides.workspacesEnabled === undefined || view.overrides.workspacesEnabled === null
+      ? 'inherit'
+      : view.overrides.workspacesEnabled
+        ? 'on'
+        : 'off',
+  )
+  const [requireTwoFactor, setRequireTwoFactor] = useState(Boolean(view.overrides.requireTwoFactor))
+
+  const save = useMutation({
+    mutationFn: async () => {
+      await api.editProject(project.slug, { name, description, isPublic })
+      await api.updateProjectSettings(project.slug, {
+        defaultBranch: defaultBranch.trim() || null,
+        workspacesEnabled: workspaces === 'inherit' ? null : workspaces === 'on',
+        requireTwoFactor: requireTwoFactor ? true : null,
+      })
     },
-    onError,
-  })
-  const remove = useMutation({
-    mutationFn: (name: string) => api.removeMember(project.slug, name),
-    onSuccess: refresh,
-    onError,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['project', project.slug] })
+      qc.invalidateQueries({ queryKey: ['project-settings', project.slug] })
+      notifications.show({ color: 'teal', message: 'Project settings saved' })
+    },
   })
 
   return (
-    <Stack>
-      {isAdmin && (
-        <Card withBorder>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              setMember.mutate({ username: username.trim(), role })
-            }}
-          >
-            <Group align="flex-end">
-              <TextInput label="Add a member" placeholder="username" value={username} onChange={(e) => setUsername(e.currentTarget.value)} required style={{ flex: 1 }} />
-              <Select label="Role" data={roles} value={role} onChange={(v) => v && setRole(v as Role)} allowDeselect={false} w={140} />
-              <Button type="submit" loading={setMember.isPending}>
-                Add
-              </Button>
-            </Group>
-          </form>
-        </Card>
-      )}
-      <PageState query={members}>
-        {(list) => (
-          <Card withBorder p={0}>
-            <Table verticalSpacing="sm" horizontalSpacing="lg">
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>User</Table.Th>
-                  <Table.Th w={180}>Role</Table.Th>
-                  {isAdmin && <Table.Th w={60} />}
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {list.map((m) => (
-                  <Table.Tr key={m.userId}>
-                    <Table.Td>{m.username}</Table.Td>
-                    <Table.Td>
-                      {isAdmin ? (
-                        <Select
-                          size="xs"
-                          data={roles}
-                          value={m.role}
-                          allowDeselect={false}
-                          onChange={(v) => v && v !== m.role && setMember.mutate({ username: m.username, role: v as Role })}
-                        />
-                      ) : (
-                        <Badge variant="light">{m.role}</Badge>
-                      )}
-                    </Table.Td>
-                    {isAdmin && (
-                      <Table.Td>
-                        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(m.username)} aria-label={`Remove ${m.username}`}>
-                          <IconTrash size={16} />
-                        </ActionIcon>
-                      </Table.Td>
-                    )}
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Card>
-        )}
-      </PageState>
-    </Stack>
+    <Card withBorder maw={640}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          save.mutate()
+        }}
+      >
+        <Stack>
+          {save.error && <Alert color="red">{save.error.message}</Alert>}
+          <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} required />
+          <Textarea label="Description" value={description} onChange={(e) => setDescription(e.currentTarget.value)} autosize minRows={2} />
+          <Switch
+            label="Public project"
+            description="Anyone, signed in or not, can read this project's code"
+            checked={isPublic}
+            disabled={!project.isPublic && !view.effective.allowPublicProjects}
+            onChange={(e) => setIsPublic(e.currentTarget.checked)}
+          />
+          <TextInput
+            label="Default branch override"
+            placeholder={`Organization default (${view.effective.defaultBranch})`}
+            value={defaultBranch}
+            onChange={(e) => setDefaultBranch(e.currentTarget.value)}
+          />
+          <Select
+            label="Workspaces"
+            data={[
+              { value: 'inherit', label: `Use organization default` },
+              { value: 'on', label: 'Enabled' },
+              { value: 'off', label: 'Disabled' },
+            ]}
+            value={workspaces}
+            onChange={(v) => v && setWorkspaces(v)}
+            allowDeselect={false}
+          />
+          <Switch
+            label="Require two-factor authentication"
+            description="Everyone accessing this project must have two-factor authentication enabled"
+            checked={requireTwoFactor}
+            onChange={(e) => setRequireTwoFactor(e.currentTarget.checked)}
+          />
+          <Group justify="flex-end">
+            <Button type="submit" loading={save.isPending}>
+              Save settings
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Card>
   )
 }

@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 89 done, 5 partly done, 391 planned, of 485.
+Status: 105 done, 5 partly done, 375 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -26,7 +26,7 @@ against the real services needs accounts there.
 | 8 | Code review and events | 9, 11, 14, 16, 29, 445, 449 | done |
 | 9 | Pipeline model | 24, 25, 26, 30, 32, 33, 34, 35, 51, 54 | done |
 | 10 | Build execution | 22, 38, 39, 43, 44, 45, 46, 48, 49, 50, 55, 58, 59, 283, 289, 290, 291, 292, 294, 295 | done |
-| 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | planned |
+| 11 | Identity and access | 213, 214, 215, 216, 217, 219, 220, 221, 222, 223, 224, 225, 226, 227, 462, 463 | done |
 | 12 | Secrets and connectors | 202, 203, 205, 206, 207, 208, 209, 447 | planned |
 | 13 | Workspaces II | 149, 153, 160, 161, 162, 163, 166 | planned |
 | 14 | Platform operations | 18, 456, 457, 458, 459, 460, 461, 465, 467, 468, 469, 470, 471, 472 | planned |
@@ -306,21 +306,21 @@ against the real services needs accounts there.
 | 210 | Secret masking in logs | 3 | done |
 | 211 | API key management | 1 | done |
 | 212 | SSH key management | 7 | done |
-| 213 | Role-Based Access Control (RBAC) | 11 | planned (fixed roles (reader, writer, admin, site admin); custom roles in phase 11) |
-| 214 | Custom roles | 11 | planned |
-| 215 | Resource groups | 11 | planned |
-| 216 | User groups | 11 | planned |
-| 217 | Organization-level permissions | 11 | planned |
+| 213 | Role-Based Access Control (RBAC) | 11 | done |
+| 214 | Custom roles | 11 | done |
+| 215 | Resource groups | 11 | done |
+| 216 | User groups | 11 | done |
+| 217 | Organization-level permissions | 11 | done |
 | 218 | Project-level permissions | 1 | done |
-| 219 | Resource-level permissions | 11 | planned |
-| 220 | SSO | 11 | planned |
-| 221 | SAML authentication | 11 | planned |
-| 222 | OAuth authentication | 11 | planned |
-| 223 | OIDC authentication | 11 | planned |
-| 224 | LDAP integration | 11 | planned |
-| 225 | Two-factor authentication | 11 | planned |
-| 226 | Audit logging | 11 | planned |
-| 227 | Immutable audit trails | 11 | planned |
+| 219 | Resource-level permissions | 11 | done |
+| 220 | SSO | 11 | done |
+| 221 | SAML authentication | 11 | done |
+| 222 | OAuth authentication | 11 | done |
+| 223 | OIDC authentication | 11 | done |
+| 224 | LDAP integration | 11 | done |
+| 225 | Two-factor authentication | 11 | done |
+| 226 | Audit logging | 11 | done |
+| 227 | Immutable audit trails | 11 | done |
 | 228 | Session management | 1 | done |
 | 229 | API token management | 1 | done |
 
@@ -615,8 +615,8 @@ against the real services needs accounts there.
 | 459 | Usage metering | 14 | planned |
 | 460 | Concurrent execution limits | 14 | planned |
 | 461 | Resource isolation | 14 | planned |
-| 462 | Organization-level configuration | 11 | planned |
-| 463 | Project-level configuration | 11 | planned |
+| 462 | Organization-level configuration | 11 | done |
+| 463 | Project-level configuration | 11 | done |
 | 464 | Environment-level configuration | 15 | planned |
 | 465 | Enterprise administration | 14 | planned |
 | 466 | Compliance reporting | 36 | planned |

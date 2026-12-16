@@ -2717,7 +2717,7 @@ async fn ssh_git_access() {
     let err = git_ssh(&b, &bob_ssh, &["push", "-q", "origin", "main"])
         .await
         .unwrap_err();
-    assert!(err.contains("writer role"), "{err}");
+    assert!(err.contains("code.write"), "{err}");
 
     // Branch rules apply over SSH too.
     env.call(
@@ -4384,7 +4384,12 @@ async fn pipeline_model() {
     )
     .await;
     let run_path = "/api/v1/projects/proj/repos/app/runs/1";
-    let run = wait_for(&env, &alice, run_path, |r| r["jobs"].is_array()).await;
+    let run = wait_for(&env, &alice, run_path, |r| {
+        r["jobs"]
+            .as_array()
+            .is_some_and(|jobs| jobs.iter().any(|j| j["status"] == "queued"))
+    })
+    .await;
     let names: Vec<&str> = run["jobs"]
         .as_array()
         .unwrap_or_else(|| panic!("{run}"))

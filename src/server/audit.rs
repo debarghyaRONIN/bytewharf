@@ -86,13 +86,12 @@ pub(super) async fn record_login(
 /// Requests not recorded by the layer: runner traffic (recorded as pipeline activity
 /// elsewhere), sign-in endpoints (recorded explicitly, with outcomes), and housekeeping.
 fn skipped(path: &str) -> bool {
-    path.starts_with("/api/v1/runner/")
-        || path.starts_with("/api/v1/sso/")
+    let path = path.strip_prefix("/api/v1").unwrap_or(path);
+    path.starts_with("/runner/")
+        || path.starts_with("/sso/")
         || matches!(
             path,
-            "/api/v1/auth/login"
-                | "/api/v1/auth/login/two-factor"
-                | "/api/v1/user/notifications/read"
+            "/auth/login" | "/auth/login/two-factor" | "/user/notifications/read"
         )
         || path.ends_with("/pipeline/validate")
 }
