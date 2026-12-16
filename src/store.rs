@@ -24,6 +24,7 @@ mod pulls;
 mod registry;
 mod registry_ops;
 mod review;
+mod scanners;
 mod sources;
 mod supply_chain;
 mod targets;
@@ -45,6 +46,7 @@ pub use pulls::*;
 pub use registry::*;
 pub use registry_ops::*;
 pub use review::*;
+pub use scanners::*;
 pub use sources::*;
 pub use supply_chain::*;
 pub use targets::*;
@@ -179,6 +181,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0021_supply_chain",
         include_str!("../migrations/0021_supply_chain.sql"),
+    ),
+    (
+        "0022_security_scanning",
+        include_str!("../migrations/0022_security_scanning.sql"),
     ),
 ];
 

@@ -2352,6 +2352,54 @@ export const api = {
     request<ContainerRegistryIntegration>('POST', `/projects/${enc(project)}/container-registries/${id}/test`, {}),
   deleteProjectContainerRegistry: (project: string, id: number) =>
     request<void>('DELETE', `/projects/${enc(project)}/container-registries/${id}`),
+
+  // Security scanning & findings (Phase 22)
+  adminSecurityScanners: () => request<ScannerIntegration[]>('GET', '/admin/security/scanners'),
+  adminCreateSecurityScanner: (body: ScannerIntegrationInput) =>
+    request<ScannerIntegration>('POST', '/admin/security/scanners', body),
+  adminTestSecurityScanner: (id: number) =>
+    request<ScannerIntegration>('POST', `/admin/security/scanners/${id}/test`, {}),
+  adminDeleteSecurityScanner: (id: number) =>
+    request<void>('DELETE', `/admin/security/scanners/${id}`),
+  projectSecurityScanners: (project: string) =>
+    request<ScannerIntegration[]>('GET', `/projects/${enc(project)}/security/scanners`),
+  createProjectSecurityScanner: (project: string, body: ScannerIntegrationInput) =>
+    request<ScannerIntegration>('POST', `/projects/${enc(project)}/security/scanners`, body),
+  testProjectSecurityScanner: (project: string, id: number) =>
+    request<ScannerIntegration>('POST', `/projects/${enc(project)}/security/scanners/${id}/test`, {}),
+  deleteProjectSecurityScanner: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/security/scanners/${id}`),
+  securityPolicies: (project: string) =>
+    request<SecurityPolicy[]>('GET', `/projects/${enc(project)}/security/policies`),
+  createSecurityPolicy: (project: string, body: SecurityPolicyInput) =>
+    request<SecurityPolicy>('POST', `/projects/${enc(project)}/security/policies`, body),
+  deleteSecurityPolicy: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/security/policies/${id}`),
+  evaluateSecurityGate: (project: string) =>
+    request<SecurityGateEvaluation>('POST', `/projects/${enc(project)}/security/evaluate`, {}),
+  securityScans: (project: string) =>
+    request<SecurityScanRun[]>('GET', `/projects/${enc(project)}/security/scans`),
+  runSecurityScan: (project: string, body: RunSecurityScanInput) =>
+    request<SecurityScanRun>('POST', `/projects/${enc(project)}/security/scans`, body),
+  ingestSarif: (project: string, body: { scanner?: string; category?: string; branch?: string; sarif: unknown }) =>
+    request<SecurityScanRun>('POST', `/projects/${enc(project)}/security/ingest`, body),
+  securityFindings: (project: string, filter: { category?: string; severity?: string; status?: string }) =>
+    request<SecurityFinding[]>('GET', `/projects/${enc(project)}/security/findings${query(filter)}`),
+  updateSecurityFinding: (
+    project: string,
+    id: number,
+    body: { status?: string; priorityTier?: string; priorityScore?: number; resolutionNote?: string },
+  ) => request<SecurityFinding>('PATCH', `/projects/${enc(project)}/security/findings/${id}`, body),
+  remediateSecurityFinding: (project: string, id: number, body: { markResolved: boolean; resolutionNote?: string }) =>
+    request<SecurityRemediationResult>('POST', `/projects/${enc(project)}/security/findings/${id}/remediate`, body),
+  securityDashboard: (project: string) =>
+    request<SecurityDashboard>('GET', `/projects/${enc(project)}/security/dashboard`),
+  securityAudit: (project: string) =>
+    request<SecurityAuditEvent[]>('GET', `/projects/${enc(project)}/security/audit`),
+  complianceReports: (project: string) =>
+    request<SecurityComplianceReport[]>('GET', `/projects/${enc(project)}/security/compliance-reports`),
+  generateComplianceReport: (project: string, framework: string) =>
+    request<SecurityComplianceReport>('POST', `/projects/${enc(project)}/security/compliance-reports`, { framework }),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -2620,5 +2668,168 @@ export interface ArtifactAuditEvent {
   digest: string
   region: string
   details: Record<string, unknown>
+  createdAt: number
+}
+
+export interface ScannerIntegration {
+  id: number
+  projectId: number | null
+  slug: string
+  name: string
+  tool: 'builtin' | 'semgrep' | 'trivy' | 'grype' | 'gitleaks' | 'checkov' | 'kubescape' | 'sarif-webhook'
+  category: string
+  endpointUrl: string
+  username: string
+  hasCredentials: boolean
+  enabled: boolean
+  status: string
+  statusMessage: string
+  lastCheckedAt: number | null
+}
+
+export interface ScannerIntegrationInput {
+  name: string
+  tool: string
+  category: string
+  endpointUrl?: string
+  username?: string
+  token?: string
+}
+
+export interface SecurityPolicy {
+  id: number
+  name: string
+  enabled: boolean
+  maxCritical: number
+  maxHigh: number
+  maxMedium: number
+  blockSecrets: boolean
+  deniedLicenses: string[]
+  enforceOnPr: boolean
+  enforceOnCd: boolean
+}
+
+export interface SecurityPolicyInput {
+  name: string
+  maxCritical: number
+  maxHigh: number
+  maxMedium: number
+  blockSecrets: boolean
+  deniedLicenses: string[]
+  enforceOnPr: boolean
+  enforceOnCd: boolean
+}
+
+export interface SecurityGateEvaluation {
+  passed: boolean
+  openCritical: number
+  openHigh: number
+  openMedium: number
+  openSecrets: number
+  violations: { policyId: number; policyName: string; reason: string }[]
+}
+
+export interface SecurityScanRun {
+  id: number
+  repoId: number | null
+  commitSha: string
+  branch: string
+  imageRef: string
+  scanners: string[]
+  triggerSource: string
+  status: 'passed' | 'blocked' | 'failed'
+  totalFindings: number
+  newFindings: number
+  deduplicatedCount: number
+  criticalCount: number
+  highCount: number
+  mediumCount: number
+  lowCount: number
+  riskScore: number
+  policyPassed: boolean
+  startedAt: number
+}
+
+export interface RunSecurityScanInput {
+  repoId?: number
+  gitRef?: string
+  branch?: string
+  imageRef?: string
+  scanners?: string[]
+}
+
+export interface SecurityFinding {
+  id: number
+  category: 'sast' | 'sca' | 'container' | 'iac' | 'kubernetes' | 'secret' | 'license'
+  scanner: string
+  ruleId: string
+  cweOrCve: string
+  title: string
+  description: string
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info'
+  priorityScore: number
+  priorityTier: 'P0' | 'P1' | 'P2' | 'P3'
+  filePath: string
+  startLine: number
+  snippet: string
+  componentName: string
+  componentVersion: string
+  licenseId: string
+  fixedVersion: string
+  remediationSummary: string
+  remediationPatch: string
+  status: 'open' | 'in_progress' | 'resolved' | 'suppressed' | 'false_positive'
+  resolutionNote: string
+  firstSeenAt: number
+  lastSeenAt: number
+}
+
+export interface SecurityRemediationResult {
+  finding: SecurityFinding
+  remediationSteps: string[]
+  patch: string
+}
+
+export interface SecurityDashboard {
+  totalOpen: number
+  totalResolved: number
+  totalSuppressed: number
+  overallRiskScore: number
+  mttrHours: number
+  gatePassing: boolean
+  bySeverity: Record<string, number>
+  byCategory: Record<string, number>
+  byPriorityTier: Record<string, number>
+  topRiskyFiles: { filePath: string; openCount: number; riskWeight: number }[]
+  recentScans: SecurityScanRun[]
+  activePolicies: number
+}
+
+export interface SecurityAuditEvent {
+  id: number
+  actorUsername: string
+  action: string
+  targetType: string
+  targetId: string
+  details: Record<string, unknown>
+  createdAt: number
+}
+
+export interface SecurityComplianceReport {
+  id: number
+  framework: 'soc2' | 'iso27001' | 'owasp-top10' | 'nist-800-53' | 'pci-dss'
+  overallStatus: 'compliant' | 'partial' | 'non_compliant'
+  passRate: number
+  controlsPassed: number
+  controlsTotal: number
+  report: {
+    controls?: {
+      controlId: string
+      title: string
+      status: string
+      openFindingsCount: number
+      evidence: string
+    }[]
+  }
   createdAt: number
 }

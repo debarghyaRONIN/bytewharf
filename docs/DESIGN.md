@@ -604,6 +604,38 @@ attestations, SLSA provenance, and verification policies:
   for pipeline runs and artifacts, and `POST /projects/{project}/supply-chain/verify` evaluates
   attestation signatures, provenance presence, and severity thresholds (`failOn`).
 
+## Security scanning and findings (phase 22)
+
+`src/scanners.rs`, `src/server/scanners.rs`, `src/store/scanners.rs`, migration `0022`. Implements
+STO-style multi-scanner orchestration, policy gates, finding prioritization/remediation, dashboards,
+compliance reporting, and external scanner integrations:
+
+- **Built-in multi-scanner suite & SARIF 2.1 ingestion:**
+  - **SAST (`scan_sast`):** Multi-language static checks for SQL injection (CWE-89), shell command
+    injection (CWE-78), DOM XSS sinks (CWE-79), disabled TLS verification (CWE-295), weak crypto
+    hashes (CWE-327), unsafe deserialization (CWE-502), and dynamic `eval()`.
+  - **SCA & Dependency scanning:** Runs `supply_chain` lockfile extraction directly against OSV
+    advisories (`advisory_matches`) with upgrade version suggestions.
+  - **Container scanning:** Inspects `Dockerfile`/`Containerfile` security (root user, `:latest` tag,
+    baked `ENV`/`ARG` secrets, unverified `curl | sh`, missing `HEALTHCHECK`) and image SBOM CVEs.
+  - **IaC & Kubernetes scanning:** Checks Terraform, Docker Compose, CloudFormation, and Kubernetes
+    YAML manifests for `0.0.0.0/0` ingress, unencrypted storage, IAM wildcards, `privileged: true`,
+    `hostNetwork`/`hostPID`/`hostPath`, dangerous Linux capabilities, and missing resource limits.
+  - **Secret leak detection (`scan_secrets`):** Detects AWS keys, GitHub/Stripe/Slack/Bytewharf
+    tokens, PEM private keys, and hardcoded credentials with mandatory masking (`****`).
+  - **License compliance:** Checks dependency SPDX licenses against policy deny-lists.
+  - **SARIF v2.1.0 (`ingest_sarif`, `export_sarif`):** Normalizes external Semgrep/Trivy/Gitleaks
+    results into `security_findings` and exports open project findings as SARIF.
+- **STO Orchestration, Deduplication, Prioritization & Remediation:** Runs compute unique SHA-256
+  fingerprints (`deduplicated_count`), score priority `0..100` (`P0`–`P3` SLA tiers), evaluate
+  `security_policies` (`maxCritical`, `maxHigh`, `maxMedium`, `blockSecrets`, `deniedLicenses`),
+  and support triage (`open`, `in_progress`, `resolved`, `suppressed`, `false_positive`) plus
+  automated remediation step/patch generation (`POST …/findings/{id}/remediate`).
+- **Dashboards, Audit Trails & Compliance (`security_compliance_reports`):** Aggregates severity,
+  category, priority, top risky files, risk score, and MTTR; records `security_audit_events`; and
+  evaluates **SOC 2**, **ISO 27001**, **OWASP Top 10**, **NIST 800-53**, and **PCI-DSS** with
+  JSON and Markdown export.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

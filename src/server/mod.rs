@@ -20,6 +20,7 @@ mod ratelimit;
 mod registry;
 mod registry_ops;
 mod review;
+mod scanners;
 mod settings;
 mod sources;
 mod ssh;
@@ -48,7 +49,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use regex::Regex;
 use serde::de::DeserializeOwned;
@@ -1081,6 +1082,83 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/advisories/sync", post(supply_chain::sync_advisories))
         .route("/advisories/{id}", delete(supply_chain::delete_advisory))
+        // Security scanning & findings (Phase 22)
+        .route(
+            "/admin/security/scanners",
+            get(scanners::admin_list_scanners).post(scanners::admin_create_scanner),
+        )
+        .route(
+            "/admin/security/scanners/{id}",
+            delete(scanners::admin_delete_scanner),
+        )
+        .route(
+            "/admin/security/scanners/{id}/test",
+            post(scanners::admin_test_scanner),
+        )
+        .route(
+            "/projects/{project}/security/scanners",
+            get(scanners::list_project_scanners).post(scanners::create_project_scanner),
+        )
+        .route(
+            "/projects/{project}/security/scanners/{id}",
+            delete(scanners::delete_project_scanner),
+        )
+        .route(
+            "/projects/{project}/security/scanners/{id}/test",
+            post(scanners::test_project_scanner),
+        )
+        .route(
+            "/projects/{project}/security/policies",
+            get(scanners::list_security_policies).post(scanners::create_security_policy),
+        )
+        .route(
+            "/projects/{project}/security/policies/{id}",
+            delete(scanners::delete_security_policy),
+        )
+        .route(
+            "/projects/{project}/security/evaluate",
+            post(scanners::evaluate_security_gate),
+        )
+        .route(
+            "/projects/{project}/security/scans",
+            get(scanners::list_security_scans).post(scanners::run_security_scan),
+        )
+        .route(
+            "/projects/{project}/security/ingest",
+            post(scanners::ingest_sarif),
+        )
+        .route(
+            "/projects/{project}/security/sarif",
+            get(scanners::export_sarif),
+        )
+        .route(
+            "/projects/{project}/security/findings",
+            get(scanners::list_security_findings),
+        )
+        .route(
+            "/projects/{project}/security/findings/{id}",
+            patch(scanners::update_security_finding),
+        )
+        .route(
+            "/projects/{project}/security/findings/{id}/remediate",
+            post(scanners::remediate_security_finding),
+        )
+        .route(
+            "/projects/{project}/security/dashboard",
+            get(scanners::security_dashboard),
+        )
+        .route(
+            "/projects/{project}/security/audit",
+            get(scanners::list_security_audit),
+        )
+        .route(
+            "/projects/{project}/security/compliance-reports",
+            get(scanners::list_compliance_reports).post(scanners::generate_compliance_report),
+        )
+        .route(
+            "/projects/{project}/security/compliance-reports/{id}/export",
+            get(scanners::export_compliance_report),
+        )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))
         .layer(middleware::from_fn_with_state(

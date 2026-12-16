@@ -55,6 +55,7 @@ import { AdminOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { DeploymentTargetsPanel } from '../components/TargetsPanel'
 import { ContainerRegistriesPanel } from '../components/PackagesPanel'
+import { ScannerIntegrationsPanel } from '../components/SecurityPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
 import { RunnersPanel } from './CiSettings'
 
@@ -129,6 +130,7 @@ export function AdminPage() {
                   <Stack gap="lg">
                     <DeploymentTargetsPanel canManage />
                     <ContainerRegistriesPanel canManage />
+                    <ScannerIntegrationsPanel canManage />
                     <FreezeWindowsPanel canManage />
                     <DeploymentTemplatesPanel canManage />
                   </Stack>

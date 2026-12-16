@@ -14,6 +14,7 @@ pub mod pipeline;
 pub mod protection;
 pub mod registry;
 pub mod runner;
+pub mod scanners;
 pub mod server;
 pub mod sso;
 pub mod store;

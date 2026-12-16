@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 224 done, 4 partly done, 257 planned, of 485.
+Status: 242 done, 4 partly done, 239 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -37,7 +37,7 @@ against the real services needs accounts there.
 | 19 | Registry formats | 97, 98, 99, 100, 101, 102, 103, 104, 120, 121, 122, 123, 124, 125, 441 | done |
 | 20 | Registry operations | 108, 109, 110, 111, 112, 113, 114, 115, 116 | done |
 | 21 | Supply chain | 60, 117, 118, 119, 176, 177, 178, 179, 180, 181, 182, 183 | done |
-| 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | planned |
+| 22 | Security scanning and findings | 167, 169, 170, 171, 172, 173, 174, 175, 184, 185, 186, 187, 188, 189, 190, 191, 192, 443 | done |
 | 23 | Infrastructure as code | 83, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250 | planned |
 | 24 | Database DevOps | 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263 | planned |
 | 25 | Feature flags and experiments | 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282 | planned |
@@ -255,15 +255,15 @@ against the real services needs accounts there.
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 167 | Static Application Security Testing (SAST) | 22 | planned |
+| 167 | Static Application Security Testing (SAST) | 22 | done |
 | 168 | Dynamic Application Security Testing (DAST) | 34 | planned |
-| 169 | Software Composition Analysis (SCA) | 22 | planned |
-| 170 | Dependency vulnerability scanning | 22 | planned |
-| 171 | Container vulnerability scanning | 22 | planned |
-| 172 | Infrastructure security scanning | 22 | planned |
-| 173 | Kubernetes security scanning | 22 | planned |
-| 174 | Secret leak detection | 22 | planned |
-| 175 | License compliance scanning | 22 | planned |
+| 169 | Software Composition Analysis (SCA) | 22 | done |
+| 170 | Dependency vulnerability scanning | 22 | done |
+| 171 | Container vulnerability scanning | 22 | done |
+| 172 | Infrastructure security scanning | 22 | done |
+| 173 | Kubernetes security scanning | 22 | done |
+| 174 | Secret leak detection | 22 | done |
+| 175 | License compliance scanning | 22 | done |
 | 176 | Software Bill of Materials (SBOM) | 21 | done |
 | 177 | SBOM generation | 21 | done |
 | 178 | SBOM tracking | 21 | done |
@@ -272,15 +272,15 @@ against the real services needs accounts there.
 | 181 | SLSA provenance | 21 | done |
 | 182 | Artifact signing | 21 | done |
 | 183 | Artifact verification | 21 | done |
-| 184 | Security scan orchestration (STO-style) | 22 | planned |
-| 185 | Security policy enforcement | 22 | planned |
-| 186 | Security scan orchestration | 22 | planned |
-| 187 | Security findings management | 22 | planned |
-| 188 | Vulnerability prioritization | 22 | planned |
-| 189 | Vulnerability remediation | 22 | planned |
-| 190 | Security dashboards | 22 | planned |
-| 191 | Security audit trails | 22 | planned |
-| 192 | Security compliance reporting | 22 | planned |
+| 184 | Security scan orchestration (STO-style) | 22 | done |
+| 185 | Security policy enforcement | 22 | done |
+| 186 | Security scan orchestration | 22 | done |
+| 187 | Security findings management | 22 | done |
+| 188 | Vulnerability prioritization | 22 | done |
+| 189 | Vulnerability remediation | 22 | done |
+| 190 | Security dashboards | 22 | done |
+| 191 | Security audit trails | 22 | done |
+| 192 | Security compliance reporting | 22 | done |
 | 193 | Runtime application protection | 34 | planned |
 | 194 | API security testing | 34 | planned |
 | 195 | API posture management | 34 | planned |
@@ -591,7 +591,7 @@ against the real services needs accounts there.
 | 440 | Cloud provider integrations | 33 | planned |
 | 441 | Container registry integrations | 19 | done |
 | 442 | Monitoring platform integrations | 28 | planned |
-| 443 | Security scanner integrations | 22 | planned |
+| 443 | Security scanner integrations | 22 | done |
 | 444 | Incident management integrations | 28 | planned |
 | 445 | Webhook integrations | 8 | done |
 | 446 | Custom connectors | 33 | planned |

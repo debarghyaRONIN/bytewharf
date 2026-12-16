@@ -32,6 +32,7 @@ import { ProjectOperationsPanel } from '../components/OperationsPanel'
 import { PageState } from '../components/PageState'
 import { ProjectPackagesPanel } from '../components/PackagesPanel'
 import { RegistryOpsPanel } from '../components/RegistryOpsPanel'
+import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
 import { ProjectTargetsPanel } from '../components/TargetsPanel'
 import { WorkspaceTemplatesPanel } from '../components/WorkspaceTemplatesPanel'
@@ -98,6 +99,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="supply-chain" leftSection={<IconShieldCheck size={16} />}>
                     Supply chain
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="security" leftSection={<IconShieldCheck size={16} />}>
+                    Security
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -182,6 +188,14 @@ export function ProjectPage() {
                     projectSlug={p.slug}
                     canPush={has('registry.push') || has('code.write')}
                     canManage={has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="security" pt="md">
+                  <SecurityPanel
+                    projectSlug={p.slug}
+                    canPush={has('registry.push') || has('code.write')}
                   />
                 </Tabs.Panel>
               )}
