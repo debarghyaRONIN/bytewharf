@@ -45,6 +45,9 @@ pub struct Config {
     pub ssh_public: Option<String>,
     /// Lets imports and mirrors reach servers on loopback and private networks.
     pub remotes_allow_private: bool,
+    /// The `bytewharf-runner` program the built-in autoscaler starts; by default the one
+    /// next to this server's own program.
+    pub runner_binary: Option<PathBuf>,
 }
 
 /// `scheme://*.domain[:port]`: where workspaces are served.
@@ -205,6 +208,7 @@ impl Config {
             ssh_addr,
             ssh_public,
             remotes_allow_private,
+            runner_binary: env("BYTEWHARF_RUNNER_BINARY").map(PathBuf::from),
         })
     }
 
@@ -215,6 +219,11 @@ impl Config {
     /// Git LFS object contents.
     pub fn lfs_dir(&self) -> PathBuf {
         self.data_dir.join("lfs")
+    }
+
+    /// Shared cross-runner Docker/OCI layer cache blobs.
+    pub fn layer_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("layer-cache")
     }
 
     pub fn ssh_host_key_file(&self) -> PathBuf {
@@ -286,6 +295,7 @@ impl Config {
             ssh_public: None,
             // Tests mirror between servers on loopback.
             remotes_allow_private: true,
+            runner_binary: None,
         }
     }
 }

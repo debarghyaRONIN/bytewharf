@@ -97,7 +97,10 @@ pub async fn handle(
         ("POST", "objects/batch") => None, // decided by the operation
         ("GET", p) if p.starts_with("objects/") => Some(false),
         ("PUT", p) if p.starts_with("objects/") => Some(true),
+        ("GET", "locks") => Some(false),
+        ("POST", "locks") => Some(true),
         ("POST", "locks/verify") => Some(true),
+        ("POST", p) if p.starts_with("locks/") && p.ends_with("/unlock") => Some(true),
         _ => return lfs_error(StatusCode::NOT_FOUND, "not supported"),
     };
 
@@ -144,19 +147,36 @@ pub async fn handle(
     if write && token_write == Some(false) {
         return lfs_error(StatusCode::FORBIDDEN, "this token only allows downloads");
     }
-    let (repo, _) = match authorize(&state, user.as_ref(), scope, project, repo_slug, write).await {
-        Ok(x) => x,
-        Err(d) => return denied(d),
-    };
+    let (repo, access) =
+        match authorize(&state, user.as_ref(), scope, project, repo_slug, write).await {
+            Ok(x) => x,
+            Err(d) => return denied(d),
+        };
+    if path == "locks" && method == axum::http::Method::GET {
+        return list_locks(&state, &repo, req.uri()).await;
+    }
+    if path == "locks" && method == axum::http::Method::POST {
+        let Some(u) = user.as_ref() else {
+            return lfs_error(StatusCode::UNAUTHORIZED, "authentication required");
+        };
+        return create_lock(&state, &repo, u, req).await;
+    }
     if path == "locks/verify" {
-        return (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, LFS_JSON)],
-            Json(json!({ "ours": [], "theirs": [] }))
-                .into_response()
-                .into_body(),
-        )
-            .into_response();
+        let Some(u) = user.as_ref() else {
+            return lfs_error(StatusCode::UNAUTHORIZED, "authentication required");
+        };
+        return verify_locks(&state, &repo, u, req).await;
+    }
+    if let Some(lock_id) = path
+        .strip_prefix("locks/")
+        .and_then(|rest| rest.strip_suffix("/unlock"))
+        && let Ok(id) = lock_id.parse::<i64>()
+    {
+        let Some(u) = user.as_ref() else {
+            return lfs_error(StatusCode::UNAUTHORIZED, "authentication required");
+        };
+        let can_force = u.is_admin || access.has(crate::access::Perm::ProjectManage);
+        return unlock_lock(&state, &repo, u, can_force, id, req).await;
     }
     let oid = path.trim_start_matches("objects/");
     if !valid_oid(oid) {
@@ -391,4 +411,179 @@ pub async fn ssh_authenticate(
 /// Resolves an LFS token for the authentication middleware.
 pub async fn token_grant(state: &AppState, token: &str) -> Option<(User, i64, bool)> {
     state.store.lfs_token(hash_token(token)).await.ok()
+}
+
+fn lfs_json(status: StatusCode, body: Value) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, LFS_JSON)],
+        Json(body).into_response().into_body(),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct LockRef {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct CreateLockBody {
+    path: String,
+    #[serde(rename = "ref", default)]
+    lock_ref: Option<LockRef>,
+}
+
+#[derive(Deserialize, Default)]
+struct LocksQuery {
+    path: Option<String>,
+    id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+struct VerifyLocksBody {
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+struct UnlockBody {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn create_lock(state: &AppState, repo: &Repo, user: &User, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 1 << 16).await {
+        Ok(b) => b,
+        Err(_) => return lfs_error(StatusCode::BAD_REQUEST, "could not read the request"),
+    };
+    let input: CreateLockBody = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return lfs_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!("invalid lock request: {e}"),
+            );
+        }
+    };
+    let path = match crate::completions::valid_lfs_lock_path(&input.path) {
+        Ok(p) => p,
+        Err(msg) => return lfs_error(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    };
+    let ref_name = input.lock_ref.map(|r| r.name).unwrap_or_default();
+    match state
+        .store
+        .create_lfs_lock(repo.id, path, user.id, user.username.clone(), ref_name)
+        .await
+    {
+        Ok(crate::store::CreateLfsLockResult::Created(lock)) => {
+            lfs_json(StatusCode::CREATED, json!({ "lock": lock }))
+        }
+        Ok(crate::store::CreateLfsLockResult::AlreadyLocked(lock)) => lfs_json(
+            StatusCode::CONFLICT,
+            json!({ "lock": lock, "message": "already created lock" }),
+        ),
+        Err(e) => denied(Denied::Internal(e.to_string())),
+    }
+}
+
+async fn list_locks(state: &AppState, repo: &Repo, uri: &axum::http::Uri) -> Response {
+    let q = axum::extract::Query::<LocksQuery>::try_from_uri(uri)
+        .map(|q| q.0)
+        .unwrap_or_default();
+    let id = q.id.as_deref().and_then(|s| s.parse::<i64>().ok());
+    let cursor = q.cursor.as_deref().and_then(|s| s.parse::<i64>().ok());
+    let limit = q.limit.unwrap_or(100);
+    match state
+        .store
+        .list_lfs_locks(repo.id, q.path, id, cursor, limit)
+        .await
+    {
+        Ok((locks, next_cursor)) => {
+            let mut body = json!({ "locks": locks });
+            if let Some(next) = next_cursor {
+                body["next_cursor"] = json!(next);
+            }
+            lfs_json(StatusCode::OK, body)
+        }
+        Err(e) => denied(Denied::Internal(e.to_string())),
+    }
+}
+
+async fn verify_locks(state: &AppState, repo: &Repo, user: &User, req: Request) -> Response {
+    let body = axum::body::to_bytes(req.into_body(), 1 << 16)
+        .await
+        .unwrap_or_default();
+    let input: VerifyLocksBody = if body.is_empty() {
+        VerifyLocksBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                return lfs_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &format!("invalid verify body: {e}"),
+                );
+            }
+        }
+    };
+    let cursor = input.cursor.as_deref().and_then(|s| s.parse::<i64>().ok());
+    let limit = input.limit.unwrap_or(100);
+    match state
+        .store
+        .list_lfs_locks(repo.id, None, None, cursor, limit)
+        .await
+    {
+        Ok((locks, next_cursor)) => {
+            let (ours, theirs): (Vec<_>, Vec<_>) =
+                locks.into_iter().partition(|l| l.owner_id == user.id);
+            let mut out = json!({ "ours": ours, "theirs": theirs });
+            if let Some(next) = next_cursor {
+                out["next_cursor"] = json!(next);
+            }
+            lfs_json(StatusCode::OK, out)
+        }
+        Err(e) => denied(Denied::Internal(e.to_string())),
+    }
+}
+
+async fn unlock_lock(
+    state: &AppState,
+    repo: &Repo,
+    user: &User,
+    can_force: bool,
+    lock_id: i64,
+    req: Request,
+) -> Response {
+    let body = axum::body::to_bytes(req.into_body(), 1 << 16)
+        .await
+        .unwrap_or_default();
+    let input: UnlockBody = if body.is_empty() {
+        UnlockBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                return lfs_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &format!("invalid unlock body: {e}"),
+                );
+            }
+        }
+    };
+    match state
+        .store
+        .delete_lfs_lock(repo.id, lock_id, user.id, can_force, input.force)
+        .await
+    {
+        Ok(Ok(lock)) => lfs_json(StatusCode::OK, json!({ "lock": lock })),
+        Ok(Err(msg)) => lfs_error(StatusCode::FORBIDDEN, &msg),
+        Err(crate::store::StoreError::NotFound) => {
+            lfs_error(StatusCode::NOT_FOUND, "lock not found")
+        }
+        Err(e) => denied(Denied::Internal(e.to_string())),
+    }
 }

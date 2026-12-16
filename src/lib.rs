@@ -5,6 +5,7 @@ pub mod ai;
 pub mod appsec;
 pub mod auth;
 pub mod chaos;
+pub mod completions;
 pub mod config;
 pub mod connectors;
 pub mod cost;

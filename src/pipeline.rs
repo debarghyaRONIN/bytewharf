@@ -119,6 +119,8 @@ struct RawJob {
     env: BTreeMap<String, String>,
     /// Target CD environment slug (e.g. "staging" or "production").
     environment: Option<String>,
+    /// Execution engine: docker (default), podman, or shell/native (steps run on the runner host).
+    executor: Option<String>,
     steps: Option<Vec<RawStep>>,
     generate: Option<String>,
     approval: Option<RawApproval>,
@@ -263,6 +265,7 @@ pub struct Job {
     pub kind: JobKind,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobKind {
@@ -275,6 +278,9 @@ pub enum JobKind {
         /// Labels a runner must have to run the job.
         #[serde(default)]
         runs_on: Vec<String>,
+        /// Execution engine required by the job (None matches container executors).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executor: Option<String>,
         #[serde(default)]
         resources: Resources,
         #[serde(default)]
@@ -334,6 +340,13 @@ impl Job {
         match &self.kind {
             JobKind::Steps { runs_on, .. } => runs_on,
             _ => &[],
+        }
+    }
+
+    pub fn executor(&self) -> Option<&str> {
+        match &self.kind {
+            JobKind::Steps { executor, .. } => executor.as_deref(),
+            _ => None,
         }
     }
 }
@@ -982,6 +995,17 @@ fn validate_job(
                 "{label}: environment {env_slug:?} must be a valid environment slug"
             ));
         }
+        let executor = match raw.executor {
+            Some(ref ex) => {
+                let norm = crate::completions::normalize_executor(ex)
+                    .map_err(|e| format!("{label}: {e}"))?;
+                Some(norm)
+            }
+            None => None,
+        };
+        let require_image = executor
+            .as_deref()
+            .is_none_or(crate::completions::executor_requires_container_image);
         let mut steps = Vec::with_capacity(raw_steps.len());
         for (i, s) in raw_steps.into_iter().enumerate() {
             steps.push(validate_step(
@@ -990,12 +1014,14 @@ fn validate_job(
                 s,
                 raw.image.as_deref().or(default_image),
                 &raw.env,
+                require_image,
             )?);
         }
         JobKind::Steps {
             steps,
             generate: raw.generate,
             runs_on: raw.runs_on,
+            executor,
             resources,
             artifacts,
             cache,
@@ -1004,6 +1030,7 @@ fn validate_job(
     } else {
         for (field, set) in [
             ("runs_on", !raw.runs_on.is_empty()),
+            ("executor", raw.executor.is_some()),
             ("resources", raw.resources.is_some()),
             ("artifacts", raw.artifacts.is_some()),
             ("cache", raw.cache.is_some()),
@@ -1072,6 +1099,7 @@ fn validate_step(
     s: RawStep,
     image: Option<&str>,
     job_env: &BTreeMap<String, String>,
+    require_image: bool,
 ) -> Result<Step, String> {
     let label = if s.name.trim().is_empty() {
         format!("{job}: step {}", i + 1)
@@ -1081,13 +1109,20 @@ fn validate_step(
     if s.name.trim().is_empty() || s.name.len() > 100 {
         return Err(format!("{label}: name must be 1-100 characters"));
     }
-    let image = s
-        .image
-        .or_else(|| image.map(str::to_string))
-        .ok_or_else(|| format!("{label}: no image (set one on the step, the job or the file)"))?;
-    if !valid_image(&image) {
-        return Err(format!("{label}: {image:?} is not a valid image reference"));
-    }
+    let image = match s.image.or_else(|| image.map(str::to_string)) {
+        Some(img) => {
+            if !valid_image(&img) {
+                return Err(format!("{label}: {img:?} is not a valid image reference"));
+            }
+            img
+        }
+        None if !require_image => String::from("host"),
+        None => {
+            return Err(format!(
+                "{label}: no image (set one on the step, the job or the file)"
+            ));
+        }
+    };
     if s.run.trim().is_empty() {
         return Err(format!("{label}: run must not be empty"));
     }

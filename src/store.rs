@@ -16,6 +16,7 @@ mod builds;
 mod cd;
 mod chaos;
 mod ci;
+mod completions;
 mod connectors;
 mod cost;
 mod db_devops;
@@ -52,6 +53,7 @@ pub use builds::*;
 pub use cd::*;
 pub use chaos::*;
 pub use ci::*;
+pub use completions::*;
 pub use connectors::*;
 pub use cost::*;
 pub use db_devops::*;
@@ -263,6 +265,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0036_scale_resilience",
         include_str!("../migrations/0036_scale_resilience.sql"),
+    ),
+    (
+        "0037_platform_completions",
+        include_str!("../migrations/0037_platform_completions.sql"),
     ),
 ];
 

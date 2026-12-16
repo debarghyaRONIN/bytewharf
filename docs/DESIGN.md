@@ -889,6 +889,37 @@ verification:
   promotions verifying backup readiness, RPO, and RTO, and evaluates SOC2/ISO27001/HIPAA/FedRAMP
   compliance controls (`evaluate_enterprise_compliance`).
 
+## Platform completions (LFS locks, runner executors, built-in autoscaler, shared image cache)
+
+`src/completions.rs`, `src/server/completions.rs`, `src/server/lfs.rs`, `src/runner.rs`,
+`src/pipeline.rs`, `src/store/completions.rs`, migration `0037`. Tested end to end with real
+`bytewharf-runner` processes in `tests/completions.rs`.
+
+- **Git LFS file locking:** the Git LFS locks API (`GET/POST <repo>.git/info/lfs/locks`,
+  `POST …/locks/verify`, `POST …/locks/{id}/unlock`) over HTTP and SSH, plus the same locks in
+  the web API. Locking a locked path answers `409` with the existing lock; unlocking someone
+  else's lock needs `force` and project-admin rights.
+- **Executors:** a runner's `BYTEWHARF_RUNNER_EXECUTOR` is `docker` (default), `podman` (same
+  steps through the Docker-compatible `podman` command line) or `shell` (alias `native`): steps
+  run on the runner's host in a fresh directory per job, with `sh` (or a batch file on Windows
+  without `sh`). Host steps get a clean environment (a few variables a shell needs plus the job's
+  own variables and secrets; never the runner's token). Artifacts, caches and test reports work
+  as for container jobs, archived with the system `tar`. Jobs pick an executor with
+  `executor:`; jobs without one need a container runner, and runners only claim jobs they can run.
+- **Built-in autoscaler:** policies (labels, executor, min/max runners, jobs per runner,
+  cooldown) are evaluated against the queue every upkeep tick (10 s) or on demand. Scaling up
+  registers a runner; a policy without a provisioning webhook then starts an ephemeral
+  `bytewharf-runner` process on the server's machine (`BYTEWHARF_RUNNER_BINARY`, by default the
+  one next to the server program; logs in `<data>/autoscaler/`). It takes one job and exits, and
+  the next tick retires its registration. A policy with a webhook sends the runner token there
+  for an outside provisioner to start the runner instead. Scaling down stops idle runners.
+- **Shared image cache:** container runners keep `docker save` archives of step images on the
+  server, per project (`PUT /api/v1/runner/job/layer-cache/{scope}/{digest}`, checked against
+  the SHA-256 digest; `GET …/layer-cache/blobs/{digest}`). A runner that lacks an image loads it
+  from there with `docker load` instead of pulling it; one that has an image the server lacks
+  uploads it. Entries count hits, expire after 14 days, count towards the storage quota and can
+  be deleted or pruned from the project; a blob file is removed only when no project refers to it.
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

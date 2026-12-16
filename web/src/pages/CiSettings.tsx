@@ -569,14 +569,48 @@ function EditPolicyModal({ project, secret, onDone }: { project: string; secret:
 export function RunnersPanel() {
   const qc = useQueryClient()
   const runners = useQuery({ queryKey: ['runners'], queryFn: api.runners, refetchInterval: 15000 })
+  const autoscaler = useQuery({ queryKey: ['runner-autoscaler'], queryFn: api.autoscalerOverview, refetchInterval: 15000 })
   const [name, setName] = useState('')
-  const [token, setToken] = useState<string | null>(null)
-  const refresh = () => qc.invalidateQueries({ queryKey: ['runners'] })
+  const [executor, setExecutor] = useState<string>('docker')
+  const [token, setToken] = useState<{ value: string; executor: string } | null>(null)
+  const [policyName, setPolicyName] = useState('')
+  const [policyExecutor, setPolicyExecutor] = useState('docker')
+  const [policyLabels, setPolicyLabels] = useState('linux,x64')
+  const [policyMax, setPolicyMax] = useState(4)
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['runners'] })
+    qc.invalidateQueries({ queryKey: ['runner-autoscaler'] })
+  }
   const create = useMutation({
-    mutationFn: () => api.createRunner(name.trim()),
+    mutationFn: () => api.createRunner(name.trim(), executor),
     onSuccess: (r) => {
-      setToken(r.token)
+      setToken({ value: r.token, executor: r.runner.executor })
       setName('')
+      refresh()
+    },
+  })
+  const savePolicy = useMutation({
+    mutationFn: () =>
+      api.upsertAutoscalerPolicy({
+        name: policyName.trim(),
+        labels: splitCsv(policyLabels),
+        executor: policyExecutor,
+        minRunners: 0,
+        maxRunners: policyMax,
+      }),
+    onSuccess: () => {
+      setPolicyName('')
+      refresh()
+    },
+  })
+  const delPolicy = useMutation({ mutationFn: api.deleteAutoscalerPolicy, onSuccess: refresh })
+  const tick = useMutation({
+    mutationFn: api.tickAutoscaler,
+    onSuccess: (res) => {
+      notifications.show({
+        color: 'teal',
+        message: `Autoscaler evaluated ${res.evaluatedPolicies} policies (+${res.provisioned.length} / -${res.terminated.length})`,
+      })
       refresh()
     },
   })
@@ -589,7 +623,7 @@ export function RunnersPanel() {
     <Stack>
       <Title order={2}>Runners</Title>
       <Text c="dimmed">
-        A runner is a machine with Docker that executes pipeline steps. Register one here, then start{' '}
+        Runners run pipeline steps in containers (Docker or Podman) or directly on their host (shell). Register one here, then start{' '}
         <Code style={{ whiteSpace: 'nowrap' }}>bytewharf-runner</Code> on it with the token.
       </Text>
       <Card withBorder>
@@ -608,6 +642,13 @@ export function RunnersPanel() {
               required
               style={{ flex: 1 }}
             />
+            <Select
+              label="Executor"
+              value={executor}
+              onChange={(v) => setExecutor(v ?? 'docker')}
+              data={['docker', 'podman', 'shell']}
+              w={160}
+            />
             <Button type="submit" loading={create.isPending}>
               Register runner
             </Button>
@@ -622,8 +663,8 @@ export function RunnersPanel() {
           <Alert color="teal" mt="md" title="Copy the runner token now" withCloseButton onClose={() => setToken(null)}>
             <Stack gap="xs">
               <Text size="sm">It won't be shown again. Start the runner with:</Text>
-              <CopyField value={token} />
-              <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token} \\\nBYTEWHARF_RUNNER_LABELS=linux,x64 \\\nbytewharf-runner`}</Code>
+              <CopyField value={token.value} />
+              <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token.value} \\\nBYTEWHARF_RUNNER_EXECUTOR=${token.executor} \\\nBYTEWHARF_RUNNER_LABELS=linux,x64 \\\nbytewharf-runner`}</Code>
             </Stack>
           </Alert>
         )}
@@ -681,7 +722,7 @@ export function RunnersPanel() {
                           </Text>
                         </Group>
                         <Text size="xs" c="dimmed">
-                          {r.online ? 'online' : 'offline'}
+                          {r.online ? 'online' : 'offline'} · <Badge size="xs" variant="outline">{r.executor || 'docker'}</Badge>
                           {r.version && ` · v${r.version}`} · {r.capacity} slot{r.capacity === 1 ? '' : 's'}
                         </Text>
                       </Table.Td>
@@ -739,6 +780,93 @@ export function RunnersPanel() {
           )
         }
       </PageState>
+
+      <Card withBorder>
+        <Stack gap="md">
+          <Group justify="space-between">
+            <div>
+              <Title order={4}>Built-in Runner Autoscaler</Title>
+              <Text size="xs" c="dimmed">
+                Automatically provisions and reclaims ephemeral runners from queued CI job demand per label set &amp; executor.
+              </Text>
+            </div>
+            <Button size="xs" variant="light" loading={tick.isPending} onClick={() => tick.mutate()}>
+              Run autoscaler tick
+            </Button>
+          </Group>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              savePolicy.mutate()
+            }}
+          >
+            <Group align="flex-end" wrap="wrap">
+              <TextInput
+                label="Policy name"
+                placeholder="linux-pool"
+                value={policyName}
+                onChange={(e) => setPolicyName(e.currentTarget.value)}
+                required
+                w={160}
+              />
+              <Select
+                label="Executor"
+                value={policyExecutor}
+                onChange={(v) => setPolicyExecutor(v ?? 'docker')}
+                data={['docker', 'podman', 'shell']}
+                w={140}
+              />
+              <TextInput
+                label="Labels"
+                value={policyLabels}
+                onChange={(e) => setPolicyLabels(e.currentTarget.value)}
+                w={160}
+              />
+              <NumberInput
+                label="Max runners"
+                min={1}
+                max={500}
+                value={policyMax}
+                onChange={(v) => setPolicyMax(Number(v) || 1)}
+                w={110}
+              />
+              <Button type="submit" size="sm" loading={savePolicy.isPending}>
+                Save policy
+              </Button>
+            </Group>
+          </form>
+
+          {autoscaler.data && autoscaler.data.policies.length > 0 && (
+            <Table withTableBorder>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Policy</Table.Th>
+                  <Table.Th>Executor</Table.Th>
+                  <Table.Th>Labels</Table.Th>
+                  <Table.Th>Desired / Max</Table.Th>
+                  <Table.Th w={50} />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {autoscaler.data.policies.map((p) => (
+                  <Table.Tr key={p.id}>
+                    <Table.Td><Text size="sm" fw={500}>{p.name}</Text></Table.Td>
+                    <Table.Td><Badge size="sm">{p.executor}</Badge></Table.Td>
+                    <Table.Td>{p.labels.join(', ') || 'any'}</Table.Td>
+                    <Table.Td>{p.desiredRunners} / {p.maxRunners}</Table.Td>
+                    <Table.Td>
+                      <ActionIcon variant="subtle" color="red" onClick={() => delPolicy.mutate(p.id)}>
+                        <IconTrash size={14} />
+                      </ActionIcon>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          )}
+        </Stack>
+      </Card>
     </Stack>
   )
 }

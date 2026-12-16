@@ -20,10 +20,11 @@ pub struct Runner {
     pub paused: bool,
     pub version: String,
     pub capacity: i64,
+    pub executor: String,
 }
 
 const RUNNER_COLS: &str =
-    "id, name, created_at, last_seen_at, labels, paused, version, capacity FROM runners";
+    "id, name, created_at, last_seen_at, labels, paused, version, capacity, executor FROM runners";
 
 fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
     Ok(Runner {
@@ -35,6 +36,7 @@ fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
         paused: r.get(5)?,
         version: r.get(6)?,
         capacity: r.get(7)?,
+        executor: r.get(8)?,
     })
 }
 
@@ -43,11 +45,23 @@ fn split_labels(s: &str) -> Vec<String> {
 }
 
 /// What a runner says about itself when it asks for work.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RunnerInfo {
     pub labels: Vec<String>,
     pub version: String,
     pub capacity: i64,
+    pub executor: String,
+}
+
+impl Default for RunnerInfo {
+    fn default() -> Self {
+        Self {
+            labels: Vec::new(),
+            version: String::new(),
+            capacity: 1,
+            executor: "docker".into(),
+        }
+    }
 }
 
 /// A job a runner is running, for the runners page.
@@ -76,11 +90,22 @@ impl Store {
         token_hash: String,
         created_by: i64,
     ) -> Result<Runner> {
+        self.create_runner_with_executor(name, token_hash, created_by, "docker".into())
+            .await
+    }
+
+    pub async fn create_runner_with_executor(
+        &self,
+        name: String,
+        token_hash: String,
+        created_by: i64,
+        executor: String,
+    ) -> Result<Runner> {
         self.call(move |conn| {
             let now = now_millis();
             conn.execute(
-                "INSERT INTO runners (name, token_hash, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![name, token_hash, created_by, now],
+                "INSERT INTO runners (name, token_hash, created_by, created_at, executor) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![name, token_hash, created_by, now, executor],
             )
             .map_err(super::conflict)?;
             Ok(Runner {
@@ -92,6 +117,7 @@ impl Store {
                 paused: false,
                 version: String::new(),
                 capacity: 1,
+                executor,
             })
         })
         .await
@@ -106,12 +132,17 @@ impl Store {
         .await
     }
 
-    /// Records the labels, version and capacity a runner reported.
+    /// Records the labels, version, capacity and executor a runner reported.
     pub async fn update_runner_info(&self, id: i64, info: RunnerInfo) -> Result<()> {
         self.call(move |conn| {
+            let exec = if info.executor.trim().is_empty() {
+                "docker".to_string()
+            } else {
+                info.executor
+            };
             conn.execute(
-                "UPDATE runners SET labels = ?1, version = ?2, capacity = ?3 WHERE id = ?4",
-                params![info.labels.join(" "), info.version, info.capacity, id],
+                "UPDATE runners SET labels = ?1, version = ?2, capacity = ?3, executor = ?4 WHERE id = ?5",
+                params![info.labels.join(" "), info.version, info.capacity, exec, id],
             )?;
             Ok(())
         })

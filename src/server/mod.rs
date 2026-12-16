@@ -9,6 +9,7 @@ mod builds;
 mod cd;
 mod chaos;
 mod ci;
+mod completions;
 mod connectors;
 mod cost;
 mod db_devops;
@@ -538,8 +539,44 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/admin/runners/queue", get(builds::admin_queue))
         .route(
+            "/admin/runners/autoscaler",
+            get(completions::autoscaler_overview),
+        )
+        .route(
+            "/admin/runners/autoscaler/policies",
+            post(completions::upsert_autoscaler_policy),
+        )
+        .route(
+            "/admin/runners/autoscaler/policies/{id}",
+            axum::routing::delete(completions::delete_autoscaler_policy),
+        )
+        .route(
+            "/admin/runners/autoscaler/tick",
+            post(completions::tick_runner_autoscaler),
+        )
+        .route(
             "/admin/runners/{id}",
             axum::routing::delete(ci::delete_runner).put(builds::update_runner),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/lfs/locks",
+            get(completions::list_repo_lfs_locks).post(completions::create_repo_lfs_lock),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/lfs/locks/{id}",
+            axum::routing::delete(completions::unlock_repo_lfs_lock),
+        )
+        .route(
+            "/projects/{project}/layer-cache",
+            get(completions::list_project_layer_caches),
+        )
+        .route(
+            "/projects/{project}/layer-cache/prune",
+            post(completions::prune_project_layer_caches),
+        )
+        .route(
+            "/projects/{project}/layer-cache/{id}",
+            axum::routing::delete(completions::delete_project_layer_cache),
         )
         .route("/user/notifications", get(builds::notifications))
         .route("/user/notifications/read", post(builds::read_notifications))
@@ -632,6 +669,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/runner/job/cache/{index}",
             axum::routing::put(builds::upload_cache),
+        )
+        .route(
+            "/runner/job/layer-cache",
+            get(completions::list_job_layer_cache),
+        )
+        .route(
+            "/runner/job/layer-cache/blobs/{digest}",
+            get(completions::get_job_layer_cache_blob),
+        )
+        .route(
+            "/runner/job/layer-cache/{scope_key}/{digest}",
+            axum::routing::put(completions::put_job_layer_cache).layer(DefaultBodyLimit::disable()),
         )
         .route("/runner/job/files/{id}", get(builds::download))
         .route("/runner/queue", get(builds::runner_queue))

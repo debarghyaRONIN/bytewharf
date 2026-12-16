@@ -39,6 +39,8 @@ pub struct RunnerConfig {
     pub concurrency: usize,
     /// Labels jobs can ask for with `runs_on`.
     pub labels: Vec<String>,
+    /// Execution engine: docker (default), podman, or shell/native (steps run on this host).
+    pub executor: String,
     /// Run one job, then exit: for runners an autoscaler starts per job.
     pub ephemeral: bool,
 }
@@ -51,13 +53,28 @@ impl RunnerConfig {
         if !token.starts_with("bwr_") {
             bail!("BYTEWHARF_RUNNER_TOKEN does not look like a runner token (bwr_…)");
         }
+        let executor = match env("BYTEWHARF_RUNNER_EXECUTOR") {
+            None => "docker".to_string(),
+            Some(raw) => {
+                crate::completions::normalize_executor(&raw).map_err(|e| anyhow::anyhow!("{e}"))?
+            }
+        };
         Ok(Self {
             server: env("BYTEWHARF_URL")
                 .unwrap_or_else(|| "http://127.0.0.1:3200".into())
                 .trim_end_matches('/')
                 .into(),
             token,
-            docker: env("BYTEWHARF_DOCKER").unwrap_or_else(|| "docker".into()),
+            // Podman's command line is Docker-compatible: the podman executor only changes
+            // which program runs the steps.
+            docker: env("BYTEWHARF_DOCKER").unwrap_or_else(|| {
+                if executor == "podman" {
+                    "podman"
+                } else {
+                    "docker"
+                }
+                .into()
+            }),
             memory: env("BYTEWHARF_RUNNER_MEMORY"),
             cpus: env("BYTEWHARF_RUNNER_CPUS"),
             pids_limit: env("BYTEWHARF_RUNNER_PIDS_LIMIT"),
@@ -83,6 +100,7 @@ impl RunnerConfig {
                 labels.dedup();
                 labels
             },
+            executor,
             ephemeral: env("BYTEWHARF_RUNNER_EPHEMERAL").is_some_and(|v| v == "1" || v == "true"),
         })
     }
@@ -150,9 +168,13 @@ struct Control {
 
 /// Claims and runs jobs until the process is stopped.
 pub async fn run_forever(cfg: RunnerConfig) -> anyhow::Result<()> {
-    check_docker(&cfg).await?;
+    if !matches!(cfg.executor.as_str(), "shell" | "native") {
+        check_docker(&cfg).await?;
+    } else {
+        tracing::info!(executor = %cfg.executor, "starting host runner without Docker");
+    }
     let client = Client::builder().timeout(Duration::from_secs(60)).build()?;
-    tracing::info!(server = %cfg.server, slots = cfg.concurrency, labels = ?cfg.labels, "runner started; waiting for work");
+    tracing::info!(server = %cfg.server, executor = %cfg.executor, slots = cfg.concurrency, labels = ?cfg.labels, "runner started; waiting for work");
     if cfg.ephemeral {
         // One job, then exit.
         loop {
@@ -225,6 +247,7 @@ async fn claim(client: &Client, cfg: &RunnerConfig) -> anyhow::Result<Option<Job
             "labels": cfg.labels,
             "version": env!("CARGO_PKG_VERSION"),
             "capacity": if cfg.ephemeral { 1 } else { cfg.concurrency },
+            "executor": cfg.executor,
         }))
         .send()
         .await?;
@@ -326,24 +349,45 @@ async fn execute(client: &Client, cfg: &RunnerConfig, job: Job) -> &'static str 
         Err(e) => ("error", format!("{e:#}")),
     };
     let (status, error) = match (&job.generate, status) {
-        (Some(path), "success") => match send_generated(cfg, &api, &job, &volume, path).await {
+        (Some(path), "success") if !is_host_executor(&cfg.executor) => {
+            match send_generated(cfg, &api, &job, &volume, path).await {
+                Ok(()) => (status, error),
+                Err(e) => ("failure", format!("generated pipeline: {e:#}")),
+            }
+        }
+        (Some(path), "success") => match send_generated_host(&api, &volume, path).await {
             Ok(()) => (status, error),
             Err(e) => ("failure", format!("generated pipeline: {e:#}")),
         },
         _ => (status, error),
     };
-    let (status, error) = match collect_outputs(cfg, &api, &job, &tag, &volume, status).await {
-        Ok(()) => (status, error),
-        Err(e) if status == "success" => ("failure", format!("{e:#}")),
-        Err(e) => {
-            tracing::warn!("collecting outputs of a failed job: {e:#}");
-            (status, error)
+    let (status, error) = if is_host_executor(&cfg.executor) {
+        let collected = collect_host_outputs(&api, &job, &volume, status).await;
+        let _ = tokio::fs::remove_dir_all(host_workspace_dir(&volume)).await;
+        match collected {
+            Ok(()) => (status, error),
+            Err(e) if status == "success" => ("failure", format!("{e:#}")),
+            Err(e) => {
+                tracing::warn!("collecting outputs of a failed job: {e:#}");
+                (status, error)
+            }
+        }
+    } else {
+        match collect_outputs(cfg, &api, &job, &tag, &volume, status).await {
+            Ok(()) => (status, error),
+            Err(e) if status == "success" => ("failure", format!("{e:#}")),
+            Err(e) => {
+                tracing::warn!("collecting outputs of a failed job: {e:#}");
+                (status, error)
+            }
         }
     };
-    let _ = Command::new(&cfg.docker)
-        .args(["volume", "rm", "-f", &volume])
-        .output()
-        .await;
+    if !is_host_executor(&cfg.executor) {
+        let _ = Command::new(&cfg.docker)
+            .args(["volume", "rm", "-f", &volume])
+            .output()
+            .await;
+    }
     if let Err(e) = api
         .post("/finish", Some(json!({ "status": status, "error": error })))
         .await
@@ -362,9 +406,15 @@ async fn run_steps(
 ) -> anyhow::Result<&'static str> {
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(u64::from(job.timeout_minutes) * 60);
-    prepare_workspace(cfg, api, job, tag, volume)
-        .await
-        .context("prepare the workspace")?;
+    if is_host_executor(&cfg.executor) {
+        prepare_host_workspace(api, job, volume)
+            .await
+            .context("prepare the workspace")?;
+    } else {
+        prepare_workspace(cfg, api, job, tag, volume)
+            .await
+            .context("prepare the workspace")?;
+    }
 
     for (idx, step) in job.steps.iter().enumerate() {
         if api.cancelled.load(Ordering::SeqCst) {
@@ -373,17 +423,21 @@ async fn run_steps(
         api.post(&format!("/steps/{idx}/start"), None)
             .await
             .context("start step")?;
-        let outcome = run_step(
-            cfg,
-            api,
-            job,
-            idx,
-            step,
-            &format!("{tag}-{idx}"),
-            volume,
-            deadline,
-        )
-        .await;
+        let outcome = if is_host_executor(&cfg.executor) {
+            run_host_step(cfg, api, job, idx, step, volume, deadline).await
+        } else {
+            run_step(
+                cfg,
+                api,
+                job,
+                idx,
+                step,
+                &format!("{tag}-{idx}"),
+                volume,
+                deadline,
+            )
+            .await
+        };
         let (status, exit_code) = match &outcome {
             Ok(StepOutcome::Exited(0)) => ("success", Some(0)),
             Ok(StepOutcome::Exited(code)) => ("failure", Some(*code)),
@@ -482,6 +536,16 @@ async fn prepare_workspace(
     )
     .await?;
     let first_image = &job.steps.first().context("the job has no steps")?.image;
+    let images: std::collections::BTreeSet<&str> =
+        job.steps.iter().map(|s| s.image.as_str()).collect();
+    let mut uncached = Vec::new();
+    for image in &images {
+        match load_shared_image(cfg, api, image).await {
+            Ok(true) => {}
+            Ok(false) => uncached.push(*image),
+            Err(e) => tracing::warn!("shared image cache, {image}: {e:#}"),
+        }
+    }
     let holder = format!("{tag}-init");
     // `docker create` pulls the image if needed; the container never starts, it only gives
     // `docker cp` somewhere to unpack the files into the volume.
@@ -504,7 +568,145 @@ async fn prepare_workspace(
     }
     .await;
     let _ = docker(cfg, &["rm", "-f", &holder]).await;
+    // `docker create` pulled the first image; images of later steps are shared once a job
+    // that pulled them runs again on this runner.
+    for image in uncached {
+        if let Err(e) = publish_shared_image(cfg, api, image).await {
+            tracing::warn!("shared image cache, {image}: {e:#}");
+        }
+    }
     copied
+}
+
+/// The shared image cache keeps `docker save` archives of step images on the server, so a
+/// runner that does not have an image yet loads it from there instead of pulling it from
+/// its registry. Returns whether the server already has the image.
+async fn load_shared_image(cfg: &RunnerConfig, api: &JobApi, image: &str) -> anyhow::Result<bool> {
+    let mut url = reqwest::Url::parse(&format!("{}/api/v1/runner/job/layer-cache", api.base))?;
+    url.query_pairs_mut()
+        .append_pair("scope", &format!("image:{image}"));
+    let list: serde_json::Value = api
+        .client
+        .get(url)
+        .bearer_auth(&api.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let Some(digest) = list["layers"][0]["layerDigest"]
+        .as_str()
+        .map(str::to_string)
+    else {
+        return Ok(false);
+    };
+    let present = Command::new(&cfg.docker)
+        .args(["image", "inspect", image])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+    if present {
+        return Ok(true);
+    }
+    let res = api
+        .client
+        .get(format!(
+            "{}/api/v1/runner/job/layer-cache/blobs/{digest}",
+            api.base
+        ))
+        .bearer_auth(&api.token)
+        .timeout(Duration::from_secs(3600))
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut child = Command::new(&cfg.docker)
+        .args(["load", "-q"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let mut stream = res.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        stdin.write_all(&chunk?).await?;
+    }
+    drop(stdin);
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        bail!(
+            "docker load: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    tracing::info!("loaded {image} from the shared image cache");
+    Ok(true)
+}
+
+/// Saves a local image and uploads it to the shared image cache.
+async fn publish_shared_image(cfg: &RunnerConfig, api: &JobApi, image: &str) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    let file = std::env::temp_dir().join(format!("bw-image-{}.tar", random_suffix()));
+    let saved = Command::new(&cfg.docker)
+        .arg("save")
+        .arg("-o")
+        .arg(&file)
+        .arg(image)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await?;
+    let result = async {
+        if !saved.status.success() {
+            bail!(
+                "docker save: {}",
+                String::from_utf8_lossy(&saved.stderr).trim()
+            );
+        }
+        let mut hasher = Sha256::new();
+        let mut f = tokio::fs::File::open(&file).await?;
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = f.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let digest = format!("sha256:{}", hex::encode(hasher.finalize()));
+        let mut url = reqwest::Url::parse(&format!("{}/api/v1/runner/job/layer-cache", api.base))?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("bad server URL"))?
+            .push(&format!("image:{image}"))
+            .push(&digest);
+        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(
+            tokio::fs::File::open(&file).await?,
+        ));
+        let res = api
+            .client
+            .put(url)
+            .bearer_auth(&api.token)
+            .header("X-Bytewharf-Request", "1")
+            .header("Content-Type", "application/x-tar")
+            .timeout(Duration::from_secs(3600))
+            .body(body)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            bail!(
+                "the server answered {}: {}",
+                res.status(),
+                res.text().await.unwrap_or_default()
+            );
+        }
+        tracing::info!("shared {image} through the image cache");
+        Ok(())
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&file).await;
+    result
 }
 
 /// Unpacks the artifacts and cache the job gets into the workspace.
@@ -725,8 +927,28 @@ async fn upload_path(
     path: &str,
     endpoint: &str,
 ) -> anyhow::Result<bool> {
-    let mut child = Command::new(&cfg.docker)
-        .args(["cp", &format!("{holder}:/workspace/{path}"), "-"])
+    let mut cmd = Command::new(&cfg.docker);
+    cmd.args(["cp", &format!("{holder}:/workspace/{path}"), "-"]);
+    match upload_tar(api, cmd, endpoint).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.downcast_ref::<NoArchive>().is_some() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The archive command wrote nothing and failed: the path does not exist.
+#[derive(Debug)]
+struct NoArchive;
+impl std::fmt::Display for NoArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no such path")
+    }
+}
+impl std::error::Error for NoArchive {}
+
+/// Runs `cmd`, which writes a tar archive to stdout, and streams it to the job API with PUT.
+async fn upload_tar(api: &JobApi, mut cmd: Command, endpoint: &str) -> anyhow::Result<()> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -738,9 +960,9 @@ async fn upload_path(
     if n == 0 {
         let out = child.wait_with_output().await?;
         if out.status.success() {
-            bail!("docker cp produced no archive");
+            bail!("the archive command produced no archive");
         }
-        return Ok(false);
+        return Err(NoArchive.into());
     }
     first.truncate(n);
     let head =
@@ -761,7 +983,7 @@ async fn upload_path(
         .await?;
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!("docker cp: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("archive: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     if !res.status().is_success() {
         bail!(
@@ -770,7 +992,7 @@ async fn upload_path(
             res.text().await.unwrap_or_default()
         );
     }
-    Ok(true)
+    Ok(())
 }
 
 async fn copy_source(cfg: &RunnerConfig, api: &JobApi, holder: &str) -> anyhow::Result<()> {
@@ -880,6 +1102,9 @@ async fn run_step(
             cmd.env(key, v);
         }
     }
+    cmd.arg("-e")
+        .arg("BYTEWHARF_EXECUTOR")
+        .env("BYTEWHARF_EXECUTOR", &cfg.executor);
     for (k, v) in step.env.iter().chain(step.secrets.iter()) {
         cmd.arg("-e").arg(k).env(k, v);
     }
@@ -898,7 +1123,295 @@ async fn run_step(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let mut child = cmd.spawn().context("start docker")?;
+    let child = cmd.spawn().context("start docker")?;
+    collect_child_logs(cfg, api, idx, step, Some(container), child, deadline).await
+}
+
+fn is_host_executor(executor: &str) -> bool {
+    matches!(executor, "shell" | "native")
+}
+
+/// A host job's workspace: a fresh directory per job, removed when the job ends.
+fn host_workspace_dir(volume: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("bw-ws-{volume}"))
+}
+
+/// Unpacks a tar stream from the job API into `dir` with the system `tar`.
+async fn untar_into(res: reqwest::Response, dir: &std::path::Path) -> anyhow::Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    let mut child = Command::new("tar")
+        .arg("-xf")
+        .arg("-")
+        .arg("-C")
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("start tar")?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let mut stream = res.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        stdin.write_all(&chunk?).await?;
+    }
+    drop(stdin);
+    let out = child.wait_with_output().await?;
+    if !out.status.success() {
+        bail!("tar: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// The host counterpart of `prepare_workspace`: the commit's files, then the artifacts and
+/// cache the job gets.
+async fn prepare_host_workspace(api: &JobApi, job: &Job, volume: &str) -> anyhow::Result<()> {
+    let dir = host_workspace_dir(volume);
+    let res = api
+        .client
+        .get(format!("{}/api/v1/runner/job/source", api.base))
+        .bearer_auth(&api.token)
+        .timeout(Duration::from_secs(600))
+        .send()
+        .await?;
+    if !res.status().is_success() {
+        bail!("downloading the source failed: {}", res.status());
+    }
+    untar_into(res, &dir)
+        .await
+        .context("unpacking the source")?;
+    for d in &job.downloads {
+        let res = api
+            .client
+            .get(format!("{}/api/v1/runner/job/files/{}", api.base, d.id))
+            .bearer_auth(&api.token)
+            .timeout(Duration::from_secs(3600))
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            if d.kind == "cache" {
+                tracing::warn!("could not download cache {}: {}", d.path, res.status());
+                continue;
+            }
+            bail!("could not download {} {}: {}", d.kind, d.path, res.status());
+        }
+        let parent = match d.path.rsplit_once('/') {
+            Some((p, _)) => dir.join(p),
+            None => dir.clone(),
+        };
+        untar_into(res, &parent)
+            .await
+            .with_context(|| format!("unpacking {}", d.path))?;
+    }
+    Ok(())
+}
+
+/// Streams a tar of one host workspace path to the job API. Returns false when the path
+/// does not exist.
+async fn upload_host_path(
+    api: &JobApi,
+    volume: &str,
+    path: &str,
+    endpoint: &str,
+) -> anyhow::Result<bool> {
+    let dir = host_workspace_dir(volume);
+    let full = dir.join(path);
+    if !full.starts_with(&dir) || path.split('/').any(|c| c == "..") {
+        bail!("{path} is outside the workspace");
+    }
+    if tokio::fs::symlink_metadata(&full).await.is_err() {
+        return Ok(false);
+    }
+    // Same layout as `docker cp`: the archive's root is the path's last component.
+    let (parent, name) = match path.trim_end_matches('/').rsplit_once('/') {
+        Some((p, n)) => (dir.join(p), n.to_string()),
+        None => (dir.clone(), path.trim_end_matches('/').to_string()),
+    };
+    let mut cmd = Command::new("tar");
+    cmd.arg("-cf").arg("-").arg("-C").arg(&parent).arg(&name);
+    upload_tar(api, cmd, endpoint).await.map(|()| true)
+}
+
+async fn collect_host_outputs(
+    api: &JobApi,
+    job: &Job,
+    volume: &str,
+    status: &str,
+) -> anyhow::Result<()> {
+    for (i, path) in job.reports.iter().enumerate() {
+        match upload_host_path(api, volume, path, &format!("/reports/{i}")).await {
+            Ok(true) => {}
+            Ok(false) => tracing::info!("no test report at {path}"),
+            Err(e) => tracing::warn!("test report {path}: {e:#}"),
+        }
+    }
+    if let Some(a) = job
+        .artifacts
+        .as_ref()
+        .filter(|a| status == "success" || a.always)
+    {
+        for (i, path) in a.paths.iter().enumerate() {
+            if !upload_host_path(api, volume, path, &format!("/artifacts/{i}"))
+                .await
+                .with_context(|| format!("artifact {path}"))?
+            {
+                bail!("artifact {path}: not found in the workspace");
+            }
+        }
+    }
+    if let Some(c) = job
+        .cache
+        .as_ref()
+        .filter(|c| status == "success" && !c.exact)
+    {
+        let begin: serde_json::Value = api
+            .client
+            .post(format!("{}/api/v1/runner/job/cache", api.base))
+            .bearer_auth(&api.token)
+            .header("X-Bytewharf-Request", "1")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if begin["upload"] == true {
+            for (i, path) in c.paths.iter().enumerate() {
+                if let Err(e) = upload_host_path(api, volume, path, &format!("/cache/{i}")).await {
+                    tracing::warn!("cache path {path}: {e:#}");
+                }
+            }
+            api.post("/cache/done", None).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn send_generated_host(api: &JobApi, volume: &str, path: &str) -> anyhow::Result<()> {
+    let dir = host_workspace_dir(volume);
+    let full = dir.join(path);
+    if !full.starts_with(&dir) || path.split('/').any(|c| c == "..") {
+        bail!("{path} is outside the workspace");
+    }
+    let bytes = tokio::fs::read(full).await?;
+    if bytes.len() > 64 * 1024 {
+        bail!("{path} is larger than 64 KiB");
+    }
+    let res = api
+        .client
+        .post(format!("{}/api/v1/runner/job/generated", api.base))
+        .bearer_auth(&api.token)
+        .header("X-Bytewharf-Request", "1")
+        .header("Content-Type", "text/yaml; charset=utf-8")
+        .body(bytes)
+        .send()
+        .await?;
+    if !res.status().is_success() {
+        bail!("{}", res.text().await.unwrap_or_default());
+    }
+    Ok(())
+}
+
+async fn have_sh() -> bool {
+    static HAVE: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    *HAVE
+        .get_or_init(|| async {
+            Command::new("sh")
+                .args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|s| s.success())
+        })
+        .await
+}
+
+/// Runs one step directly on the runner's host, in the job's workspace directory. The step
+/// gets a clean environment: a few variables a shell needs, then the job's own variables
+/// and secrets, never the runner's (its token in particular).
+async fn run_host_step(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    job: &Job,
+    idx: usize,
+    step: &JobStep,
+    volume: &str,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<StepOutcome> {
+    let dir = host_workspace_dir(volume);
+    // `sh` where there is one (on Windows, Git for Windows provides it); otherwise the step
+    // becomes a batch file, so that every line of it runs.
+    let mut cmd = if cfg!(windows) && !have_sh().await {
+        let file = dir.join(format!(".bytewharf-step-{idx}.cmd"));
+        let body = format!(
+            "@echo {}\r\n{}\r\n",
+            if job.debug { "on" } else { "off" },
+            step.run
+                .lines()
+                .collect::<Vec<_>>()
+                .join("\r\nif errorlevel 1 exit /b %errorlevel%\r\n")
+        );
+        tokio::fs::write(&file, body).await?;
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(&file);
+        c
+    } else {
+        let script = if job.debug {
+            format!("set -ex\n{}", step.run)
+        } else {
+            format!("set -e\n{}", step.run)
+        };
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]);
+        c
+    };
+    cmd.env_clear();
+    for key in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "TMPDIR",
+        "USERPROFILE",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "PATHEXT",
+        "WINDIR",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Ok(v) = std::env::var(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd.current_dir(&dir)
+        .env("BYTEWHARF_EXECUTOR", &cfg.executor)
+        .env("BYTEWHARF_WORKSPACE", &dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in step.env.iter().chain(step.secrets.iter()) {
+        cmd.env(k, v);
+    }
+    let child = cmd.spawn().context("start host step")?;
+    collect_child_logs(cfg, api, idx, step, None, child, deadline).await
+}
+
+async fn collect_child_logs(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    idx: usize,
+    step: &JobStep,
+    container: Option<&str>,
+    mut child: tokio::process::Child,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<StepOutcome> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     for mut pipe in [
         Box::new(child.stdout.take().expect("piped"))
@@ -931,10 +1444,10 @@ async fn run_step(
         _ = wait_for_cancel(&api.cancelled) => StepOutcome::Cancelled,
     };
     if !matches!(outcome, StepOutcome::Exited(_)) {
-        let _ = Command::new(&cfg.docker)
-            .args(["kill", container])
-            .output()
-            .await;
+        if let Some(c) = container {
+            let _ = Command::new(&cfg.docker).args(["kill", c]).output().await;
+        }
+        let _ = child.kill().await;
         let _ = child.wait().await;
     }
     let _ = uploader.await;

@@ -1430,6 +1430,8 @@ pub(super) fn require_site_admin(user: &CurrentUser) -> ApiResult<()> {
 #[serde(deny_unknown_fields)]
 pub struct RunnerInput {
     name: String,
+    #[serde(default)]
+    executor: Option<String>,
 }
 
 pub async fn create_runner(
@@ -1444,10 +1446,14 @@ pub async fn create_runner(
             "runner name must be 1-63 lowercase letters, digits, '.', '-' or '_'",
         ));
     }
+    let executor = match input.executor {
+        Some(raw) => crate::completions::normalize_executor(&raw).map_err(ApiError::bad_request)?,
+        None => "docker".into(),
+    };
     let (token, hash) = new_token(RUNNER_TOKEN_PREFIX);
     let runner = state
         .store
-        .create_runner(name, hash, require_user(&user)?.id)
+        .create_runner_with_executor(name, hash, require_user(&user)?.id, executor)
         .await
         .map_err(|e| match e {
             StoreError::Conflict => {
@@ -1511,6 +1517,12 @@ pub struct ClaimInput {
     version: String,
     #[serde(default = "one")]
     capacity: i64,
+    #[serde(default = "default_executor")]
+    executor: String,
+}
+
+fn default_executor() -> String {
+    "docker".into()
 }
 
 fn one() -> i64 {
@@ -1580,16 +1592,21 @@ pub async fn claim(
                 "{bad:?} is not a valid label"
             )));
         }
+        let executor = crate::completions::normalize_executor(&info.executor)
+            .map_err(ApiError::bad_request)?;
         let info = crate::store::RunnerInfo {
             labels,
             version: info.version.chars().take(40).collect(),
             capacity: info.capacity.clamp(1, 32),
+            executor,
         };
         if info.labels != runner.labels
             || info.version != runner.version
             || info.capacity != runner.capacity
+            || info.executor != runner.executor
         {
             runner.labels = info.labels.clone();
+            runner.executor = info.executor.clone();
             state.store.update_runner_info(runner.id, info).await?;
         }
     }
@@ -1599,6 +1616,7 @@ pub async fn claim(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let labels: std::collections::BTreeSet<String> = runner.labels.iter().cloned().collect();
+    let runner_executor = runner.executor.clone();
 
     let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
     loop {
@@ -1606,9 +1624,13 @@ pub async fn claim(
         let notified = state.run_queued.notified();
         let (job_token, job_hash) = new_token(JOB_TOKEN_PREFIX);
         let have = labels.clone();
+        let exec = runner_executor.clone();
         let fits = move |spec: &str| {
             serde_json::from_str::<Job>(spec)
-                .map(|j| j.runs_on().iter().all(|l| have.contains(l)))
+                .map(|j| {
+                    j.runs_on().iter().all(|l| have.contains(l))
+                        && crate::completions::runner_matches_executor(&exec, j.executor())
+                })
                 .unwrap_or(true)
         };
         let org = state.settings.get().await;

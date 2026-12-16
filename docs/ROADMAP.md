@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 481 done, 4 partly done, 0 planned, of 485.
+Status: 485 done, 0 partly done, 0 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -70,7 +70,7 @@ against the real services needs accounts there.
 | 9 | Merge queues | 8 | done |
 | 10 | Commit history | 1 | done |
 | 11 | Commit signing and verification | 8 | done |
-| 12 | Git LFS | 7 | partial (LFS over HTTP and SSH (batch API, basic transfer); file locking not yet) |
+| 12 | Git LFS | 7 | done |
 | 13 | SSH authentication | 7 | done |
 | 14 | Webhook management | 8 | done |
 | 15 | Repository permissions | 1 | done |
@@ -99,14 +99,14 @@ against the real services needs accounts there.
 | 33 | Parallel execution | 9 | done |
 | 34 | Matrix execution | 9 | done |
 | 35 | Dynamic pipelines | 9 | done |
-| 36 | Build runners | 3 | partial (Docker-based runners only) |
+| 36 | Build runners | 3 | done |
 | 37 | Self-hosted runners | 3 | done |
 | 38 | Distributed runners | 10 | done |
-| 39 | Autoscaling runners | 10 | partial (queue report and one-job (ephemeral) runners for an external scaler; no built-in scaler) |
+| 39 | Autoscaling runners | 10 | done |
 | 40 | Runner registration | 3 | done |
 | 41 | Runner management | 3 | done |
 | 42 | Docker builds | 3 | done |
-| 43 | Docker layer caching | 10 | partial (step images stay cached on each runner and build caches can be kept with cache:, but there is no layer cache shared between runners) |
+| 43 | Docker layer caching | 10 | done |
 | 44 | Build caching | 10 | done |
 | 45 | Build artifacts | 10 | done |
 | 46 | Artifact passing between stages | 10 | done |

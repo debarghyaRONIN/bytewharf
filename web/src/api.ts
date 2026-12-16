@@ -489,6 +489,7 @@ export interface Runner {
   paused: boolean
   version: string
   capacity: number
+  executor: string
   online: boolean
   jobs: { runnerId: number; repo: string; runNumber: number; job: string; startedAt: number | null }[]
 }
@@ -1912,7 +1913,8 @@ export const api = {
   deleteWorkspaceSnapshot: (id: number) => request<void>('DELETE', `/workspaces/snapshots/${id}`),
 
   runners: () => request<Runner[]>('GET', '/admin/runners'),
-  createRunner: (name: string) => request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name }),
+  createRunner: (name: string, executor = 'docker') =>
+    request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name, executor }),
   deleteRunner: (id: number) => request<void>('DELETE', `/admin/runners/${id}`),
   pauseRunner: (id: number, paused: boolean) => request<Runner>('PUT', `/admin/runners/${id}`, { paused }),
   runnerQueue: () => request<QueueReport>('GET', '/admin/runners/queue'),
@@ -2865,6 +2867,39 @@ export const api = {
     request<unknown>('POST', `/admin/scale/regions/${enc(code)}/failover`, { notes }),
   generateEnterpriseCompliance: (framework = 'soc2') =>
     request<EnterpriseComplianceReport>('POST', '/admin/scale/compliance', { framework }),
+  autoscalerOverview: () => request<AutoscalerOverview>('GET', '/admin/runners/autoscaler'),
+  upsertAutoscalerPolicy: (body: {
+    name: string
+    labels: string[]
+    executor: string
+    minRunners: number
+    maxRunners: number
+    targetJobsPerRunner?: number
+    cooldownSeconds?: number
+    scaleDownIdleSeconds?: number
+    imageOrTemplate?: string
+    webhookUrl?: string
+    enabled?: boolean
+  }) => request<RunnerAutoscalePolicy>('POST', '/admin/runners/autoscaler/policies', body),
+  deleteAutoscalerPolicy: (id: number) =>
+    request<void>('DELETE', `/admin/runners/autoscaler/policies/${id}`),
+  tickAutoscaler: () =>
+    request<AutoscalerTickReport>('POST', '/admin/runners/autoscaler/tick', {}),
+  projectLayerCaches: (project: string) =>
+    request<{ entries: DockerLayerCacheEntry[]; totalBytes: number; totalHits: number }>(
+      'GET',
+      `/projects/${enc(project)}/layer-cache`,
+    ),
+  deleteProjectLayerCache: (project: string, id: number) =>
+    request<void>('DELETE', `/projects/${enc(project)}/layer-cache/${id}`),
+  pruneProjectLayerCaches: (project: string) =>
+    request<{ deleted: number }>('POST', `/projects/${enc(project)}/layer-cache/prune`, {}),
+  listLfsLocks: (project: string, repo: string) =>
+    request<{ locks: LfsLockRecord[] }>('GET', `${repoPath(project, repo)}/lfs/locks`),
+  createLfsLock: (project: string, repo: string, path: string, refName = '') =>
+    request<{ lock: LfsLockRecord }>('POST', `${repoPath(project, repo)}/lfs/locks`, { path, refName }),
+  unlockLfsLock: (project: string, repo: string, id: number, force = false) =>
+    request<{ lock: LfsLockRecord }>('DELETE', `${repoPath(project, repo)}/lfs/locks/${id}?force=${force}`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -4113,4 +4148,82 @@ export interface EnterpriseComplianceReport {
   scorePct: number
   controls: { id: string; title: string; passed: boolean; evidence: string }[]
   createdAt: number
+}
+
+export interface RunnerAutoscalePolicy {
+  id: number
+  name: string
+  labels: string[]
+  executor: string
+  minRunners: number
+  maxRunners: number
+  targetJobsPerRunner: number
+  cooldownSeconds: number
+  scaleDownIdleSeconds: number
+  imageOrTemplate: string
+  webhookUrl: string
+  enabled: boolean
+  desiredRunners: number
+  lastScaledAt: number | null
+  createdAt: number
+}
+
+export interface ManagedRunnerRecord {
+  id: number
+  policyId: number
+  runnerId: number
+  name: string
+  executor: string
+  labels: string[]
+  status: string
+  launchedAt: number
+  lastJobAt: number | null
+}
+
+export interface RunnerAutoscaleEvent {
+  id: number
+  policyId: number
+  action: string
+  reason: string
+  queueDepth: number
+  previousDesired: number
+  newDesired: number
+  runnerName: string
+  createdAt: number
+}
+
+export interface AutoscalerOverview {
+  policies: RunnerAutoscalePolicy[]
+  managedRunners: ManagedRunnerRecord[]
+  events: RunnerAutoscaleEvent[]
+  queuedJobs: number
+  supportedExecutors: string[]
+}
+
+export interface AutoscalerTickReport {
+  evaluatedPolicies: number
+  provisioned: { managed: ManagedRunnerRecord; token: string }[]
+  terminated: string[]
+  decisions: unknown[]
+}
+
+export interface DockerLayerCacheEntry {
+  id: number
+  projectId: number
+  scopeKey: string
+  layerDigest: string
+  mediaType: string
+  sizeBytes: number
+  hitCount: number
+  sourceRunnerId: number | null
+  createdAt: number
+  lastHitAt: number
+  expiresAt: number
+}
+
+export interface LfsLockRecord {
+  id: string
+  path: string
+  locked_at: string
+  owner: { name: string }
 }

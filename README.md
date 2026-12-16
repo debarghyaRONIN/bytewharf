@@ -3,7 +3,7 @@
 A self-hosted DevOps platform: Git hosting, pull requests, CI pipelines, an artifact registry and
 browser-based development environments, shipped as one Rust binary with a React UI.
 
-**Status:** phases 1-20 done (see the roadmap): accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
+**Status:** phases 1-36 done, all 485 roadmap items (see the roadmap): accounts, projects, roles, Git over HTTP and SSH, Git LFS, repository
 import and mirroring, code browsing, verified commit signatures, code owners, a merge queue,
 webhooks and URL-triggered pipelines, pipelines of parallel jobs (needs, matrices, conditions,
 retries, approvals, templates, chained and generated pipelines, schedules), artifacts, caches,
@@ -61,7 +61,8 @@ merge commits or whose commits do not apply cleanly.
 
 Add a public key under **Settings → SSH keys**, then clone with the SSH URL a repository page shows
 (`ssh://git@<host>:2222/<project>/<repo>.git`). Git LFS works over HTTP and SSH with no set-up:
-`git lfs track`, commit and push as usual.
+`git lfs track`, commit and push as usual. File locking works too: `git lfs lock <path>`, `git lfs locks`,
+`git lfs unlock <path>` (project admins can `--force` someone else's lock).
 
 To import a repository, tick **Import from another server** when creating one and give its http(s)
 URL, plus a username and password or token for a private one. Tick **Keep it as a read-only
@@ -76,6 +77,8 @@ push mirrors: servers that receive every branch and tag after each change.
 | `BYTEWHARF_RUNNER_CONCURRENCY` | `1` | (runner) How many jobs a runner runs at once |
 | `BYTEWHARF_RUNNER_LABELS` | (none) | (runner) Comma-separated labels jobs can ask for with `runs_on` |
 | `BYTEWHARF_RUNNER_EPHEMERAL` | off | (runner) `1`: run one job and exit, for autoscaled runners |
+| `BYTEWHARF_RUNNER_EXECUTOR` | `docker` | (runner) `docker`, `podman`, or `shell` to run steps on the runner's host; jobs choose with `executor:` |
+| `BYTEWHARF_RUNNER_BINARY` | next to the server | `bytewharf-runner` program the built-in autoscaler starts |
 | `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports, mirrors and webhooks reach loopback and private-network servers |
 
 ## Code review and events
