@@ -98,12 +98,12 @@ async fn environments_pipelines_approvals_freezes_and_rollback() {
         Some(json!({"slug": "web", "name": "Web App", "isPublic": false})),
     )
     .await;
-    // Grant bob Maintainer role on project `web`.
+    // Grant bob Writer role on project `web`.
     env.ok(
         &admin,
         "POST",
         "/api/v1/projects/web/access",
-        Some(json!({"user": "bob", "role": "maintainer"})),
+        Some(json!({"user": "bob", "role": "writer"})),
     )
     .await;
 
