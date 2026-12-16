@@ -1,5 +1,6 @@
 //! Wires Bytewharf's HTTP API, Git endpoints and web UI together.
 
+mod ai;
 mod api;
 mod appsec;
 mod audit;
@@ -1734,6 +1735,32 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{project}/appsec/threats",
             get(appsec::list_threats),
+        )
+        // AI & autonomous delivery (Phase 35)
+        .route("/mcp", post(ai::mcp_rpc))
+        .route("/ai/marketplace", get(ai::marketplace))
+        .route(
+            "/projects/{project}/ai/policy",
+            get(ai::get_policy).put(ai::update_policy),
+        )
+        .route(
+            "/projects/{project}/ai/agents",
+            get(ai::list_agents).post(ai::create_agent),
+        )
+        .route("/projects/{project}/ai/run", post(ai::invoke_agent))
+        .route("/projects/{project}/ai/runs", get(ai::list_runs))
+        .route(
+            "/projects/{project}/ai/runs/{id}/approve",
+            post(ai::approve_run),
+        )
+        .route("/projects/{project}/ai/audit", get(ai::list_audit))
+        .route(
+            "/projects/{project}/ai/graph",
+            get(ai::knowledge_graph).post(ai::add_graph_edge),
+        )
+        .route(
+            "/projects/{project}/ai/mcp-servers",
+            get(ai::list_mcp_servers).post(ai::register_mcp_server),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
         .layer(middleware::from_fn(require_json_for_writes))

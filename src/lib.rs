@@ -1,6 +1,7 @@
 //! Bytewharf: a self-hosted DevOps platform.
 
 pub mod access;
+pub mod ai;
 pub mod appsec;
 pub mod auth;
 pub mod chaos;

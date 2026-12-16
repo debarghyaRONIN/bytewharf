@@ -43,6 +43,7 @@ import { InsightsPanel } from '../components/InsightsPanel'
 import { ReleasesPanel } from '../components/ReleasesPanel'
 import { IntegrationsPanel } from '../components/IntegrationsPanel'
 import { AppSecPanel } from '../components/AppSecPanel'
+import { AiAssistantPanel } from '../components/AiAssistantPanel'
 import { TestingPanel } from '../components/TestingPanel'
 import { SecurityPanel } from '../components/SecurityPanel'
 import { SupplyChainPanel } from '../components/SupplyChainPanel'
@@ -176,6 +177,11 @@ export function ProjectPage() {
                 {!p.limited && (
                   <Tabs.Tab value="appsec" leftSection={<IconShieldCheck size={16} />}>
                     App &amp; AI Sec
+                  </Tabs.Tab>
+                )}
+                {!p.limited && (
+                  <Tabs.Tab value="ai" leftSection={<IconRocket size={16} />}>
+                    AI &amp; Agents
                   </Tabs.Tab>
                 )}
                 {!p.limited && (
@@ -372,6 +378,16 @@ export function ProjectPage() {
                   <AppSecPanel
                     projectSlug={p.slug}
                     canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                  />
+                </Tabs.Panel>
+              )}
+              {!p.limited && (
+                <Tabs.Panel value="ai" pt="md">
+                  <AiAssistantPanel
+                    projectSlug={p.slug}
+                    canWrite={has('pipelines.run') || has('code.write') || has('project.manage')}
+                    canApprove={has('pipelines.approve') || has('project.manage')}
+                    canManage={has('project.manage')}
                   />
                 </Tabs.Panel>
               )}

@@ -2838,6 +2838,26 @@ export const api = {
     request<{ detected: boolean; threatType: string; severity: string; action: string; ruleMatched: string; sanitizedText: string }>('POST', `/projects/${enc(project)}/appsec/inspect`, { kind, payload }),
   runtimeThreats: (project: string) =>
     request<RuntimeThreatEvent[]>('GET', `/projects/${enc(project)}/appsec/threats`),
+  aiMarketplace: () =>
+    request<{ slug: string; name: string; roleKind: string; description: string; scopes: string[] }[]>('GET', '/ai/marketplace'),
+  aiPolicy: (project: string) =>
+    request<AiAgentPolicy>('GET', `/projects/${enc(project)}/ai/policy`),
+  aiAgents: (project: string) =>
+    request<AiAgentDef[]>('GET', `/projects/${enc(project)}/ai/agents`),
+  installAiAgent: (
+    project: string,
+    body: { slug: string; name: string; roleKind: string; source?: string; description?: string; allowedScopes?: string[]; requiresApproval?: boolean },
+  ) => request<AiAgentDef>('POST', `/projects/${enc(project)}/ai/agents`, body),
+  runAiAgent: (
+    project: string,
+    body: { agentSlug: string; prompt: string; action?: string; targetEnv?: string },
+  ) => request<AiAgentRun>('POST', `/projects/${enc(project)}/ai/run`, body),
+  aiAgentRuns: (project: string) =>
+    request<AiAgentRun[]>('GET', `/projects/${enc(project)}/ai/runs`),
+  approveAiAgentRun: (project: string, id: number, approved: boolean) =>
+    request<AiAgentRun>('POST', `/projects/${enc(project)}/ai/runs/${id}/approve`, { approved }),
+  sdlcGraph: (project: string) =>
+    request<{ openCriticalHighVulns: number; openIncidents: number; staleFlags: number; potentialSavingsUsd: number; graphNodesCount: number; graphNodes: { key: string; kind: string; label: string }[]; graphEdges: { from: string; to: string; relation: string }[] }>('GET', `/projects/${enc(project)}/ai/graph`),
 }
 
 export type PackageFormat = 'helm' | 'npm' | 'pypi' | 'maven' | 'nuget' | 'go' | 'generic'
@@ -4038,4 +4058,36 @@ export interface RuntimeThreatEvent {
   ruleMatched: string
   excerpt: string
   detectedAt: number
+}
+
+export interface AiAgentPolicy {
+  projectId: number
+  allowAutoDeploy: boolean
+  allowAutoRollback: boolean
+  allowCodePatches: boolean
+  requireHumanApprovalForProd: boolean
+  maxActionsPerRun: number
+  allowedScopes: string[]
+}
+
+export interface AiAgentDef {
+  id: number
+  slug: string
+  name: string
+  roleKind: string
+  source: string
+  description: string
+  allowedScopes: string[]
+  requiresApproval: boolean
+}
+
+export interface AiAgentRun {
+  id: number
+  agentSlug: string
+  taskKind: string
+  prompt: string
+  targetEnv: string
+  status: string
+  outputMarkdown: string
+  createdAt: number
 }

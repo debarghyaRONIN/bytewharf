@@ -857,6 +857,22 @@ application, API, and LLM protection alongside active DAST:
   LLM prompt-injection jailbreaks, AWS/API secret leaks, and PII leakage (`inspect_ai_prompt`), and
   logs actionable threat telemetry.
 
+## AI and autonomous delivery (phase 35)
+
+`src/ai.rs`, `src/server/ai.rs`, `src/store/ai.rs`, migration `0035`. Embeds governed AI assistance,
+autonomous SDLC agents, an SDLC knowledge graph, and Model Context Protocol (MCP) support:
+
+- **Agent Marketplace, custom agents & SDLC synthesis (`ai_agents`, `ai_agent_runs`):** Ships
+  built-in pipeline, code review, SRE, security/IaC/K8s remediation, QA/coverage, flag cleanup, and
+  FinOps optimization agents grounded in live cross-module context (`synthesize_sdlc_agent`).
+- **Execution policies, HITL approvals & auditing (`ai_agent_policies`, `ai_agent_audit`):**
+  Enforces per-agent scopes, blocks unauthorized mutations, gates production or deployment actions
+  behind human-in-the-loop approvals (`POST …/approve`), and writes immutable audit records.
+- **SDLC knowledge graph & MCP (`sdlc_graph_nodes`, `sdlc_graph_edges`, `ai_mcp_servers`):**
+  Synchronizes catalog entities, services, incidents, findings, flags, and cost signals across
+  modules (`retrieve_sdlc_context`), registers external MCP servers, and serves `/api/v1/mcp` JSON-
+  RPC (`initialize`, `tools/list`, `tools/call`).
+
 ## Security model notes
 
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and

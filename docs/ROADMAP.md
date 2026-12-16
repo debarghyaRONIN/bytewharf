@@ -4,7 +4,7 @@
 
 Every capability on Bytewharf's target list, the phase that builds it, and where it stands.
 Phases are built one after another; each ships with end-to-end tests before the next starts.
-Status: 440 done, 4 partly done, 41 planned, of 485.
+Status: 475 done, 4 partly done, 6 planned, of 485.
 
 Bytewharf is an independent implementation. Capabilities named after another product's
 features are built from their general description, under Bytewharf's own names.
@@ -50,7 +50,7 @@ against the real services needs accounts there.
 | 32 | Release management | 90, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 484, 485 | done |
 | 33 | Integrations | 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 446, 448, 450 | done |
 | 34 | Application and AI security | 168, 193, 194, 195, 196, 197, 198, 199 | done |
-| 35 | AI and autonomous delivery | 20, 284, 300, 396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428 | planned |
+| 35 | AI and autonomous delivery | 20, 284, 300, 396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428 | done |
 | 36 | Scale and resilience | 451, 452, 453, 454, 455, 466 | planned |
 
 ## Capabilities by area
@@ -78,7 +78,7 @@ against the real services needs accounts there.
 | 17 | Required reviewers | 6 | done |
 | 18 | Repository backups | 14 | done |
 | 19 | Git synchronization | 7 | done |
-| 20 | Code review automation | 35 | planned |
+| 20 | Code review automation | 35 | done |
 
 ### 2. Continuous integration
 
@@ -397,7 +397,7 @@ against the real services needs accounts there.
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
 | 283 | Automated test execution | 10 | done |
-| 284 | AI-powered test generation | 35 | planned |
+| 284 | AI-powered test generation | 35 | done |
 | 285 | Browser automation | 26 | done |
 | 286 | End-to-end testing | 26 | done |
 | 287 | UI testing | 26 | done |
@@ -413,7 +413,7 @@ against the real services needs accounts there.
 | 297 | Test coverage reporting | 26 | done |
 | 298 | Test flakiness detection | 26 | done |
 | 299 | Test failure identification | 26 | done |
-| 300 | Automated test maintenance | 35 | planned |
+| 300 | Automated test maintenance | 35 | done |
 
 ### 13. Chaos engineering and resilience
 
@@ -534,44 +534,44 @@ against the real services needs accounts there.
 | 393 | Engineering KPI tracking | 31 | done |
 | 394 | Custom reporting | 31 | done |
 | 395 | Cross-platform engineering insights | 31 | done |
-| 396 | AI-generated analytics | 35 | planned |
+| 396 | AI-generated analytics | 35 | done |
 | 397 | Bottleneck identification | 31 | done |
 
 ### 18. AI and autonomous DevOps
 
 | # | Capability | Phase | Status |
 | --- | --- | --- | --- |
-| 398 | Built-in AI assistant | 35 | planned |
-| 399 | AI pipeline generation | 35 | planned |
-| 400 | AI pipeline optimization | 35 | planned |
-| 401 | AI-powered code review | 35 | planned |
-| 402 | AI build failure analysis | 35 | planned |
-| 403 | AI root cause analysis | 35 | planned |
-| 404 | AI deployment recommendations | 35 | planned |
-| 405 | AI rollback automation | 35 | planned |
-| 406 | AI infrastructure remediation | 35 | planned |
-| 407 | AI security remediation | 35 | planned |
-| 408 | AI Kubernetes manifest remediation | 35 | planned |
-| 409 | AI code coverage agents | 35 | planned |
-| 410 | AI feature flag cleanup | 35 | planned |
-| 411 | AI SRE agents | 35 | planned |
-| 412 | AI incident investigation | 35 | planned |
-| 413 | AI test generation | 35 | planned |
-| 414 | AI test maintenance | 35 | planned |
-| 415 | AI cost optimization | 35 | planned |
-| 416 | AI-powered service discovery | 35 | planned |
-| 417 | AI agent orchestration | 35 | planned |
-| 418 | Autonomous software delivery workflows | 35 | planned |
-| 419 | Human-in-the-loop approvals | 35 | planned |
-| 420 | Agent permission boundaries | 35 | planned |
-| 421 | Agent execution policies | 35 | planned |
-| 422 | Agent activity auditing | 35 | planned |
-| 423 | Agent marketplace | 35 | planned |
-| 424 | Custom AI agent integration | 35 | planned |
-| 425 | Model Context Protocol (MCP) integration | 35 | planned |
-| 426 | SDLC knowledge graph | 35 | planned |
-| 427 | Cross-module context retrieval | 35 | planned |
-| 428 | AI engineering recommendations | 35 | planned |
+| 398 | Built-in AI assistant | 35 | done |
+| 399 | AI pipeline generation | 35 | done |
+| 400 | AI pipeline optimization | 35 | done |
+| 401 | AI-powered code review | 35 | done |
+| 402 | AI build failure analysis | 35 | done |
+| 403 | AI root cause analysis | 35 | done |
+| 404 | AI deployment recommendations | 35 | done |
+| 405 | AI rollback automation | 35 | done |
+| 406 | AI infrastructure remediation | 35 | done |
+| 407 | AI security remediation | 35 | done |
+| 408 | AI Kubernetes manifest remediation | 35 | done |
+| 409 | AI code coverage agents | 35 | done |
+| 410 | AI feature flag cleanup | 35 | done |
+| 411 | AI SRE agents | 35 | done |
+| 412 | AI incident investigation | 35 | done |
+| 413 | AI test generation | 35 | done |
+| 414 | AI test maintenance | 35 | done |
+| 415 | AI cost optimization | 35 | done |
+| 416 | AI-powered service discovery | 35 | done |
+| 417 | AI agent orchestration | 35 | done |
+| 418 | Autonomous software delivery workflows | 35 | done |
+| 419 | Human-in-the-loop approvals | 35 | done |
+| 420 | Agent permission boundaries | 35 | done |
+| 421 | Agent execution policies | 35 | done |
+| 422 | Agent activity auditing | 35 | done |
+| 423 | Agent marketplace | 35 | done |
+| 424 | Custom AI agent integration | 35 | done |
+| 425 | Model Context Protocol (MCP) integration | 35 | done |
+| 426 | SDLC knowledge graph | 35 | done |
+| 427 | Cross-module context retrieval | 35 | done |
+| 428 | AI engineering recommendations | 35 | done |
 
 ### 19. Integrations and automation
 
