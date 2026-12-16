@@ -26,11 +26,12 @@ use super::ci::{
     spec, unauthorized,
 };
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
+use crate::access::Perm;
 use crate::auth::hash_token;
 use crate::gitrepo::{GitError, Signature};
 use crate::pipeline::{self, Cache, Job, JobKind};
 use crate::store::{
-    BuildFile, NewFile, PipelineCache, Repo, Role, Run, RunJob, RunStatus, StoreError, TestRun,
+    BuildFile, NewFile, PipelineCache, Repo, Run, RunJob, RunStatus, StoreError, TestRun,
     TestSummary, now_millis,
 };
 
@@ -527,7 +528,7 @@ pub async fn run_artifacts(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): Path<(String, String, i64)>,
 ) -> ApiResult<Json<Vec<ArtifactView>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let run = load_run(&state, &repo, number).await?;
     let now = now_millis();
     Ok(Json(
@@ -549,7 +550,7 @@ pub async fn artifact_download(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number, id)): Path<(String, String, i64, i64)>,
 ) -> ApiResult<Response> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let run = load_run(&state, &repo, number).await?;
     let file = state.store.build_file(id).await?;
     if file.run_id != Some(run.id) || file.job_id.is_none() {
@@ -603,7 +604,7 @@ pub async fn run_tests(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): Path<(String, String, i64)>,
 ) -> ApiResult<Json<RunTests>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let run = load_run(&state, &repo, number).await?;
     let mut by_test: BTreeMap<(String, String, String), TestView> = BTreeMap::new();
     let mut order: Vec<(String, String, String)> = Vec::new();
@@ -669,7 +670,7 @@ pub async fn repo_tests(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<TestSummary>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.store.test_summaries(repo.id, 30).await?))
 }
 
@@ -685,7 +686,7 @@ pub async fn test_history(
     Path((project, repo)): Path<(String, String)>,
     Query(q): Query<TestQuery>,
 ) -> ApiResult<Json<Vec<TestRun>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(
         state
             .store
@@ -699,7 +700,7 @@ pub async fn list_caches(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<PipelineCache>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.store.caches(repo.id).await?))
 }
 
@@ -708,7 +709,7 @@ pub async fn delete_cache(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesRun).await?;
     let files = state.store.delete_cache(repo.id, id).await?;
     remove_files(&state, files).await;
     Ok(StatusCode::NO_CONTENT)
@@ -940,11 +941,10 @@ pub(super) async fn notify_approval(
         let users: Vec<i64> = if approvers.is_empty() {
             state
                 .store
-                .list_members(repo.project_id)
+                .users_with(repo.project_id, Some(repo.id), Perm::PipelinesApprove)
                 .await?
                 .into_iter()
-                .filter(|m| m.role >= Role::Writer)
-                .map(|m| m.user_id)
+                .map(|(id, _)| id)
                 .collect()
         } else {
             let mut ids = Vec::new();
@@ -1048,7 +1048,7 @@ pub async fn validate_pipeline(
     Path((project, repo)): Path<(String, String)>,
     JsonBody(input): JsonBody<ValidateInput>,
 ) -> ApiResult<Json<Validation>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     if input.source.len() > MAX_EDIT_BYTES {
         return Err(ApiError::bad_request("the file is too large"));
     }
@@ -1131,10 +1131,10 @@ pub async fn commit_file(
 ) -> ApiResult<(StatusCode, Json<Committed>)> {
     let me = require_user(&user)?.clone();
     let (role, repo) = load_repo_role(&state, &user, &project, &repo).await?;
-    if role < Role::Writer {
+    if !role.has(Perm::CodeWrite) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "you need write access to this repository",
+            "you need the code.write permission in this repository",
         ));
     }
     if input.content.len() > MAX_EDIT_BYTES {
@@ -1187,7 +1187,7 @@ pub async fn commit_file(
     };
     let rules = state.store.branch_rules(repo.id).await?;
     if let Some(e) = crate::protection::effective(&rules, &target) {
-        let bypass = role == Role::Admin && e.admins_bypass;
+        let bypass = role.has(Perm::ReposManage) && e.admins_bypass;
         if !bypass && (e.require_pull_request || e.require_signed_commits || e.require_merge_queue)
         {
             return Err(ApiError::new(

@@ -8,12 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    ApiError, AppState, CurrentUser, JsonBody, clear_session_cookie, session_cookie_header,
-    valid_branch, valid_slug,
+    ApiError, AppState, CurrentUser, JsonBody, clear_session_cookie, valid_branch, valid_slug,
 };
-use crate::auth::{
-    self, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, TOKEN_PREFIX, hash_password, hash_token, new_token,
-};
+use crate::access::{Access, Perm, Perms};
+use crate::auth::{self, TOKEN_PREFIX, hash_password, hash_token, new_token};
 use crate::store::{ApiToken, Member, Project, Repo, Role, StoreError, User};
 
 pub(super) type ApiResult<T> = Result<T, ApiError>;
@@ -22,11 +20,6 @@ pub(super) fn require_user(user: &CurrentUser) -> ApiResult<&User> {
     user.0
         .as_ref()
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))
-}
-
-fn with_session(state: &AppState, status: StatusCode, token: &str, user: User) -> Response {
-    let cookie = session_cookie_header(token, state.config.base_url.starts_with("https://"));
-    (status, [(header::SET_COOKIE, cookie)], Json(user)).into_response()
 }
 
 pub(super) fn char_len(s: &str) -> usize {
@@ -38,8 +31,9 @@ pub(super) fn char_len(s: &str) -> usize {
 
 pub async fn setup_status(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
     let n = state.store.count_users().await?;
+    let open = state.settings.get().await.open_signup;
     Ok(Json(
-        json!({ "needsFirstUser": n == 0, "signupOpen": n == 0 || state.config.open_signup }),
+        json!({ "needsFirstUser": n == 0, "signupOpen": n == 0 || open }),
     ))
 }
 
@@ -55,7 +49,7 @@ pub async fn signup(
     State(state): State<AppState>,
     JsonBody(input): JsonBody<SignupInput>,
 ) -> ApiResult<Response> {
-    if state.store.count_users().await? > 0 && !state.config.open_signup {
+    if state.store.count_users().await? > 0 && !state.settings.get().await.open_signup {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "sign-up is closed; ask an admin for an account",
@@ -71,16 +65,7 @@ pub async fn signup(
     if !valid_email(&email) {
         return Err(ApiError::bad_request("enter a valid email address"));
     }
-    if char_len(&input.password) < MIN_PASSWORD_LEN {
-        return Err(ApiError::bad_request(format!(
-            "password must be at least {MIN_PASSWORD_LEN} characters"
-        )));
-    }
-    if input.password.len() > MAX_PASSWORD_LEN {
-        return Err(ApiError::bad_request(format!(
-            "password must be at most {MAX_PASSWORD_LEN} bytes"
-        )));
-    }
+    super::identity::check_new_password(&input.password)?;
 
     let hash = hash_password(input.password).await?;
     let user = state
@@ -94,11 +79,10 @@ pub async fn signup(
             ),
             other => other.into(),
         })?;
-    let token = state.auth.start_session(user.id).await?;
-    Ok(with_session(&state, StatusCode::CREATED, &token, user))
+    super::identity::begin_session(&state, &user, StatusCode::CREATED).await
 }
 
-fn valid_email(s: &str) -> bool {
+pub(super) fn valid_email(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else {
         return false;
     };
@@ -109,27 +93,6 @@ fn valid_email(s: &str) -> bool {
         && s.len() <= 254
         && !s.contains(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == ',')
         && !domain.contains('@')
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LoginInput {
-    login: String,
-    password: String,
-}
-
-pub async fn login(
-    State(state): State<AppState>,
-    JsonBody(input): JsonBody<LoginInput>,
-) -> ApiResult<Response> {
-    match state.auth.login(input.login.trim(), &input.password).await {
-        Ok((user, token)) => Ok(with_session(&state, StatusCode::OK, &token, user)),
-        Err(auth::AuthError::Invalid) => Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "wrong username or password",
-        )),
-        Err(e) => Err(e.into()),
-    }
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
@@ -204,14 +167,27 @@ pub async fn delete_token(
 // ---------------------------------------------------------------------------------------------
 // Projects
 
-/// Loads a project and checks the caller holds at least `min` in it. A project the caller cannot
-/// read is reported as not found, so private project names do not leak.
+/// Loads a project and checks the caller holds `need` in it. A project the caller cannot see
+/// is reported as not found, so private project names do not leak.
 pub(super) async fn load_project(
     state: &AppState,
     user: &CurrentUser,
     slug: &str,
-    min: Role,
-) -> ApiResult<(Project, Role)> {
+    need: Perm,
+) -> ApiResult<(Project, Access)> {
+    let (project, access) = find_project(state, user, slug, None).await?;
+    require(&access, need)?;
+    Ok((project, access))
+}
+
+/// A project and the caller's access to it (in one repository when `repo_id` is given),
+/// checking only that they may see it at all.
+pub(super) async fn find_project(
+    state: &AppState,
+    user: &CurrentUser,
+    slug: &str,
+    repo_id: Option<i64>,
+) -> ApiResult<(Project, Access)> {
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "project not found");
     let project = state
         .store
@@ -221,17 +197,30 @@ pub(super) async fn load_project(
             StoreError::NotFound => not_found(),
             other => other.into(),
         })?;
-    let role = state.auth.project_role(user.0.as_ref(), &project).await?;
-    if role == Role::None {
+    let access = state
+        .auth
+        .access(user.0.as_ref(), &project, repo_id)
+        .await?;
+    if !access.visible() {
         return Err(not_found());
     }
-    if role < min {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            format!("you need the {} role in this project", min.as_str()),
-        ));
+    super::settings::check_project_two_factor(state, user, &project).await?;
+    Ok((project, access))
+}
+
+/// Refuses a request whose caller lacks `need`. Without even read access the answer is "not
+/// found", as for something that does not exist.
+pub(super) fn require(access: &Access, need: Perm) -> ApiResult<()> {
+    if access.has(need) {
+        return Ok(());
     }
-    Ok((project, role))
+    if !access.has(Perm::Read) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not found"));
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        format!("you need the {} permission here", need.key()),
+    ))
 }
 
 pub(super) async fn load_repo(
@@ -239,9 +228,21 @@ pub(super) async fn load_repo(
     user: &CurrentUser,
     project: &str,
     repo: &str,
-    min: Role,
+    need: Perm,
 ) -> ApiResult<(Project, Repo)> {
-    let (project, _) = load_project(state, user, project, min).await?;
+    let (project, repo, _) = load_repo_access(state, user, project, repo, need).await?;
+    Ok((project, repo))
+}
+
+/// A repository and what the caller may do in it, checking they hold `need` there.
+pub(super) async fn load_repo_access(
+    state: &AppState,
+    user: &CurrentUser,
+    project: &str,
+    repo: &str,
+    need: Perm,
+) -> ApiResult<(Project, Repo, Access)> {
+    let (project, _) = find_project(state, user, project, None).await?;
     let repo = state
         .store
         .repo_by_slug(project.id, repo.to_string())
@@ -250,7 +251,15 @@ pub(super) async fn load_repo(
             StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "repository not found"),
             other => other.into(),
         })?;
-    Ok((project, repo))
+    let access = state
+        .auth
+        .access(user.0.as_ref(), &project, Some(repo.id))
+        .await?;
+    if !access.has(Perm::Read) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "repository not found"));
+    }
+    require(&access, need)?;
+    Ok((project, repo, access))
 }
 
 pub async fn list_projects(
@@ -279,6 +288,24 @@ pub async fn create_project(
     JsonBody(input): JsonBody<ProjectInput>,
 ) -> ApiResult<(StatusCode, Json<Project>)> {
     let user = require_user(&user)?;
+    let org = super::settings::effective(&state, None).await?;
+    if org.project_creation == "permitted"
+        && !state
+            .auth
+            .org_perms(user)
+            .await?
+            .has(Perm::OrgProjectsCreate)
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "creating projects is limited to people with the org.projects.create permission",
+        ));
+    }
+    if input.is_public && !org.allow_public_projects {
+        return Err(ApiError::bad_request(
+            "public projects are turned off for this organization",
+        ));
+    }
     let slug = input.slug.trim().to_lowercase();
     let mut name = input.name.trim().to_string();
     if name.is_empty() {
@@ -319,7 +346,11 @@ pub async fn create_project(
 pub struct ProjectWithRole {
     #[serde(flatten)]
     project: Project,
+    /// The built-in role the caller's permissions amount to.
     role: Role,
+    permissions: Perms,
+    /// Sees the project only through roles on some of its repositories.
+    limited: bool,
 }
 
 pub async fn get_project(
@@ -327,8 +358,13 @@ pub async fn get_project(
     Extension(user): Extension<CurrentUser>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<ProjectWithRole>> {
-    let (project, role) = load_project(&state, &user, &slug, Role::Reader).await?;
-    Ok(Json(ProjectWithRole { project, role }))
+    let (project, access) = find_project(&state, &user, &slug, None).await?;
+    Ok(Json(ProjectWithRole {
+        project,
+        role: access.role(),
+        permissions: access.perms,
+        limited: access.limited && !access.has(Perm::Read),
+    }))
 }
 
 pub async fn list_members(
@@ -336,7 +372,7 @@ pub async fn list_members(
     Extension(user): Extension<CurrentUser>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Vec<Member>>> {
-    let (project, _) = load_project(&state, &user, &slug, Role::Reader).await?;
+    let (project, _) = load_project(&state, &user, &slug, Perm::Read).await?;
     Ok(Json(state.store.list_members(project.id).await?))
 }
 
@@ -363,7 +399,7 @@ pub async fn set_member(
     Path((slug, username)): Path<(String, String)>,
     JsonBody(input): JsonBody<MemberInput>,
 ) -> ApiResult<Json<Member>> {
-    let (project, _) = load_project(&state, &user, &slug, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &slug, Perm::ProjectManage).await?;
     if input.role == Role::None {
         return Err(ApiError::bad_request(
             "role must be reader, writer or admin",
@@ -377,7 +413,7 @@ pub async fn set_member(
     Ok(Json(Member {
         user_id: target.id,
         username: target.username,
-        role: input.role,
+        role: input.role.as_str().to_string(),
     }))
 }
 
@@ -386,7 +422,7 @@ pub async fn remove_member(
     Extension(user): Extension<CurrentUser>,
     Path((slug, username)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &slug, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &slug, Perm::ProjectManage).await?;
     let target = member_target(&state, &username).await?;
     state
         .store
@@ -435,9 +471,19 @@ pub async fn list_repos(
     Extension(user): Extension<CurrentUser>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Vec<RepoView>>> {
-    let (project, _) = load_project(&state, &user, &slug, Role::Reader).await?;
+    let (project, access) = find_project(&state, &user, &slug, None).await?;
     let mut views = Vec::new();
     for repo in state.store.list_repos(project.id).await? {
+        // Someone who sees the project through repository roles sees only those repositories.
+        if !access.has(Perm::Read)
+            && !state
+                .auth
+                .access(user.0.as_ref(), &project, Some(repo.id))
+                .await?
+                .has(Perm::Read)
+        {
+            continue;
+        }
         views.push(view_repo(&state, &project, repo).await?);
     }
     Ok(Json(views))
@@ -462,10 +508,12 @@ pub async fn create_repo(
     Path(slug): Path<String>,
     JsonBody(input): JsonBody<RepoInput>,
 ) -> ApiResult<(StatusCode, Json<RepoView>)> {
-    let (project, _) = load_project(&state, &user, &slug, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &slug, Perm::ReposManage).await?;
     let repo_slug = input.slug.trim().to_lowercase();
     let branch = if input.default_branch.is_empty() {
-        "main".to_string()
+        super::settings::effective(&state, Some(&project))
+            .await?
+            .default_branch
     } else {
         input.default_branch
     };
@@ -524,7 +572,7 @@ pub async fn get_repo(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<Json<RepoView>> {
-    let (project, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (project, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(view_repo(&state, &project, repo).await?))
 }
 
@@ -533,7 +581,7 @@ pub async fn delete_repo(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     state.store.delete_repo(repo.id).await?;
     if let Err(e) = state.git.delete(repo.id).await {
         tracing::warn!(
@@ -570,7 +618,7 @@ pub async fn branches(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<Response> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.git.branches(repo.id).await?).into_response())
 }
 
@@ -580,7 +628,7 @@ pub async fn tree(
     Path((project, repo)): Path<(String, String)>,
     Query(q): Query<BrowseQuery>,
 ) -> ApiResult<Response> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.git.tree(repo.id, &q.git_ref(&repo), q.path()).await?).into_response())
 }
 
@@ -590,7 +638,7 @@ pub async fn file(
     Path((project, repo)): Path<(String, String)>,
     Query(q): Query<BrowseQuery>,
 ) -> ApiResult<Response> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.git.file(repo.id, &q.git_ref(&repo), q.path()).await?).into_response())
 }
 
@@ -600,7 +648,7 @@ pub async fn commits(
     Path((project, repo)): Path<(String, String)>,
     Query(q): Query<BrowseQuery>,
 ) -> ApiResult<Response> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let limit = q.limit.filter(|l| (1..=500).contains(l)).unwrap_or(50);
     let mut commits = state
         .git

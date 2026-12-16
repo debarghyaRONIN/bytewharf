@@ -25,8 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{ApiResult, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
+use crate::access::Perm;
 use crate::auth::{hash_token, new_token};
-use crate::store::{NewWorkspace, Role, StoreError, User, Workspace, WorkspaceStatus, now_millis};
+use crate::store::{NewWorkspace, StoreError, User, Workspace, WorkspaceStatus, now_millis};
 use crate::workspace::{ContainerSpec, ContainerState};
 
 pub const GIT_TOKEN_PREFIX: &str = "bwk_";
@@ -160,7 +161,7 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<Workspace>)> {
     let user = require_user(&current)?.clone();
     workspaces_enabled(&state)?;
-    let (_, repo) = load_repo(&state, &current, &input.project, &input.repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &current, &input.project, &input.repo, Perm::Read).await?;
     let branch = input
         .branch
         .filter(|b| !b.is_empty())
@@ -345,7 +346,7 @@ pub async fn open(
         &CurrentUser(Some(user.clone())),
         &ws.project,
         &ws.repo,
-        Role::Reader,
+        Perm::Read,
     )
     .await?;
     let (ticket, hash) = new_token(TICKET_PREFIX);

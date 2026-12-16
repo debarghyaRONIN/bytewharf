@@ -3,7 +3,9 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Result, Store, StoreError, USER_COLUMNS, User, now_millis, user_row};
+use super::{
+    Result, Store, StoreError, USER_COLUMN_COUNT, USER_COLUMNS, User, now_millis, user_row,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,8 +85,12 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
 }
 
 /// The owner may still read the workspace's project: a site admin, a member, or a public project.
-const OWNER_HAS_ACCESS: &str = "(u.is_admin OR p.is_public OR EXISTS (
-        SELECT 1 FROM memberships m WHERE m.project_id = p.id AND m.user_id = w.user_id))";
+fn owner_has_access() -> String {
+    format!(
+        "(u.is_admin OR p.is_public OR {})",
+        super::can_see_project("w.user_id", "p.id")
+    )
+}
 
 pub struct NewWorkspace {
     pub user_id: i64,
@@ -237,7 +243,7 @@ impl Store {
                      WHERE w.git_token_hash = ?1"
                 ),
                 [token_hash],
-                |r| Ok((user_row(r)?, r.get(6)?)),
+                |r| Ok((user_row(r)?, r.get(USER_COLUMN_COUNT)?)),
             )
             .optional()?
             .ok_or(StoreError::NotFound)
@@ -314,7 +320,8 @@ impl Store {
             conn.query_row(
                 &format!(
                     "{WS_SELECT} JOIN workspace_sessions s ON s.workspace_id = w.id
-                     WHERE s.token_hash = ?1 AND w.label = ?2 AND s.expires_at > ?3 AND {OWNER_HAS_ACCESS}"
+                     WHERE s.token_hash = ?1 AND w.label = ?2 AND s.expires_at > ?3 AND u.disabled = 0 AND {}",
+                    owner_has_access()
                 ),
                 params![session_hash, label, now_millis()],
                 ws_row,

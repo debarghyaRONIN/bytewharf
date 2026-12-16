@@ -21,9 +21,10 @@ use tokio_util::io::ReaderStream;
 
 use super::api::{ApiResult, load_project};
 use super::{ApiError, AppState, CurrentUser, valid_slug};
+use crate::access::{Perm, Perms};
 use crate::auth::{AuthError, hash_token};
 use crate::registry::{BlobError, digest_of, valid_digest, valid_image_name, valid_tag};
-use crate::store::{ManifestRefused, NewManifest, Project, Role, StoreError, TagInfo, User};
+use crate::store::{ManifestRefused, NewManifest, Project, StoreError, TagInfo, User};
 
 /// Prefix of the short-lived registry password a pipeline run receives.
 pub const REGISTRY_TOKEN_PREFIX: &str = "bwi_";
@@ -125,34 +126,44 @@ async fn access(
     state: &AppState,
     who: &Principal,
     slug: &str,
-    need: Role,
+    need: Perm,
 ) -> Result<Project, Response> {
     let project = match state.store.project_by_slug(slug.to_string()).await {
         Ok(p) => Some(p),
         Err(StoreError::NotFound) => None,
         Err(e) => return Err(internal(e)),
     };
-    let role = match (&project, who) {
-        (None, _) => Role::None,
-        (Some(p), Principal::Pipeline { project_id }) if p.id == *project_id => Role::Writer,
+    let perms = match (&project, who) {
+        (None, _) => Perms::NONE,
+        (Some(p), Principal::Pipeline { project_id }) if p.id == *project_id => {
+            Perms::of(&[Perm::Read, Perm::RegistryPush])
+        }
         (Some(p), Principal::Pipeline { .. }) => {
             if p.is_public {
-                Role::Reader
+                Perms::of(&[Perm::Read])
             } else {
-                Role::None
+                Perms::NONE
             }
         }
-        (Some(p), Principal::User(u)) => state
-            .auth
-            .project_role(Some(u), p)
-            .await
-            .map_err(internal)?,
+        (Some(p), Principal::User(u)) => {
+            state
+                .auth
+                .access(Some(u), p, None)
+                .await
+                .map_err(internal)?
+                .perms
+        }
         (Some(p), Principal::Anonymous) => {
-            state.auth.project_role(None, p).await.map_err(internal)?
+            state
+                .auth
+                .access(None, p, None)
+                .await
+                .map_err(internal)?
+                .perms
         }
     };
     let anonymous = matches!(who, Principal::Anonymous);
-    if role < Role::Reader {
+    if !perms.has(Perm::Read) {
         return Err(if anonymous {
             unauthorized()
         } else {
@@ -163,7 +174,7 @@ async fn access(
             )
         });
     }
-    if role < need {
+    if !perms.has(need) {
         return Err(if anonymous {
             unauthorized()
         } else {
@@ -249,9 +260,9 @@ async fn dispatch(state: &AppState, rest: &str, req: Request) -> Response {
     };
     let method = req.method().clone();
     let need = if matches!(method, Method::GET | Method::HEAD) {
-        Role::Reader
+        Perm::Read
     } else {
-        Role::Writer
+        Perm::RegistryPush
     };
     let project = match access(state, &who, project, need).await {
         Ok(p) => p,
@@ -643,7 +654,7 @@ impl Ctx<'_> {
         if !valid_slug(project) || !valid_image_name(image) || !valid_digest(digest) {
             return Ok(false);
         }
-        let Ok(source) = access(self.state, self.who, project, Role::Reader).await else {
+        let Ok(source) = access(self.state, self.who, project, Perm::Read).await else {
             return Ok(false);
         };
         let store = &self.state.store;
@@ -861,7 +872,7 @@ pub async fn list_images(
     Extension(user): Extension<CurrentUser>,
     Path(project): Path<String>,
 ) -> ApiResult<Json<ImagesView>> {
-    let (project, _) = load_project(&state, &user, &project, Role::Reader).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::Read).await?;
     Ok(Json(ImagesView {
         registry: registry_host(&state.config.base_url),
         images: state.store.list_images(project.id).await?,
@@ -890,7 +901,7 @@ pub async fn image_tags(
     Path(project): Path<String>,
     Query(q): Query<ImageQuery>,
 ) -> ApiResult<Json<Vec<TagInfo>>> {
-    let (project, _) = load_project(&state, &user, &project, Role::Reader).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::Read).await?;
     let image = load_image(&state, &project, &q.name).await?;
     Ok(Json(state.store.image_tags(image).await?))
 }
@@ -901,7 +912,7 @@ pub async fn delete_tag(
     Path((project, tag)): Path<(String, String)>,
     Query(q): Query<ImageQuery>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Role::Writer).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::RegistryPush).await?;
     let image = load_image(&state, &project, &q.name).await?;
     state
         .store
@@ -920,7 +931,7 @@ pub async fn delete_image(
     Path(project): Path<String>,
     Query(q): Query<ImageQuery>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::RegistryDelete).await?;
     let image = load_image(&state, &project, &q.name).await?;
     state.store.delete_image(image).await?;
     Ok(StatusCode::NO_CONTENT)

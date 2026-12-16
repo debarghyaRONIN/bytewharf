@@ -7,26 +7,34 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod access;
+mod audit;
 mod branch_rules;
 mod builds;
 mod ci;
 mod events;
+mod identity;
 mod pulls;
 mod registry;
 mod review;
 mod sources;
 mod workspaces;
+pub use access::*;
+pub use audit::*;
 pub use branch_rules::*;
 pub use builds::*;
 pub use ci::*;
 pub use events::*;
+pub use identity::*;
 pub use pulls::*;
 pub use registry::*;
 pub use review::*;
 pub use sources::*;
 pub use workspaces::*;
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
+
+use crate::access::Scope;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +118,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0010_build_execution",
         include_str!("../migrations/0010_build_execution.sql"),
     ),
+    (
+        "0011_identity",
+        include_str!("../migrations/0011_identity.sql"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -181,9 +193,17 @@ pub struct User {
     pub password_hash: String,
     pub is_admin: bool,
     pub created_at: i64,
+    /// A disabled account cannot sign in or use its tokens and keys.
+    pub disabled: bool,
+    /// `local`, or the slug of the sign-in provider that created the account.
+    pub source: String,
+    /// Two-factor authentication is on.
+    pub two_factor: bool,
 }
 
-const USER_COLUMNS: &str = "u.id, u.username, u.email, u.password_hash, u.is_admin, u.created_at";
+pub(crate) const USER_COLUMNS: &str = "u.id, u.username, u.email, u.password_hash, u.is_admin, u.created_at, u.disabled, u.source, u.totp_enabled_at IS NOT NULL";
+/// How many columns [`USER_COLUMNS`] has, for queries that select more after them.
+pub(crate) const USER_COLUMN_COUNT: usize = 9;
 
 fn user_row(r: &Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -193,6 +213,9 @@ fn user_row(r: &Row) -> rusqlite::Result<User> {
         password_hash: r.get(3)?,
         is_admin: r.get(4)?,
         created_at: r.get(5)?,
+        disabled: r.get(6)?,
+        source: r.get(7)?,
+        two_factor: r.get(8)?,
     })
 }
 
@@ -223,7 +246,17 @@ impl Store {
             .map_err(conflict)?;
             let id = tx.last_insert_rowid();
             tx.commit()?;
-            Ok(User { id, username, email, password_hash, is_admin, created_at: now })
+            Ok(User {
+                id,
+                username,
+                email,
+                password_hash,
+                is_admin,
+                created_at: now,
+                disabled: false,
+                source: "local".into(),
+                two_factor: false,
+            })
         })
         .await
     }
@@ -401,15 +434,6 @@ impl Role {
             Role::Admin => "admin",
         }
     }
-
-    fn parse(s: &str) -> Role {
-        match s {
-            "reader" => Role::Reader,
-            "writer" => Role::Writer,
-            "admin" => Role::Admin,
-            _ => Role::None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -439,31 +463,13 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
     })
 }
 
+/// A user's role directly on a project.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
     pub user_id: i64,
     pub username: String,
-    pub role: Role,
-}
-
-fn admin_count(tx: &Transaction, project_id: i64) -> Result<i64> {
-    Ok(tx.query_row(
-        "SELECT COUNT(*) FROM memberships WHERE project_id = ?1 AND role = 'admin'",
-        [project_id],
-        |r| r.get(0),
-    )?)
-}
-
-fn member_role(conn: &Connection, project_id: i64, user_id: i64) -> Result<Role> {
-    let role: Option<String> = conn
-        .query_row(
-            "SELECT role FROM memberships WHERE project_id = ?1 AND user_id = ?2",
-            params![project_id, user_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(role.map_or(Role::None, |r| Role::parse(&r)))
+    pub role: String,
 }
 
 impl Store {
@@ -487,8 +493,9 @@ impl Store {
             .map_err(conflict)?;
             let id = tx.last_insert_rowid();
             tx.execute(
-                "INSERT INTO memberships (project_id, user_id, role) VALUES (?1, ?2, 'admin')",
-                params![id, creator],
+                "INSERT INTO role_bindings (scope, scope_id, user_id, role_id, created_at)
+                 VALUES ('project', ?1, ?2, ?3, ?4)",
+                params![id, creator, ADMIN_ROLE, now],
             )?;
             tx.commit()?;
             Ok(Project {
@@ -517,8 +524,33 @@ impl Store {
         .await
     }
 
-    /// Projects a user can see: public ones, ones they belong to, and all of them for a site
-    /// admin. A `user_id` of 0 means an anonymous visitor.
+    /// Changes a project's name, description or visibility; `None` keeps a value.
+    pub async fn update_project(
+        &self,
+        id: i64,
+        name: Option<String>,
+        description: Option<String>,
+        is_public: Option<bool>,
+    ) -> Result<Project> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE projects SET name = COALESCE(?1, name), description = COALESCE(?2, description),
+                        is_public = COALESCE(?3, is_public) WHERE id = ?4",
+                params![name, description, is_public, id],
+            )?;
+            conn.query_row(
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects p WHERE p.id = ?1"),
+                [id],
+                project_row,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)
+        })
+        .await
+    }
+
+    /// Projects a user can see: public ones, ones a role binding gives them, and all of them for
+    /// a site admin. A `user_id` of 0 means an anonymous visitor.
     pub async fn list_visible_projects(
         &self,
         user_id: i64,
@@ -527,9 +559,9 @@ impl Store {
         self.call(move |conn| {
             let mut stmt = conn.prepare(&format!(
                 "SELECT {PROJECT_COLUMNS} FROM projects p
-                  WHERE ?1 OR p.is_public
-                     OR EXISTS (SELECT 1 FROM memberships m WHERE m.project_id = p.id AND m.user_id = ?2)
-                  ORDER BY p.slug"
+                  WHERE ?1 OR p.is_public OR {}
+                  ORDER BY p.slug",
+                can_see_project("?2", "p.id")
             ))?;
             let rows = stmt.query_map(params![is_admin, user_id], project_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -537,22 +569,19 @@ impl Store {
         .await
     }
 
-    pub async fn member_role(&self, project_id: i64, user_id: i64) -> Result<Role> {
-        self.call(move |conn| member_role(conn, project_id, user_id))
-            .await
-    }
-
+    /// The users bound directly to a project, and their roles there.
     pub async fn list_members(&self, project_id: i64) -> Result<Vec<Member>> {
         self.call(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT u.id, u.username, m.role FROM memberships m JOIN users u ON u.id = m.user_id
-                  WHERE m.project_id = ?1 ORDER BY u.username",
+                "SELECT u.id, u.username, r.name FROM role_bindings b
+                   JOIN users u ON u.id = b.user_id JOIN roles r ON r.id = b.role_id
+                  WHERE b.scope = 'project' AND b.scope_id = ?1 ORDER BY u.username",
             )?;
             let rows = stmt.query_map([project_id], |r| {
                 Ok(Member {
                     user_id: r.get(0)?,
                     username: r.get(1)?,
-                    role: Role::parse(&r.get::<_, String>(2)?),
+                    role: r.get(2)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -560,47 +589,30 @@ impl Store {
         .await
     }
 
-    /// Adds a user to a project or changes their role. Refuses to demote the last admin, so a
-    /// project can never be left without anyone able to manage it.
+    /// Gives a user a built-in role on a project. Refuses to leave the project without anyone
+    /// able to manage it.
     pub async fn set_member(&self, project_id: i64, user_id: i64, role: Role) -> Result<()> {
-        self.call(move |conn| {
-            let tx = conn.transaction()?;
-            if role != Role::Admin
-                && member_role(&tx, project_id, user_id)? == Role::Admin
-                && admin_count(&tx, project_id)? <= 1
-            {
-                return Err(StoreError::LastAdmin);
-            }
-            tx.execute(
-                "INSERT INTO memberships (project_id, user_id, role) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role",
-                params![project_id, user_id, role.as_str()],
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await
+        let role_id = builtin_role_id(role).ok_or(StoreError::NotFound)?;
+        self.set_binding(Scope::Project, project_id, Subject::User(user_id), role_id)
+            .await
+            .map(|_| ())
     }
 
-    /// Removes a user from a project, refusing to remove the last admin.
+    /// Removes a user's direct role on a project.
     pub async fn remove_member(&self, project_id: i64, user_id: i64) -> Result<()> {
-        self.call(move |conn| {
-            let tx = conn.transaction()?;
-            match member_role(&tx, project_id, user_id)? {
-                Role::None => return Err(StoreError::NotFound),
-                Role::Admin if admin_count(&tx, project_id)? <= 1 => {
-                    return Err(StoreError::LastAdmin);
-                }
-                _ => {}
-            }
-            tx.execute(
-                "DELETE FROM memberships WHERE project_id = ?1 AND user_id = ?2",
-                params![project_id, user_id],
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await
+        let id = self
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT id FROM role_bindings WHERE scope = 'project' AND scope_id = ?1 AND user_id = ?2",
+                    params![project_id, user_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .ok_or(StoreError::NotFound)
+            })
+            .await?;
+        self.remove_binding(Scope::Project, Some(project_id), id)
+            .await
     }
 }
 
@@ -873,7 +885,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            s.member_role(private.id, alice.id).await.unwrap(),
+            s.project_access(alice.id, private.id, None)
+                .await
+                .unwrap()
+                .role(),
             Role::Admin
         );
         let count = |id, admin| {

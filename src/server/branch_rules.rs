@@ -7,8 +7,9 @@ use axum::http::StatusCode;
 
 use super::api::{ApiResult, load_repo};
 use super::{ApiError, AppState, CurrentUser, JsonBody};
+use crate::access::Perm;
 use crate::protection;
-use crate::store::{BranchRule, BranchRuleSettings, Role, StoreError};
+use crate::store::{BranchRule, BranchRuleSettings, StoreError};
 
 fn checked(s: BranchRuleSettings) -> ApiResult<BranchRuleSettings> {
     protection::validate(&s).map_err(ApiError::bad_request)?;
@@ -31,7 +32,7 @@ pub async fn list(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<BranchRule>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.store.branch_rules(repo.id).await?))
 }
 
@@ -41,7 +42,7 @@ pub async fn create(
     Path((project, repo)): Path<(String, String)>,
     JsonBody(input): JsonBody<BranchRuleSettings>,
 ) -> ApiResult<(StatusCode, Json<BranchRule>)> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     let rule = state
         .store
         .create_branch_rule(repo.id, checked(input)?)
@@ -56,7 +57,7 @@ pub async fn update(
     Path((project, repo, id)): Path<(String, String, i64)>,
     JsonBody(input): JsonBody<BranchRuleSettings>,
 ) -> ApiResult<Json<BranchRule>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     let rule = state
         .store
         .update_branch_rule(repo.id, id, checked(input)?)
@@ -70,7 +71,7 @@ pub async fn delete(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     state
         .store
         .delete_branch_rule(repo.id, id)

@@ -1,0 +1,21 @@
+<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:unused="urn:unused" ID="_resp" Version="2.0" IssueInstant="2026-12-16T10:00:00Z" Destination="https://bw.example/api/v1/sso/corp/acs" InResponseTo="_req1">
+  <saml:Issuer>https://idp.example</saml:Issuer><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#_resp"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>0RDfc0Lgz1QYNaA6eGk5YvGkI0nveEwoViNVblrPqec=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>jJ2k4Ur5FiejTwgXI+pmZY2jeTSyLY7KwTQeHZH6AwT0ZaJkQdIIm2DcWMDKTc6Gb3P+5obwsmcsyQ04N0YtEjKuYJIYsegydBlCxiDDwgniAUs6s5pxt8azWLMJIuYhh97mVzL3TgpfXVeZXUVTH1r5o25tGqa6DPZvaHXtywCL0IaZOsI677hPKX1zzZexnA9n64xeBT09/zhfQmvRw04kSlWG9X9cq+gksRPynAjTlLcnHuuSd8Kc7pKKdw8GAlnRiHieAnhxcdlWSQX3lPLk4vbKsaju95U4l3Bc8trD8rliCTax0/JW9H/tECWOqCztyAdm2YhmoZrbqbvQLQ==</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIDDTCCAfWgAwIBAgIUFNJ3s0/Z1ZFdX/aNIbCqrDJfIf8wDQYJKoZIhvcNAQELBQAwFjEUMBIGA1UEAwwLaWRwLmV4YW1wbGUwHhcNMjYxMjE2MDk1ODE2WhcNMzYxMjEzMDk1ODE2WjAWMRQwEgYDVQQDDAtpZHAuZXhhbXBsZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAL9f/bLcwmoYr27TDv15c2Il1JXdIrKFhXfsnWjfBh0ODTIUZTY6rChg1pJTrZn91wkx4kNme7VjuRtmrV3nLGSOZTDDFGL91mjw/9nd+CvR8idC/75yCw/1mTjq2WpT+62JF7TZQLpizULsib1c243N7xSvK38av4YqbM2Hdty0SXCCuKYZ2zPwxQvdvxogTtVuHrmCHzC4XRUbblvKbG3bCHvHGw5Dsqxq28+0fMAH2emSIROpW1fPktoSS4Pdwq3hHj4lQLYMOK1l+cH/NDu+qY4QaY7AkWqpkb5fVfaRXIEkUoXLWbTAW8e8I6EAtS/PAQLohh4P61QjaMUUh3UCAwEAAaNTMFEwHQYDVR0OBBYEFJ73/d3AjUtQtJAGs6K7ZSkweN7WMB8GA1UdIwQYMBaAFJ73/d3AjUtQtJAGs6K7ZSkweN7WMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAGrMKvtYyY5p2WXi/bc6Ynykg+AOWvL+0+23xVYNhEt3db5wAwa35Bs+w2dfrp6vkr3nOf3YwM7h6ChghxOVd7yINhpWqilSWOoS3J3PA7iVmGgD+9Y0BNb17gkfG35jV5BIRbIZvGJAI0GpHwOsdQzHyBHBcp8I26atw4wHQMTphYnGkQqoYB+RYAclPsvOwD3gzjigP/v1GqNb199A4VujVPYwy17i8gPTAn2LN9YLtW8xVmoFA+Ffra/4ifPQnSiHH0vJs+RDzDovbETvGPQnerWIDIiwqiycSOExKGaTIHGcuJJ54f0N/d1v5LH2dlNwtHvbaywiRynB/NGFnlo=</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature>
+  <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>
+  <Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ID="_assert" Version="2.0" IssueInstant="2026-12-16T10:00:00Z">
+    <Issuer>https://idp.example</Issuer>
+    <Subject>
+      <NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">kim@corp.example</NameID>
+      <SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">
+        <SubjectConfirmationData Recipient="https://bw.example/api/v1/sso/corp/acs" InResponseTo="_req1" NotOnOrAfter="2026-12-16T10:05:00Z"/>
+      </SubjectConfirmation>
+    </Subject>
+    <Conditions NotBefore="2026-12-16T09:59:00Z" NotOnOrAfter="2026-12-16T10:05:00Z">
+      <AudienceRestriction><Audience>https://bw.example/api/v1/sso/corp/metadata</Audience></AudienceRestriction>
+    </Conditions>
+    <AttributeStatement>
+      <Attribute Name="username" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:basic"><AttributeValue xsi:type="xs:string">kim</AttributeValue></Attribute>
+      <Attribute Name="groups"><AttributeValue xsi:type="xs:string">R&amp;D &lt;core&gt;</AttributeValue><AttributeValue xsi:type="xs:string">ops</AttributeValue></Attribute>
+      <Attribute Name="note" FriendlyName="a&quot;b"><AttributeValue>tab	and "quotes"</AttributeValue></Attribute>
+    </AttributeStatement>
+  </Assertion>
+</samlp:Response>

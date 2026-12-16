@@ -11,6 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 
+use crate::access::{Access, Perm, Perms, builtin};
 use crate::store::{Project, Role, Store, StoreError, User, now_millis};
 
 pub const SESSION_COOKIE: &str = "bytewharf_session";
@@ -109,11 +110,29 @@ impl Auth {
             }
             Err(e) => return Err(e.into()),
         };
-        if !check_password(user.password_hash.clone(), password.to_string()).await {
+        if !check_password(user.password_hash.clone(), password.to_string()).await || user.disabled
+        {
             return Err(AuthError::Invalid);
         }
         let token = self.start_session(user.id).await?;
         Ok((user, token))
+    }
+
+    /// Checks a username-or-email and password without starting a session.
+    pub async fn check_login(&self, login: &str, password: &str) -> Result<User, AuthError> {
+        let user = match self.store.user_by_login(login.to_string()).await {
+            Ok(u) => u,
+            Err(StoreError::NotFound) => {
+                check_password(DUMMY_HASH.clone(), password.to_string()).await;
+                return Err(AuthError::Invalid);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if !check_password(user.password_hash.clone(), password.to_string()).await || user.disabled
+        {
+            return Err(AuthError::Invalid);
+        }
+        Ok(user)
     }
 
     /// Creates a session for a user and returns its token.
@@ -131,6 +150,13 @@ impl Auth {
     /// Accepted, in order: the session cookie; `Authorization: Bearer <api token>`; HTTP Basic
     /// auth with a username and either an API token or the account password (what Git sends).
     pub async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<User>, AuthError> {
+        match self.authenticate_any(headers).await? {
+            Some(u) if u.disabled => Err(AuthError::Invalid),
+            other => Ok(other),
+        }
+    }
+
+    async fn authenticate_any(&self, headers: &HeaderMap) -> Result<Option<User>, AuthError> {
         let now = now_millis();
 
         if let Some(session) = session_cookie(headers) {
@@ -174,7 +200,11 @@ impl Auth {
                 }
                 Err(e) => return Err(e.into()),
             };
-            if !check_password(user.password_hash.clone(), secret.to_string()).await {
+            // With two-factor authentication on, a password alone is not enough: Git and
+            // other HTTP clients must use a token.
+            if user.two_factor
+                || !check_password(user.password_hash.clone(), secret.to_string()).await
+            {
                 return Err(AuthError::Invalid);
             }
             return Ok(Some(user));
@@ -183,24 +213,47 @@ impl Auth {
         Err(AuthError::Invalid)
     }
 
-    /// What a user may do in a project. Site admins are project admins everywhere; anyone,
-    /// including anonymous visitors, may read a public project.
+    /// What a user may do in a project, and in one of its repositories when `repo_id` is
+    /// given. Site admins may do everything; anyone, including anonymous visitors, may read a
+    /// public project.
+    pub async fn access(
+        &self,
+        user: Option<&User>,
+        project: &Project,
+        repo_id: Option<i64>,
+    ) -> Result<Access, StoreError> {
+        let mut access = Access::default();
+        if let Some(u) = user.filter(|u| !u.disabled) {
+            if u.is_admin {
+                access.perms = builtin(Role::Admin);
+                return Ok(access);
+            }
+            access = self.store.project_access(u.id, project.id, repo_id).await?;
+        }
+        if project.is_public {
+            access.perms.insert(Perm::Read);
+        }
+        Ok(access)
+    }
+
+    /// The built-in role a user's access in a project amounts to.
     pub async fn project_role(
         &self,
         user: Option<&User>,
         project: &Project,
     ) -> Result<Role, StoreError> {
-        let mut role = Role::None;
-        if let Some(u) = user {
-            if u.is_admin {
-                return Ok(Role::Admin);
-            }
-            role = self.store.member_role(project.id, u.id).await?;
+        Ok(self.access(user, project, None).await?.role())
+    }
+
+    /// The organization permissions a user holds: all of them for a site admin.
+    pub async fn org_perms(&self, user: &User) -> Result<Perms, StoreError> {
+        if user.disabled {
+            return Ok(Perms::NONE);
         }
-        if role == Role::None && project.is_public {
-            role = Role::Reader;
+        if user.is_admin {
+            return Ok(Perms::all());
         }
-        Ok(role)
+        self.store.org_perms(user.id).await
     }
 }
 

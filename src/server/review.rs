@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{ApiResult, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody};
+use crate::access::{Access, Perm};
 use crate::gitrepo::{Commit, GitError, MergeMethod, MergeRequest, Signature, Verification};
 use crate::store::{
-    GpgKey, MergeRecord, PrState, PullRequest, QueueEntry, QueueStatus, QueueTest, Repo, Role,
-    RunStatus, StoreError,
+    GpgKey, MergeRecord, PrState, PullRequest, QueueEntry, QueueStatus, QueueTest, Repo, RunStatus,
+    StoreError,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -432,7 +433,7 @@ pub async fn list_queue(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<QueueEntry>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.store.queue(repo.id).await?))
 }
 
@@ -443,7 +444,7 @@ pub async fn enqueue(
     JsonBody(input): JsonBody<EnqueueInput>,
 ) -> ApiResult<(StatusCode, Json<QueueEntry>)> {
     let who = require_user(&user)?.clone();
-    let (project, repo) = load_repo(&state, &user, &project_slug, &repo, Role::Writer).await?;
+    let (project, repo) = load_repo(&state, &user, &project_slug, &repo, Perm::PullsMerge).await?;
     let pr = super::pulls::load_pr(&state, &repo, number).await?;
     if pr.state != PrState::Open {
         return Err(ApiError::new(
@@ -454,8 +455,11 @@ pub async fn enqueue(
     if let Some(reason) = repo.read_only_reason() {
         return Err(ApiError::new(StatusCode::CONFLICT, reason));
     }
-    let role = state.auth.project_role(Some(&who), &project).await?;
-    let blockers = super::pulls::blockers(&state, &repo, &pr, role).await?;
+    let access = state
+        .auth
+        .access(Some(&who), &project, Some(repo.id))
+        .await?;
+    let blockers = super::pulls::blockers(&state, &repo, &pr, access).await?;
     if !blockers.is_empty() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -494,7 +498,7 @@ pub async fn dequeue(
     Path((project, repo, number)): PrPath,
 ) -> ApiResult<StatusCode> {
     let who = require_user(&user)?.clone();
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = super::pulls::load_pr(&state, &repo, number).await?;
     let Some(entry) = state.store.queue_entry_for(pr.id).await? else {
         return Err(ApiError::new(
@@ -504,7 +508,7 @@ pub async fn dequeue(
     };
     // Writers, and whoever queued it or wrote the pull request.
     if entry.enqueued_by_id != who.id && pr.author_id != who.id {
-        load_repo(&state, &user, &project, &repo.slug, Role::Writer).await?;
+        load_repo(&state, &user, &project, &repo.slug, Perm::PullsMerge).await?;
     }
     let _guard = state.queue_lock.0.lock().await;
     state.store.remove_queue_entry(entry.id).await?;
@@ -627,7 +631,7 @@ async fn step(state: &AppState, repo: &Repo, entry: &QueueEntry) -> ApiResult<bo
     }
 
     // Waiting: check the pull request may still merge, then build and test its merge result.
-    let blockers = super::pulls::blockers(state, repo, &pr, Role::Writer).await?;
+    let blockers = super::pulls::blockers(state, repo, &pr, Access::default()).await?;
     if !blockers.is_empty() {
         let msg = format!("branch protection: {}", blockers.join("; "));
         fail(state, repo, &pr, entry, &msg).await?;

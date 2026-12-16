@@ -1,17 +1,21 @@
 //! Wires Bytewharf's HTTP API, Git endpoints and web UI together.
 
 mod api;
+mod audit;
 mod branch_rules;
 mod builds;
 mod ci;
 mod events;
 mod git;
+mod identity;
 mod lfs;
 mod pulls;
 mod registry;
 mod review;
+mod settings;
 mod sources;
 mod ssh;
+mod sso;
 mod ui;
 mod workspaces;
 
@@ -39,7 +43,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tower_http::trace::TraceLayer;
 
-use crate::auth::{Auth, AuthError, SESSION_COOKIE, SESSION_TTL_MS};
+use crate::auth::{Auth, AuthError, SESSION_COOKIE};
 use crate::config::Config;
 use crate::crypto::SecretBox;
 use crate::gitrepo::{GitError, GitManager};
@@ -67,6 +71,10 @@ pub struct AppState {
     pub deliveries: events::Deliveries,
     pub queue_lock: review::QueueLock,
     pub run_lock: ci::RunLock,
+    /// Organization settings, cached.
+    pub settings: settings::SettingsCache,
+    /// For talking to sign-in providers.
+    pub http: reqwest::Client,
 }
 
 impl AppState {
@@ -85,7 +93,12 @@ impl AppState {
             bin: config.docker.clone(),
             instance: instance_id(&config.data_dir)?,
         };
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?;
         Ok(Self {
+            settings: settings::SettingsCache::new(store.clone(), config.open_signup),
+            http,
             docker,
             activity: Default::default(),
             syncs: Default::default(),
@@ -113,9 +126,140 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/setup", get(api::setup_status))
         .route("/auth/signup", post(api::signup))
-        .route("/auth/login", post(api::login))
+        .route("/auth/login", post(identity::login))
+        .route(
+            "/auth/login/two-factor",
+            post(identity::login_second_factor),
+        )
         .route("/auth/logout", post(api::logout))
         .route("/user", get(api::current_user))
+        .route("/user/password", put(identity::change_password))
+        .route("/user/sessions", get(identity::list_sessions))
+        .route(
+            "/user/sessions/others",
+            axum::routing::delete(identity::end_other_sessions),
+        )
+        .route(
+            "/user/sessions/{id}",
+            axum::routing::delete(identity::end_session),
+        )
+        .route("/user/two-factor", get(identity::two_factor_status))
+        .route("/user/two-factor/setup", post(identity::two_factor_setup))
+        .route("/user/two-factor/enable", post(identity::two_factor_enable))
+        .route(
+            "/user/two-factor/disable",
+            post(identity::two_factor_disable),
+        )
+        .route(
+            "/user/two-factor/recovery-codes",
+            post(identity::two_factor_recovery_codes),
+        )
+        .route("/user/identities", get(identity::list_identities))
+        .route(
+            "/user/identities/{provider}",
+            axum::routing::delete(identity::unlink_identity),
+        )
+        .route("/user/access", get(identity::my_access))
+        .route("/users", get(identity::search_users))
+        .route("/permissions", get(identity::permission_catalog))
+        .route("/roles", get(identity::list_roles))
+        .route("/groups", get(identity::list_groups))
+        .route("/groups/{id}/members", get(identity::group_members))
+        .route(
+            "/admin/users",
+            get(identity::admin_list_users).post(identity::admin_create_user),
+        )
+        .route(
+            "/admin/users/{username}",
+            axum::routing::patch(identity::admin_update_user),
+        )
+        .route(
+            "/admin/users/{username}/two-factor",
+            axum::routing::delete(identity::admin_reset_two_factor),
+        )
+        .route(
+            "/admin/users/{username}/access",
+            get(identity::admin_user_access),
+        )
+        .route("/admin/roles", post(identity::create_role))
+        .route(
+            "/admin/roles/{id}",
+            put(identity::update_role).delete(identity::delete_role),
+        )
+        .route("/admin/groups", post(identity::create_group))
+        .route(
+            "/admin/groups/{id}",
+            put(identity::update_group).delete(identity::delete_group),
+        )
+        .route(
+            "/admin/groups/{id}/members/{username}",
+            put(identity::add_group_member).delete(identity::remove_group_member),
+        )
+        .route(
+            "/admin/resource-groups",
+            get(identity::list_resource_groups).post(identity::create_resource_group),
+        )
+        .route(
+            "/admin/resource-groups/{id}",
+            put(identity::update_resource_group).delete(identity::delete_resource_group),
+        )
+        .route(
+            "/admin/resource-groups/{id}/access",
+            get(identity::resource_group_bindings).post(identity::add_resource_group_binding),
+        )
+        .route(
+            "/admin/resource-groups/{id}/access/{binding}",
+            axum::routing::delete(identity::remove_resource_group_binding),
+        )
+        .route(
+            "/admin/access",
+            get(identity::org_bindings).post(identity::add_org_binding),
+        )
+        .route(
+            "/admin/access/{id}",
+            axum::routing::delete(identity::remove_org_binding),
+        )
+        .route(
+            "/admin/settings",
+            get(settings::get_org).patch(settings::update_org),
+        )
+        .route(
+            "/admin/sso-providers",
+            get(sso::list_providers).post(sso::create_provider),
+        )
+        .route(
+            "/admin/sso-providers/{id}",
+            put(sso::update_provider).delete(sso::delete_provider),
+        )
+        .route("/admin/audit", get(audit::org_audit))
+        .route("/admin/audit/verify", get(audit::verify))
+        .route("/admin/audit/export", get(audit::export))
+        .route("/sso/providers", get(sso::public_providers))
+        .route("/sso/{slug}/start", get(sso::start))
+        .route("/sso/{slug}/callback", get(sso::callback))
+        .route("/sso/{slug}/acs", post(sso::acs))
+        .route("/sso/{slug}/metadata", get(sso::metadata))
+        .route(
+            "/projects/{project}/access",
+            get(identity::project_bindings).post(identity::add_project_binding),
+        )
+        .route(
+            "/projects/{project}/access/{id}",
+            axum::routing::delete(identity::remove_project_binding),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/access",
+            get(identity::repo_bindings).post(identity::add_repo_binding),
+        )
+        .route(
+            "/projects/{project}/repos/{repo}/access/{id}",
+            axum::routing::delete(identity::remove_repo_binding),
+        )
+        .route(
+            "/projects/{project}/settings",
+            get(settings::get_project).patch(settings::update_project),
+        )
+        .route("/projects/{project}/audit", get(audit::project_audit))
         .route(
             "/user/tokens",
             get(api::list_tokens).post(api::create_token),
@@ -174,7 +318,10 @@ pub fn router(state: AppState) -> Router {
             "/projects",
             get(api::list_projects).post(api::create_project),
         )
-        .route("/projects/{project}", get(api::get_project))
+        .route(
+            "/projects/{project}",
+            get(api::get_project).patch(settings::edit_project),
+        )
         .route("/projects/{project}/members", get(api::list_members))
         .route(
             "/projects/{project}/members/{username}",
@@ -391,7 +538,15 @@ pub fn router(state: AppState) -> Router {
         .route("/runner/job/files/{id}", get(builds::download))
         .route("/runner/queue", get(builds::runner_queue))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
-        .layer(middleware::from_fn(require_json_for_writes));
+        .layer(middleware::from_fn(require_json_for_writes))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_two_factor,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            audit::audit_layer,
+        ));
 
     Router::new()
         .nest("/api/v1", api)
@@ -505,9 +660,14 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
 
 fn signed_out_route(path: &str) -> bool {
     path.starts_with("/api/v1/runner/")
+        || path.starts_with("/api/v1/sso/")
         || matches!(
             path,
-            "/api/v1/setup" | "/api/v1/auth/login" | "/api/v1/auth/signup" | "/api/v1/auth/logout"
+            "/api/v1/setup"
+                | "/api/v1/auth/login"
+                | "/api/v1/auth/login/two-factor"
+                | "/api/v1/auth/signup"
+                | "/api/v1/auth/logout"
         )
         || !(path.starts_with("/api/") || path.starts_with("/git/"))
 }
@@ -515,7 +675,11 @@ fn signed_out_route(path: &str) -> bool {
 /// Blocks cross-site form posts: a request that changes data must be JSON (which browsers cannot
 /// send cross-site without a CORS preflight) or carry the custom X-Bytewharf-Request header.
 async fn require_json_for_writes(req: Request, next: Next) -> Response {
-    let safe = matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+    // Identity providers post SAML responses as forms, from their own site; the response is
+    // checked by its signature and the pending sign-in it answers, not by a cookie.
+    let path = req.uri().path();
+    let saml_post = path.starts_with("/api/v1/sso/") && path.ends_with("/acs");
+    let safe = saml_post || matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS");
     let json = req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -532,12 +696,41 @@ async fn require_json_for_writes(req: Request, next: Next) -> Response {
     }
 }
 
-pub(crate) fn session_cookie_header(token: &str, secure: bool) -> String {
+pub(crate) fn session_cookie_header(token: &str, max_age_secs: i64, secure: bool) -> String {
     format!(
-        "{SESSION_COOKIE}={token}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}",
-        SESSION_TTL_MS / 1000,
+        "{SESSION_COOKIE}={token}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{}",
         if secure { "; Secure" } else { "" }
     )
+}
+
+/// With two-factor authentication required by the organization, someone signed in without
+/// it can only reach what they need to turn it on.
+async fn require_two_factor(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let needs = req
+        .extensions()
+        .get::<CurrentUser>()
+        .and_then(|u| u.0.as_ref())
+        .is_some_and(|u| !u.two_factor);
+    if needs && state.settings.get().await.require_two_factor {
+        let path = req.uri().path();
+        let allowed = path == "/api/v1/user"
+            || path.starts_with("/api/v1/user/two-factor")
+            || path.starts_with("/api/v1/auth/")
+            || path.starts_with("/api/v1/sso/")
+            || path.starts_with("/api/v1/runner/")
+            || path == "/api/v1/setup";
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "your organization requires two-factor authentication; turn it on in your settings",
+                    "code": "two_factor_required",
+                })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 pub(crate) fn clear_session_cookie() -> String {

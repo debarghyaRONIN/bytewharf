@@ -22,13 +22,14 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use super::api::{ApiResult, load_project, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
+use crate::access::{Access, Perm};
 use crate::auth::{hash_token, new_token};
 use crate::cron::Schedule;
 use crate::gitrepo::GitError;
 use crate::pipeline::expr::{self, Value};
 use crate::pipeline::{self, Job, JobKind, Loader, PIPELINE_PATH};
 use crate::store::{
-    JobApproval, JobStatus, NewJob, NewRun, PipelineSchedule, PrState, Repo, Role, Run, RunJob,
+    JobApproval, JobStatus, NewJob, NewRun, PipelineSchedule, PrState, Repo, Run, RunJob,
     RunStatus, RunStep, ScheduleFields, StoreError, now_millis,
 };
 
@@ -695,7 +696,7 @@ pub async fn list_runs(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): RepoPath,
 ) -> ApiResult<Json<Vec<Run>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.store.list_runs(repo.id, 100).await?))
 }
 
@@ -714,7 +715,7 @@ pub async fn start_run(
     JsonBody(input): JsonBody<ManualInput>,
 ) -> ApiResult<(StatusCode, Json<Run>)> {
     let starter = require_user(&user)?.clone();
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesRun).await?;
     let sha = branch_sha(&state, &repo, &input.branch).await?;
     let created = create_run(
         &state,
@@ -813,23 +814,16 @@ async fn run_ref(state: &AppState, run_id: i64) -> Option<RunRef> {
     })
 }
 
-/// A repository and the role the user has in its project.
+/// A repository the user may read, and what they may do in it.
 pub(super) async fn load_repo_role(
     state: &AppState,
     user: &CurrentUser,
     project: &str,
     repo: &str,
-) -> ApiResult<(Role, Repo)> {
-    let (project, role) = load_project(state, user, project, Role::Reader).await?;
-    let repo = state
-        .store
-        .repo_by_slug(project.id, repo.to_string())
-        .await
-        .map_err(|e| match e {
-            StoreError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "repository not found"),
-            other => other.into(),
-        })?;
-    Ok((role, repo))
+) -> ApiResult<(Access, Repo)> {
+    let (_, repo, access) =
+        super::api::load_repo_access(state, user, project, repo, Perm::Read).await?;
+    Ok((access, repo))
 }
 
 pub(super) async fn load_run(state: &AppState, repo: &Repo, number: i64) -> ApiResult<Run> {
@@ -840,15 +834,15 @@ pub(super) async fn load_run(state: &AppState, repo: &Repo, number: i64) -> ApiR
 }
 
 /// Whether `user` may approve `job` now, and the reason if not.
-fn may_approve(job: &RunJob, spec: &Job, user: &str, role: Role) -> Result<(), &'static str> {
+fn may_approve(job: &RunJob, spec: &Job, user: &str, access: Access) -> Result<(), &'static str> {
     if job.status != JobStatus::Waiting {
         return Err("this job is not waiting for approval");
     }
     let JobKind::Approval { approvers, .. } = &spec.kind else {
         return Err("this job does not take approvals");
     };
-    if role < Role::Writer {
-        return Err("only writers can approve");
+    if !access.has(Perm::PipelinesApprove) {
+        return Err("you need the pipelines.approve permission");
     }
     if !approvers.is_empty() && !approvers.iter().any(|a| a == user) {
         return Err("you are not one of this job's approvers");
@@ -928,7 +922,7 @@ pub async fn cancel_run(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): RunPath,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesRun).await?;
     let run = load_run(&state, &repo, number).await?;
     state.store.cancel_run(run.id).await.map_err(|e| match e {
         StoreError::Conflict => {
@@ -962,7 +956,7 @@ pub async fn retry_run(
     } else {
         serde_json::from_slice(&body).map_err(|e| ApiError::bad_request(e.to_string()))?
     };
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesRun).await?;
     let run = load_run(&state, &repo, number).await?;
     state
         .store
@@ -1104,7 +1098,7 @@ pub async fn step_log(
     Path((project, repo, number, idx)): Path<(String, String, i64, i64)>,
     Query(q): Query<LogQuery>,
 ) -> ApiResult<Json<LogChunk>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let run = load_run(&state, &repo, number).await?;
     let steps = state.store.run_steps(run.id).await?;
     let step = steps
@@ -1149,7 +1143,7 @@ pub async fn list_schedules(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): RepoPath,
 ) -> ApiResult<Json<Vec<PipelineSchedule>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     Ok(Json(state.store.schedules(repo.id).await?))
 }
 
@@ -1211,7 +1205,7 @@ pub async fn create_schedule(
     JsonBody(input): JsonBody<ScheduleInput>,
 ) -> ApiResult<(StatusCode, Json<PipelineSchedule>)> {
     let me = require_user(&user)?.id;
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesManage).await?;
     let fields = schedule_fields(input)?;
     let s = state
         .store
@@ -1227,7 +1221,7 @@ pub async fn update_schedule(
     Path((project, repo, id)): Path<(String, String, i64)>,
     JsonBody(input): JsonBody<ScheduleInput>,
 ) -> ApiResult<Json<PipelineSchedule>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesManage).await?;
     let fields = schedule_fields(input)?;
     Ok(Json(
         state
@@ -1243,7 +1237,7 @@ pub async fn delete_schedule(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesManage).await?;
     state
         .store
         .delete_schedule(repo.id, id)
@@ -1259,7 +1253,7 @@ pub async fn run_schedule(
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<(StatusCode, Json<Run>)> {
     let me = require_user(&user)?.id;
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesRun).await?;
     let schedule = state
         .store
         .schedule(repo.id, id)
@@ -1376,7 +1370,7 @@ pub async fn list_secrets(
     Extension(user): Extension<CurrentUser>,
     Path(project): Path<String>,
 ) -> ApiResult<Response> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::SecretsManage).await?;
     Ok(Json(state.store.list_secrets(project.id).await?).into_response())
 }
 
@@ -1392,7 +1386,7 @@ pub async fn set_secret(
     Path((project, name)): Path<(String, String)>,
     JsonBody(input): JsonBody<SecretInput>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::SecretsManage).await?;
     let valid_name = name.len() <= 128
         && name
             .chars()
@@ -1419,7 +1413,7 @@ pub async fn delete_secret(
     Extension(user): Extension<CurrentUser>,
     Path((project, name)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::SecretsManage).await?;
     state
         .store
         .delete_secret(project.id, name)

@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{ApiResult, char_len, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
+use crate::access::{Access, Perm};
 use crate::gitrepo::{Comparison, GitError, MergeCheck, MergeMethod, MergeRequest, Signature};
 use crate::protection::{self, Verdict};
 use crate::store::{
-    EventKind, MergeRecord, NewPullRequest, PrEvent, PrState, Project, PullRequest, Repo, Role,
-    Run, RunStatus, StoreError, User,
+    EventKind, MergeRecord, NewPullRequest, PrEvent, PrState, Project, PullRequest, Repo, Run,
+    RunStatus, StoreError, User,
 };
 
 type RepoPath = Path<(String, String)>;
@@ -41,7 +42,7 @@ pub(crate) async fn blockers(
     state: &AppState,
     repo: &Repo,
     pr: &PullRequest,
-    role: Role,
+    role: Access,
 ) -> ApiResult<Vec<String>> {
     let (Some(base), Some(head)) = (
         branch_sha(state, repo, &pr.target_branch).await?,
@@ -69,9 +70,17 @@ pub(crate) async fn load_pr(state: &AppState, repo: &Repo, number: i64) -> ApiRe
         })
 }
 
-/// The caller's role in the project, needed for decisions finer than one minimum role.
-async fn role_of(state: &AppState, user: &CurrentUser, project: &Project) -> ApiResult<Role> {
-    Ok(state.auth.project_role(user.0.as_ref(), project).await?)
+/// What the caller may do in the repository, for decisions finer than one permission.
+async fn role_of(
+    state: &AppState,
+    user: &CurrentUser,
+    project: &Project,
+    repo: &Repo,
+) -> ApiResult<Access> {
+    Ok(state
+        .auth
+        .access(user.0.as_ref(), project, Some(repo.id))
+        .await?)
 }
 
 /// The commit a branch points at, or None if the branch no longer exists.
@@ -94,7 +103,7 @@ pub async fn list(
     Path((project, repo)): RepoPath,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<PullRequest>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let filter = match q.state.as_deref().unwrap_or("open") {
         "open" => Some(PrState::Open),
         "closed" => Some(PrState::Closed),
@@ -118,7 +127,7 @@ pub async fn compare(
     Path((project, repo)): RepoPath,
     Query(q): Query<CompareQuery>,
 ) -> ApiResult<Json<CompareView>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let missing = |b: &str| ApiError::new(StatusCode::NOT_FOUND, format!("branch {b:?} not found"));
     let base = branch_sha(&state, &repo, &q.base)
         .await?
@@ -172,7 +181,7 @@ pub async fn create(
     JsonBody(input): JsonBody<CreateInput>,
 ) -> ApiResult<(StatusCode, Json<PullRequest>)> {
     let author = require_user(&user)?.clone();
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PullsWrite).await?;
     check_text(&input.title, &input.body)?;
     if !valid_branch(&input.source_branch) || !valid_branch(&input.target_branch) {
         return Err(ApiError::bad_request("invalid branch name"));
@@ -320,7 +329,7 @@ async fn protection_for(
     events: &[PrEvent],
     base: &str,
     head: &str,
-    role: Role,
+    role: Access,
 ) -> ApiResult<Option<Protection>> {
     let rules = state.store.branch_rules(repo.id).await?;
     let Some(rules) = protection::effective(&rules, &pr.target_branch) else {
@@ -353,7 +362,7 @@ async fn protection_for(
         blockers.extend(super::review::code_owner_blocker(&ownership));
     }
     Ok(Some(Protection {
-        can_bypass: role == Role::Admin && rules.admins_bypass,
+        can_bypass: role.has(Perm::ReposManage) && rules.admins_bypass,
         rules: rules.patterns,
         required_approvals: rules.required_approvals,
         approvals,
@@ -365,15 +374,15 @@ async fn protection_for(
     }))
 }
 
-fn permissions(user: Option<&User>, role: Role, pr: &PullRequest) -> Permissions {
+fn permissions(user: Option<&User>, access: Access, pr: &PullRequest) -> Permissions {
     let signed_in = user.is_some();
     let is_author = user.is_some_and(|u| u.id == pr.author_id);
-    let writer = role >= Role::Writer;
+    let writer = access.has(Perm::PullsWrite);
     let open = pr.state == PrState::Open;
     Permissions {
         can_comment: signed_in,
         can_review: writer && open && !is_author,
-        can_merge: writer && open,
+        can_merge: access.has(Perm::PullsMerge) && open,
         can_close: (writer || is_author) && pr.state != PrState::Merged,
         can_edit: writer || is_author,
     }
@@ -407,9 +416,9 @@ pub async fn get(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): PrPath,
 ) -> ApiResult<Json<PrView>> {
-    let (project, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (project, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
-    let role = role_of(&state, &user, &project).await?;
+    let role = role_of(&state, &user, &project, &repo).await?;
     let source_sha = branch_sha(&state, &repo, &pr.source_branch).await?;
     let target_sha = branch_sha(&state, &repo, &pr.target_branch).await?;
     let merge_check = match (&pr.state, &source_sha, &target_sha) {
@@ -478,9 +487,9 @@ pub async fn edit(
     JsonBody(input): JsonBody<EditInput>,
 ) -> ApiResult<StatusCode> {
     require_user(&user)?;
-    let (project, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (project, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
-    let role = role_of(&state, &user, &project).await?;
+    let role = role_of(&state, &user, &project, &repo).await?;
     if !permissions(user.0.as_ref(), role, &pr).can_edit {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -502,7 +511,7 @@ pub async fn events(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): PrPath,
 ) -> ApiResult<Json<Vec<PrEvent>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
     Ok(Json(state.store.pr_events(pr.id).await?))
 }
@@ -513,7 +522,7 @@ pub async fn diff(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, number)): PrPath,
 ) -> ApiResult<Json<Comparison>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
     let (base, head) = match (&pr.merged_base, &pr.merged_head) {
         (Some(base), Some(head)) => (base.clone(), head.clone()),
@@ -551,7 +560,7 @@ pub async fn comment(
     JsonBody(input): JsonBody<CommentInput>,
 ) -> ApiResult<(StatusCode, Json<PrEvent>)> {
     let author = require_user(&user)?.clone();
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
     let body = input.body.trim().to_string();
     if body.is_empty() || char_len(&body) > MAX_BODY {
@@ -592,9 +601,9 @@ pub async fn review(
     JsonBody(input): JsonBody<ReviewInput>,
 ) -> ApiResult<(StatusCode, Json<PrEvent>)> {
     let reviewer = require_user(&user)?.clone();
-    let (project, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (project, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
-    let role = role_of(&state, &user, &project).await?;
+    let role = role_of(&state, &user, &project, &repo).await?;
     if !permissions(user.0.as_ref(), role, &pr).can_review {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -661,9 +670,9 @@ pub async fn merge(
     JsonBody(input): JsonBody<MergeInput>,
 ) -> ApiResult<Json<PullRequest>> {
     let merger = require_user(&user)?.clone();
-    let (project, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (project, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
-    let role = role_of(&state, &user, &project).await?;
+    let role = role_of(&state, &user, &project, &repo).await?;
     if pr.state != PrState::Open {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -673,7 +682,7 @@ pub async fn merge(
     if !permissions(user.0.as_ref(), role, &pr).can_merge {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "you need the writer role to merge",
+            "you need the pulls.merge permission to merge",
         ));
     }
     if let Some(reason) = repo.read_only_reason() {
@@ -787,9 +796,9 @@ async fn change_state(
     to: PrState,
 ) -> ApiResult<Json<PullRequest>> {
     let actor = require_user(&user)?.clone();
-    let (project, repo) = load_repo(&state, &user, &project, &repo, Role::Reader).await?;
+    let (project, repo) = load_repo(&state, &user, &project, &repo, Perm::Read).await?;
     let pr = load_pr(&state, &repo, number).await?;
-    let role = role_of(&state, &user, &project).await?;
+    let role = role_of(&state, &user, &project, &repo).await?;
     if !permissions(user.0.as_ref(), role, &pr).can_close {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,

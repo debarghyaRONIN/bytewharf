@@ -3,7 +3,10 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
-use super::{Result, Store, StoreError, USER_COLUMNS, User, conflict, now_millis, user_row};
+use super::{
+    Result, Store, StoreError, USER_COLUMN_COUNT, USER_COLUMNS, User, conflict, now_millis,
+    user_row,
+};
 
 // ---------------------------------------------------------------------------------------------
 // SSH keys
@@ -336,7 +339,13 @@ impl Store {
                      WHERE t.token_hash = ?1 AND t.expires_at > ?2"
                 ),
                 params![token_hash, now_millis()],
-                |r| Ok((user_row(r)?, r.get(6)?, r.get(7)?)),
+                |r| {
+                    Ok((
+                        user_row(r)?,
+                        r.get(USER_COLUMN_COUNT)?,
+                        r.get(USER_COLUMN_COUNT + 1)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or(StoreError::NotFound)

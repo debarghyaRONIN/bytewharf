@@ -25,11 +25,12 @@ use tokio::sync::{Notify, Semaphore};
 
 use super::api::{ApiResult, char_len, load_project, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody, valid_branch};
+use crate::access::Perm;
 use crate::auth::{hash_token, new_token};
 use crate::gitrepo::{GitError, resolve_url};
 use crate::store::{
-    AttemptResult, Delivery, PipelineTrigger, PullRequest, Repo, Role, Run, StoreError, User,
-    Webhook, WebhookFields, now_millis,
+    AttemptResult, Delivery, PipelineTrigger, PullRequest, Repo, Run, StoreError, User, Webhook,
+    WebhookFields, now_millis,
 };
 
 /// Events webhooks can subscribe to.
@@ -434,7 +435,7 @@ pub async fn list_webhooks(
     Extension(user): Extension<CurrentUser>,
     Path(project): Path<String>,
 ) -> ApiResult<Json<Vec<Webhook>>> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     Ok(Json(state.store.webhooks(project.id).await?))
 }
 
@@ -444,7 +445,7 @@ pub async fn create_webhook(
     Path(project): Path<String>,
     JsonBody(input): JsonBody<WebhookInput>,
 ) -> ApiResult<(StatusCode, Json<Webhook>)> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     let fields = check_webhook(&state, project.id, &input).await?;
     let secrets = state.secrets.clone();
     let secret = input.secret.filter(|s| !s.is_empty());
@@ -463,7 +464,7 @@ pub async fn update_webhook(
     Path((project, id)): Path<(String, i64)>,
     JsonBody(input): JsonBody<WebhookInput>,
 ) -> ApiResult<Json<Webhook>> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     let fields = check_webhook(&state, project.id, &input).await?;
     let secrets = state.secrets.clone();
     let secret = input.secret;
@@ -482,7 +483,7 @@ pub async fn delete_webhook(
     Extension(user): Extension<CurrentUser>,
     Path((project, id)): Path<(String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     state
         .store
         .delete_webhook(project.id, id)
@@ -496,7 +497,7 @@ pub async fn list_deliveries(
     Extension(user): Extension<CurrentUser>,
     Path((project, id)): Path<(String, i64)>,
 ) -> ApiResult<Json<Vec<Delivery>>> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     let hook = state
         .store
         .webhook(project.id, id)
@@ -510,7 +511,7 @@ pub async fn redeliver(
     Extension(user): Extension<CurrentUser>,
     Path((project, id, delivery)): Path<(String, i64, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     let hook = state
         .store
         .webhook(project.id, id)
@@ -535,7 +536,7 @@ pub async fn ping(
     Path((project, id)): Path<(String, i64)>,
 ) -> ApiResult<StatusCode> {
     let sender = require_user(&user)?.clone();
-    let (project, _) = load_project(&state, &user, &project, Role::Admin).await?;
+    let (project, _) = load_project(&state, &user, &project, Perm::WebhooksManage).await?;
     let hook = state
         .store
         .webhook(project.id, id)
@@ -579,7 +580,7 @@ pub async fn list_triggers(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): RepoPath,
 ) -> ApiResult<Json<Vec<PipelineTrigger>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesManage).await?;
     Ok(Json(state.store.triggers(repo.id).await?))
 }
 
@@ -590,7 +591,7 @@ pub async fn create_trigger(
     JsonBody(input): JsonBody<TriggerInput>,
 ) -> ApiResult<(StatusCode, Json<NewTrigger>)> {
     let creator = require_user(&user)?.clone();
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesManage).await?;
     let name = input.name.trim().to_string();
     if name.is_empty() || char_len(&name) > 100 {
         return Err(ApiError::bad_request("name must be 1-100 characters"));
@@ -617,7 +618,7 @@ pub async fn delete_trigger(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::PipelinesManage).await?;
     state
         .store
         .delete_trigger(repo.id, id)

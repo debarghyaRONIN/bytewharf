@@ -1,5 +1,6 @@
 //! Bytewharf: a self-hosted DevOps platform.
 
+pub mod access;
 pub mod auth;
 pub mod config;
 pub mod cron;
@@ -11,5 +12,7 @@ pub mod protection;
 pub mod registry;
 pub mod runner;
 pub mod server;
+pub mod sso;
 pub mod store;
+pub mod totp;
 pub mod workspace;

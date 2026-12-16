@@ -5,7 +5,7 @@
 //! has the pushed objects, so a force push can be told from a fast-forward. The server works out
 //! the rules for the pushing user and hands them to the hook through the environment.
 
-use crate::store::{BranchRule, BranchRuleSettings, Role};
+use crate::store::{BranchRule, BranchRuleSettings};
 
 /// Rules arrive in `BYTEWHARF_BRANCH_RULES`, one per line: `<pattern><TAB><flags>`, with flags
 /// `p` (no pushes to an existing branch), `f` (no force pushes), `d` (no deletion) and `s` (new
@@ -155,11 +155,13 @@ pub fn effective(rules: &[BranchRule], branch: &str) -> Option<Effective> {
 
 /// The hook's rule lines for a push by someone with `role`. Rules a project admin may bypass are
 /// left out for admins.
-pub fn push_rules(rules: &[BranchRule], role: Role) -> String {
+/// The rules a push must follow, as the pre-receive hook reads them. `can_bypass`: the pusher
+/// may skip rules that let admins bypass them.
+pub fn push_rules(rules: &[BranchRule], can_bypass: bool) -> String {
     rules
         .iter()
         .map(|r| &r.settings)
-        .filter(|r| !(role == Role::Admin && r.admins_bypass))
+        .filter(|r| !(can_bypass && r.admins_bypass))
         .filter_map(|r| {
             let mut flags = String::new();
             if r.require_pull_request {
@@ -323,8 +325,8 @@ mod tests {
             rule("release/*", |r| r.block_deletion = true),
             rule("docs", |r| r.required_approvals = 1),
         ];
-        assert_eq!(push_rules(&rules, Role::Writer), "main\tpf\nrelease/*\td\n");
-        assert_eq!(push_rules(&rules, Role::Admin), "release/*\td\n");
+        assert_eq!(push_rules(&rules, false), "main\tpf\nrelease/*\td\n");
+        assert_eq!(push_rules(&rules, true), "release/*\td\n");
     }
 
     #[test]

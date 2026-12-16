@@ -7,9 +7,10 @@ use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 
 use super::{AppState, CurrentUser};
+use crate::access::{Access, Perm};
 use crate::gitrepo::Branch;
 use crate::gitrepo::{allowed_path, is_push};
-use crate::store::{Repo, Role, StoreError, User};
+use crate::store::{Repo, StoreError, User};
 
 /// Why a Git request was refused.
 #[derive(Debug)]
@@ -60,7 +61,7 @@ pub(crate) async fn authorize(
     project_slug: &str,
     repo_slug: &str,
     push: bool,
-) -> Result<(Repo, Role), Denied> {
+) -> Result<(Repo, Access), Denied> {
     let project = match state.store.project_by_slug(project_slug.to_string()).await {
         Ok(p) => p,
         // Anonymous callers are asked to sign in rather than told the project is missing, so
@@ -69,27 +70,42 @@ pub(crate) async fn authorize(
         Err(StoreError::NotFound) => return Err(Denied::NotFound),
         Err(e) => return Err(Denied::Internal(e.to_string())),
     };
-    let role = state
-        .auth
-        .project_role(user, &project)
-        .await
-        .map_err(|e| Denied::Internal(e.to_string()))?;
-    let needed = if push { Role::Writer } else { Role::Reader };
-    if role < needed {
-        return Err(match (user, role) {
-            (None, _) => Denied::SignIn,
-            (Some(_), Role::None) => Denied::NotFound,
-            _ => Denied::Forbidden(format!("you need the {} role to do that", needed.as_str())),
-        });
-    }
     let repo = match state
         .store
         .repo_by_slug(project.id, repo_slug.to_string())
         .await
     {
-        Ok(r) => r,
-        Err(StoreError::NotFound) => return Err(Denied::NotFound),
+        Ok(r) => Some(r),
+        Err(StoreError::NotFound) => None,
         Err(e) => return Err(Denied::Internal(e.to_string())),
+    };
+    let access = state
+        .auth
+        .access(user, &project, repo.as_ref().map(|r| r.id))
+        .await
+        .map_err(|e| Denied::Internal(e.to_string()))?;
+    let needed = if push { Perm::CodeWrite } else { Perm::Read };
+    if !access.has(needed) {
+        return Err(match (user, access.has(Perm::Read)) {
+            (None, _) => Denied::SignIn,
+            (Some(_), false) => Denied::NotFound,
+            _ => Denied::Forbidden(format!(
+                "you need the {} permission to do that",
+                needed.key()
+            )),
+        });
+    }
+    if let Some(u) = user
+        && super::settings::project_two_factor_missing(state, u, &project)
+            .await
+            .map_err(|e| Denied::Internal(e.message().to_string()))?
+    {
+        return Err(Denied::Forbidden(
+            "this project requires two-factor authentication; turn it on in your settings".into(),
+        ));
+    }
+    let Some(repo) = repo else {
+        return Err(Denied::NotFound);
     };
     if scope.is_some_and(|s| s != repo.id) {
         return Err(Denied::NotFound);
@@ -97,7 +113,7 @@ pub(crate) async fn authorize(
     if push && let Some(reason) = repo.read_only_reason() {
         return Err(Denied::Forbidden(reason));
     }
-    Ok((repo, role))
+    Ok((repo, access))
 }
 
 /// What a push needs before git runs: where branches point now, and the branch rules the
@@ -105,7 +121,7 @@ pub(crate) async fn authorize(
 pub(crate) async fn prepare_push(
     state: &AppState,
     repo: &Repo,
-    role: Role,
+    access: Access,
 ) -> Result<(Vec<Branch>, String), Denied> {
     let before = state
         .git
@@ -117,7 +133,10 @@ pub(crate) async fn prepare_push(
         .branch_rules(repo.id)
         .await
         .map_err(|e| Denied::Internal(e.to_string()))?;
-    Ok((before, crate::protection::push_rules(&rules, role)))
+    Ok((
+        before,
+        crate::protection::push_rules(&rules, access.has(Perm::ReposManage)),
+    ))
 }
 
 /// Reading needs the reader role (or a public project); pushing needs writer.

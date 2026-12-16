@@ -15,8 +15,9 @@ use serde::Deserialize;
 
 use super::api::{ApiResult, char_len, load_repo, require_user};
 use super::{ApiError, AppState, CurrentUser, JsonBody};
+use crate::access::Perm;
 use crate::gitrepo::{Credentials, check_url};
-use crate::store::{Direction, Remote, Repo, Role, SshKey, StoreError, now_millis};
+use crate::store::{Direction, Remote, Repo, SshKey, StoreError, now_millis};
 
 // ---------------------------------------------------------------------------------------------
 // SSH keys
@@ -379,7 +380,7 @@ pub async fn list_remotes(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo)): RepoPath,
 ) -> ApiResult<Json<Vec<Remote>>> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     Ok(Json(state.store.remotes(repo.id).await?))
 }
 
@@ -390,7 +391,7 @@ pub async fn add_remote(
     Path((project, repo)): RepoPath,
     JsonBody(input): JsonBody<RemoteInput>,
 ) -> ApiResult<(StatusCode, Json<Remote>)> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     let interval = input.validate(&state).await?;
     let remote = state
         .store
@@ -412,7 +413,7 @@ pub async fn delete_remote(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Admin).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::ReposManage).await?;
     state.store.delete_remote(repo.id, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -423,10 +424,10 @@ pub async fn sync_remote(
     Extension(user): Extension<CurrentUser>,
     Path((project, repo, id)): Path<(String, String, i64)>,
 ) -> ApiResult<StatusCode> {
-    let (_, repo) = load_repo(&state, &user, &project, &repo, Role::Writer).await?;
+    let (_, repo) = load_repo(&state, &user, &project, &repo, Perm::CodeWrite).await?;
     let remote = state.store.remote(repo.id, id).await?;
     if remote.direction == Direction::Push {
-        load_repo(&state, &user, &project, &repo.slug, Role::Admin).await?;
+        load_repo(&state, &user, &project, &repo.slug, Perm::ReposManage).await?;
     }
     sync_soon(&state, remote);
     Ok(StatusCode::ACCEPTED)

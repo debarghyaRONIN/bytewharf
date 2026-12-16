@@ -59,12 +59,15 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("listen on {}", config.addr))?;
     tracing::info!(addr = %config.addr, url = %config.base_url, data = %config.data_dir.display(), "bytewharf listening");
 
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("shutting down");
-        })
-        .await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("shutting down");
+    })
+    .await?;
     Ok(())
 }
 
