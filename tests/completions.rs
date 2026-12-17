@@ -632,11 +632,15 @@ async fn shared_image_cache() {
 
 /// Claims a job as a runner would; `sandbox` is what an isolated runner reports.
 async fn claim_as(env: &Env, token: &str, sandbox: &str) -> (StatusCode, Value) {
+    claim_with(env, token, "docker", sandbox).await
+}
+
+async fn claim_with(env: &Env, token: &str, executor: &str, sandbox: &str) -> (StatusCode, Value) {
     let res = Client::new()
         .post(format!("{}/api/v1/runner/claim", env.url))
         .bearer_auth(token)
         .header("X-Bytewharf-Request", "1")
-        .json(&json!({ "labels": [], "version": "test", "capacity": 1, "executor": "docker", "sandbox": sandbox }))
+        .json(&json!({ "labels": [], "version": "test", "capacity": 1, "executor": executor, "sandbox": sandbox }))
         .send()
         .await
         .unwrap();
@@ -776,4 +780,86 @@ async fn isolated_runners_take_untrusted_projects_jobs() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn disposable_machines_get_untrusted_jobs_only_through_single_use_runners() {
+    let env = start().await;
+    let admin = register_user(&env, "admin").await;
+    let stranger = register_user(&env, "stranger").await;
+    env.ok(
+        &stranger,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({ "slug": "public" })),
+    )
+    .await;
+    env.ok(
+        &stranger,
+        "POST",
+        "/api/v1/projects/public/repos",
+        Some(json!({ "slug": "app" })),
+    )
+    .await;
+    env.ok(
+        &admin,
+        "PATCH",
+        "/api/v1/admin/settings",
+        Some(json!({ "requireIsolatedRunners": true })),
+    )
+    .await;
+    // Two shell jobs from someone nobody vouched for.
+    commit(
+        &env,
+        &stranger,
+        "public",
+        "app",
+        ".bytewharf/pipeline.yaml",
+        "jobs:\n  one:\n    executor: shell\n    steps: [{name: a, run: echo a}]\n  two:\n    executor: shell\n    steps: [{name: b, run: echo b}]\n",
+    )
+    .await;
+
+    let register = |name: &'static str, single_use: bool| {
+        let env = &env;
+        let admin = &admin;
+        async move {
+            let reg = env
+                .ok(
+                    admin,
+                    "POST",
+                    "/api/v1/admin/runners",
+                    Some(json!({ "name": name, "executor": "shell", "isolated": true, "singleUse": single_use })),
+                )
+                .await;
+            assert_eq!(reg["runner"]["singleUse"], single_use);
+            reg["token"].as_str().unwrap().to_string()
+        }
+    };
+    // A long-lived runner claiming to be disposable is not believed: a job on it could take
+    // its token and claim the next stranger's job.
+    let reusable = register("reusable", false).await;
+    let (st, body) = claim_with(&env, &reusable, "shell", "disposable").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{body}");
+
+    // A single-use runner gets one job...
+    let once = register("pod-1", true).await;
+    let (st, job) = claim_with(&env, &once, "shell", "disposable").await;
+    assert_eq!(st, StatusCode::OK, "{job}");
+    assert_eq!(job["repo"], "public/app", "{job}");
+    // ...and its token is spent: a job that read it cannot claim the other one.
+    let (st, _) = claim_with(&env, &once, "shell", "disposable").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let runners = env.ok(&admin, "GET", "/api/v1/admin/runners", None).await;
+    let pod = runners
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "pod-1")
+        .unwrap();
+    assert_eq!(pod["paused"], true, "{pod}");
+
+    // The next disposable machine takes the next job.
+    let next = register("pod-2", true).await;
+    let (st, job) = claim_with(&env, &next, "shell", "disposable").await;
+    assert_eq!(st, StatusCode::OK, "{job}");
 }

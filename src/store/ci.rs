@@ -23,9 +23,11 @@ pub struct Runner {
     pub executor: String,
     /// A site admin confirmed this runner sandboxes jobs on a machine of its own.
     pub isolated: bool,
+    /// Gets one job: its token stops working once it has claimed one (disposable machines).
+    pub single_use: bool,
 }
 
-const RUNNER_COLS: &str = "id, name, created_at, last_seen_at, labels, paused, version, capacity, executor, isolated FROM runners";
+const RUNNER_COLS: &str = "id, name, created_at, last_seen_at, labels, paused, version, capacity, executor, isolated, single_use FROM runners";
 
 fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
     Ok(Runner {
@@ -39,6 +41,7 @@ fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
         capacity: r.get(7)?,
         executor: r.get(8)?,
         isolated: r.get(9)?,
+        single_use: r.get(10)?,
     })
 }
 
@@ -104,7 +107,7 @@ impl Store {
         created_by: i64,
         executor: String,
     ) -> Result<Runner> {
-        self.create_runner_full(name, token_hash, created_by, executor, false)
+        self.create_runner_full(name, token_hash, created_by, executor, false, false)
             .await
     }
 
@@ -115,12 +118,14 @@ impl Store {
         created_by: i64,
         executor: String,
         isolated: bool,
+        single_use: bool,
     ) -> Result<Runner> {
         self.call(move |conn| {
             let now = now_millis();
             conn.execute(
-                "INSERT INTO runners (name, token_hash, created_by, created_at, executor, isolated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![name, token_hash, created_by, now, executor, isolated],
+                "INSERT INTO runners (name, token_hash, created_by, created_at, executor, isolated, single_use)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![name, token_hash, created_by, now, executor, isolated, single_use],
             )
             .map_err(super::conflict)?;
             Ok(Runner {
@@ -134,6 +139,7 @@ impl Store {
                 capacity: 1,
                 executor,
                 isolated,
+                single_use,
             })
         })
         .await
@@ -167,6 +173,20 @@ impl Store {
 
     pub async fn set_runner_paused(&self, id: i64, paused: bool) -> Result<Runner> {
         self.update_runner(id, Some(paused), None).await
+    }
+
+    /// Ends a single-use runner's token after it claimed its job: the token no longer matches
+    /// any runner (the hash of a new, discarded token replaces it), and the runner is paused.
+    pub async fn retire_runner_token(&self, id: i64) -> Result<()> {
+        let (_, unusable) = crate::auth::new_token("retired_");
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE runners SET token_hash = ?1, paused = 1 WHERE id = ?2",
+                params![unusable, id],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     /// Changes what a site admin controls about a runner; `None` keeps the current value.

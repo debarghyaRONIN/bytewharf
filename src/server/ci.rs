@@ -1458,6 +1458,9 @@ pub struct RunnerInput {
     /// The runner sandboxes jobs on a machine of its own (see docs on isolated runners).
     #[serde(default)]
     isolated: bool,
+    /// One job only: for an autoscaler that starts a machine per job and throws it away.
+    #[serde(default, rename = "singleUse")]
+    single_use: bool,
 }
 
 pub async fn create_runner(
@@ -1485,6 +1488,7 @@ pub async fn create_runner(
             require_user(&user)?.id,
             executor,
             input.isolated,
+            input.single_use,
         )
         .await
         .map_err(|e| match e {
@@ -1601,6 +1605,29 @@ pub struct JobStep {
     secrets: BTreeMap<String, String>,
 }
 
+/// Marks a single-use runner as claiming, so two claims with its token cannot both get a job.
+struct SingleUseClaim(i64);
+
+static SINGLE_USE_CLAIMS: std::sync::Mutex<std::collections::BTreeSet<i64>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+impl SingleUseClaim {
+    /// `None` when the runner is not single-use or another claim of it is under way.
+    fn begin(runner: &crate::store::Runner) -> Option<Self> {
+        let mut claims = SINGLE_USE_CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+        (runner.single_use && claims.insert(runner.id)).then_some(Self(runner.id))
+    }
+}
+
+impl Drop for SingleUseClaim {
+    fn drop(&mut self) {
+        SINGLE_USE_CLAIMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
 /// Gives a runner the next queued job, waiting up to 25 seconds for one to appear.
 pub async fn claim(
     State(state): State<AppState>,
@@ -1616,13 +1643,27 @@ pub async fn claim(
             StoreError::NotFound => unauthorized(),
             other => other.into(),
         })?;
+    // A single-use runner claims once at a time, and its token ends with the job it gets.
+    let _claiming = match SingleUseClaim::begin(&runner) {
+        Some(guard) => Some(guard),
+        None if runner.single_use => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "this single-use runner is already claiming a job",
+            ));
+        }
+        None => None,
+    };
     // Isolated only if an admin marked it so and it runs in its sandboxed mode now: a
-    // misconfigured machine gets no untrusted work.
+    // misconfigured machine gets no untrusted work. A disposable machine counts only for a
+    // single-use runner: otherwise a job could take the runner's token and claim more jobs.
     let mut sandboxed = false;
     if !body.is_empty() {
         let info: ClaimInput = serde_json::from_slice(&body)
             .map_err(|e| ApiError::bad_request(format!("invalid claim: {e}")))?;
-        sandboxed = !info.sandbox.trim().is_empty();
+        let sandbox = info.sandbox.trim();
+        sandboxed = !sandbox.is_empty()
+            && (sandbox != crate::runner::DISPOSABLE_SANDBOX || runner.single_use);
         if runner.isolated && !sandboxed {
             tracing::warn!(
                 runner = %runner.name,
@@ -1692,6 +1733,9 @@ pub async fn claim(
             .claim_job_with_limit(runner.id, job_hash, default_conc, fits)
             .await?
         {
+            if runner.single_use {
+                state.store.retire_runner_token(runner.id).await?;
+            }
             // A registry password for this job only, so steps can push images to the project.
             let (registry_token, registry_hash) = new_token(super::registry::REGISTRY_TOKEN_PREFIX);
             state

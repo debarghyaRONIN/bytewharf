@@ -52,6 +52,50 @@ pub struct RunnerConfig {
     /// runner reports its sandbox to the server, which gives untrusted projects' jobs only to
     /// runners that are both marked isolated by an admin and report one.
     pub isolated: bool,
+    /// Disposable mode: this machine exists for one job and is thrown away after it (an
+    /// autoscaler starts a fresh one per job). Steps run on the host as `step_user`, an
+    /// unprivileged account, so they cannot read the runner's token or the machine's own
+    /// secrets. Counts as isolated for runners an admin registered as single-use.
+    pub disposable: bool,
+    /// The unprivileged account host steps and workspace files run as (Unix, runner as root).
+    pub step_user: Option<StepUser>,
+}
+
+/// An account steps run as, looked up in `/etc/passwd`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepUser {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: String,
+}
+
+impl StepUser {
+    /// Finds `name` in passwd-format `text`.
+    fn find(text: &str, name: &str) -> Option<Self> {
+        text.lines().find_map(|line| {
+            let f: Vec<&str> = line.split(':').collect();
+            if f.len() < 7 || f[0] != name {
+                return None;
+            }
+            Some(Self {
+                name: name.to_string(),
+                uid: f[2].parse().ok()?,
+                gid: f[3].parse().ok()?,
+                home: f[5].to_string(),
+            })
+        })
+    }
+
+    fn lookup(name: &str) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string("/etc/passwd").context("read /etc/passwd")?;
+        let user = Self::find(&text, name)
+            .with_context(|| format!("BYTEWHARF_RUNNER_STEP_USER: no account {name:?}"))?;
+        if user.uid == 0 {
+            bail!("BYTEWHARF_RUNNER_STEP_USER must be an unprivileged account, not {name}");
+        }
+        Ok(user)
+    }
 }
 
 impl RunnerConfig {
@@ -113,6 +157,10 @@ impl RunnerConfig {
             runtime: env("BYTEWHARF_RUNNER_RUNTIME"),
             network: env("BYTEWHARF_RUNNER_NETWORK"),
             isolated: env("BYTEWHARF_RUNNER_ISOLATED").is_some_and(|v| v == "1" || v == "true"),
+            disposable: env("BYTEWHARF_RUNNER_DISPOSABLE").is_some_and(|v| v == "1" || v == "true"),
+            step_user: env("BYTEWHARF_RUNNER_STEP_USER")
+                .map(|n| StepUser::lookup(&n))
+                .transpose()?,
             executor,
         }
         .checked()
@@ -135,7 +183,22 @@ impl RunnerConfig {
                 bail!("{name}: {v:?} is not a valid name");
             }
         }
-        if self.isolated {
+        if self.step_user.is_some() && !cfg!(unix) {
+            bail!("BYTEWHARF_RUNNER_STEP_USER is supported on Unix only");
+        }
+        if self.disposable {
+            if !self.ephemeral {
+                bail!("a disposable runner runs one job: set BYTEWHARF_RUNNER_EPHEMERAL=1");
+            }
+            if !is_host_executor(&self.executor) {
+                bail!("a disposable runner runs steps on its own machine: use the shell executor");
+            }
+            if self.step_user.is_none() {
+                bail!(
+                    "a disposable runner runs steps as an unprivileged account: set BYTEWHARF_RUNNER_STEP_USER"
+                );
+            }
+        } else if self.isolated {
             if is_host_executor(&self.executor) {
                 bail!(
                     "an isolated runner runs steps in containers: use the docker or podman executor, not {}",
@@ -151,13 +214,32 @@ impl RunnerConfig {
         Ok(self)
     }
 
-    /// What the runner tells the server about its sandbox: the runtime, in isolated mode.
+    /// What the runner tells the server about its sandbox: the runtime, in isolated mode, or
+    /// `disposable` for a one-job machine.
     fn sandbox(&self) -> &str {
+        if self.disposable {
+            return DISPOSABLE_SANDBOX;
+        }
         match (&self.runtime, self.isolated) {
             (Some(r), true) => r,
             _ => "",
         }
     }
+}
+
+/// The sandbox a disposable runner reports; the server accepts it only from single-use runners.
+pub const DISPOSABLE_SANDBOX: &str = "disposable";
+
+/// Makes `cmd` run as the step user, when there is one: for steps and for every program that
+/// reads or writes the workspace, so a job's symlinks cannot make the runner touch files the
+/// job itself may not.
+fn as_step_user(cfg: &RunnerConfig, cmd: &mut Command) {
+    #[cfg(unix)]
+    if let Some(u) = &cfg.step_user {
+        cmd.uid(u.uid).gid(u.gid);
+    }
+    #[cfg(not(unix))]
+    let _ = (cfg, cmd);
 }
 
 #[derive(Debug, Deserialize)]
@@ -448,14 +530,14 @@ async fn execute(client: &Client, cfg: &RunnerConfig, job: Job) -> &'static str 
                 Err(e) => ("failure", format!("generated pipeline: {e:#}")),
             }
         }
-        (Some(path), "success") => match send_generated_host(&api, &volume, path).await {
+        (Some(path), "success") => match send_generated_host(&cfg, &api, &volume, path).await {
             Ok(()) => (status, error),
             Err(e) => ("failure", format!("generated pipeline: {e:#}")),
         },
         _ => (status, error),
     };
     let (status, error) = if is_host_executor(&cfg.executor) {
-        let collected = collect_host_outputs(&api, &job, &volume, status).await;
+        let collected = collect_host_outputs(&cfg, &api, &job, &volume, status).await;
         let _ = tokio::fs::remove_dir_all(host_workspace_dir(&volume)).await;
         match collected {
             Ok(()) => (status, error),
@@ -508,7 +590,7 @@ async fn run_steps(
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(u64::from(job.timeout_minutes) * 60);
     if is_host_executor(&cfg.executor) {
-        prepare_host_workspace(api, job, volume)
+        prepare_host_workspace(cfg, api, job, volume)
             .await
             .context("prepare the workspace")?;
     } else {
@@ -1259,9 +1341,26 @@ fn host_workspace_dir(volume: &str) -> std::path::PathBuf {
 }
 
 /// Unpacks a tar stream from the job API into `dir` with the system `tar`.
-async fn untar_into(res: reqwest::Response, dir: &std::path::Path) -> anyhow::Result<()> {
-    tokio::fs::create_dir_all(dir).await?;
-    let mut child = Command::new("tar")
+async fn untar_into(
+    cfg: &RunnerConfig,
+    res: reqwest::Response,
+    dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let mut tar = Command::new("tar");
+    as_step_user(cfg, &mut tar);
+    if cfg.step_user.is_some() {
+        // As the step user: a directory the job made cannot lead it outside the workspace.
+        tar.arg("--no-same-owner");
+        let mut mkdir = Command::new("mkdir");
+        as_step_user(cfg, &mut mkdir);
+        let out = mkdir.arg("-p").arg(dir).output().await?;
+        if !out.status.success() {
+            bail!("mkdir: {}", failure(&out));
+        }
+    } else {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let mut child = tar
         .arg("-xf")
         .arg("-")
         .arg("-C")
@@ -1287,8 +1386,22 @@ async fn untar_into(res: reqwest::Response, dir: &std::path::Path) -> anyhow::Re
 
 /// The host counterpart of `prepare_workspace`: the commit's files, then the artifacts and
 /// cache the job gets.
-async fn prepare_host_workspace(api: &JobApi, job: &Job, volume: &str) -> anyhow::Result<()> {
+async fn prepare_host_workspace(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    job: &Job,
+    volume: &str,
+) -> anyhow::Result<()> {
     let dir = host_workspace_dir(volume);
+    #[cfg(unix)]
+    if let Some(u) = &cfg.step_user {
+        // Fresh and owned by the step user; nothing else of the job's is created as root.
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir(&dir).await?;
+        chown(&dir, Some(u.uid), Some(u.gid))?;
+        tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await?;
+    }
     let res = api
         .client
         .get(format!("{}/api/v1/runner/job/source", api.base))
@@ -1299,7 +1412,7 @@ async fn prepare_host_workspace(api: &JobApi, job: &Job, volume: &str) -> anyhow
     if !res.status().is_success() {
         bail!("downloading the source failed: {}", res.status());
     }
-    untar_into(res, &dir)
+    untar_into(cfg, res, &dir)
         .await
         .context("unpacking the source")?;
     for d in &job.downloads {
@@ -1321,7 +1434,7 @@ async fn prepare_host_workspace(api: &JobApi, job: &Job, volume: &str) -> anyhow
             Some((p, _)) => dir.join(p),
             None => dir.clone(),
         };
-        untar_into(res, &parent)
+        untar_into(cfg, res, &parent)
             .await
             .with_context(|| format!("unpacking {}", d.path))?;
     }
@@ -1331,6 +1444,7 @@ async fn prepare_host_workspace(api: &JobApi, job: &Job, volume: &str) -> anyhow
 /// Streams a tar of one host workspace path to the job API. Returns false when the path
 /// does not exist.
 async fn upload_host_path(
+    cfg: &RunnerConfig,
     api: &JobApi,
     volume: &str,
     path: &str,
@@ -1350,18 +1464,20 @@ async fn upload_host_path(
         None => (dir.clone(), path.trim_end_matches('/').to_string()),
     };
     let mut cmd = Command::new("tar");
+    as_step_user(cfg, &mut cmd);
     cmd.arg("-cf").arg("-").arg("-C").arg(&parent).arg(&name);
     upload_tar(api, cmd, endpoint).await.map(|()| true)
 }
 
 async fn collect_host_outputs(
+    cfg: &RunnerConfig,
     api: &JobApi,
     job: &Job,
     volume: &str,
     status: &str,
 ) -> anyhow::Result<()> {
     for (i, path) in job.reports.iter().enumerate() {
-        match upload_host_path(api, volume, path, &format!("/reports/{i}")).await {
+        match upload_host_path(cfg, api, volume, path, &format!("/reports/{i}")).await {
             Ok(true) => {}
             Ok(false) => tracing::info!("no test report at {path}"),
             Err(e) => tracing::warn!("test report {path}: {e:#}"),
@@ -1373,7 +1489,7 @@ async fn collect_host_outputs(
         .filter(|a| status == "success" || a.always)
     {
         for (i, path) in a.paths.iter().enumerate() {
-            if !upload_host_path(api, volume, path, &format!("/artifacts/{i}"))
+            if !upload_host_path(cfg, api, volume, path, &format!("/artifacts/{i}"))
                 .await
                 .with_context(|| format!("artifact {path}"))?
             {
@@ -1398,7 +1514,7 @@ async fn collect_host_outputs(
             .await?;
         if begin["upload"] == true {
             for (i, path) in c.paths.iter().enumerate() {
-                if let Err(e) = upload_host_path(api, volume, path, &format!("/cache/{i}")).await {
+                if let Err(e) = upload_host_path(cfg, api, volume, path, &format!("/cache/{i}")).await {
                     tracing::warn!("cache path {path}: {e:#}");
                 }
             }
@@ -1408,13 +1524,29 @@ async fn collect_host_outputs(
     Ok(())
 }
 
-async fn send_generated_host(api: &JobApi, volume: &str, path: &str) -> anyhow::Result<()> {
+async fn send_generated_host(
+    cfg: &RunnerConfig,
+    api: &JobApi,
+    volume: &str,
+    path: &str,
+) -> anyhow::Result<()> {
     let dir = host_workspace_dir(volume);
     let full = dir.join(path);
     if !full.starts_with(&dir) || path.split('/').any(|c| c == "..") {
         bail!("{path} is outside the workspace");
     }
-    let bytes = tokio::fs::read(full).await?;
+    let bytes = if cfg.step_user.is_some() {
+        // Read as the step user, so a symlink cannot point the runner at its own files.
+        let mut cat = Command::new("cat");
+        as_step_user(cfg, &mut cat);
+        let out = cat.arg("--").arg(&full).output().await?;
+        if !out.status.success() {
+            bail!("{path}: {}", failure(&out));
+        }
+        out.stdout
+    } else {
+        tokio::fs::read(full).await?
+    };
     if bytes.len() > 64 * 1024 {
         bail!("{path} is larger than 64 KiB");
     }
@@ -1529,6 +1661,10 @@ async fn run_host_step(
             cmd.env(key, v);
         }
     }
+    if let Some(u) = &cfg.step_user {
+        cmd.env("HOME", &u.home).env("USER", &u.name).env("LOGNAME", &u.name);
+    }
+    as_step_user(cfg, &mut cmd);
     cmd.current_dir(&dir)
         .env("BYTEWHARF_EXECUTOR", &cfg.executor)
         .env("BYTEWHARF_WORKSPACE", &dir)
@@ -1708,7 +1844,41 @@ mod tests {
             runtime: runtime.map(Into::into),
             network: None,
             isolated,
+            disposable: false,
+            step_user: None,
         }
+    }
+
+    #[test]
+    fn disposable_mode_runs_one_job_as_an_unprivileged_account() {
+        let job_user = StepUser {
+            name: "bwjob".into(),
+            uid: 1001,
+            gid: 1001,
+            home: "/home/bwjob".into(),
+        };
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nbwjob:x:1001:1001::/home/bwjob:/usr/sbin/nologin\n";
+        assert_eq!(StepUser::find(passwd, "bwjob"), Some(job_user.clone()));
+        assert_eq!(StepUser::find(passwd, "bw"), None);
+        assert_eq!(StepUser::find("bwjob:x:oops:1::/:/bin/sh", "bwjob"), None);
+
+        let disposable = |ephemeral: bool, executor: &str, user: Option<StepUser>| RunnerConfig {
+            ephemeral,
+            disposable: true,
+            step_user: user,
+            ..config(executor, None, false)
+        };
+        let ok = disposable(true, "shell", Some(job_user.clone())).checked();
+        if cfg!(unix) {
+            assert_eq!(ok.unwrap().sandbox(), DISPOSABLE_SANDBOX);
+        } else {
+            // Steps cannot be run as another account here.
+            assert!(ok.is_err());
+        }
+        // One job only, on the machine itself, and never as the runner's own account.
+        assert!(disposable(false, "shell", Some(job_user.clone())).checked().is_err());
+        assert!(disposable(true, "docker", Some(job_user)).checked().is_err());
+        assert!(disposable(true, "shell", None).checked().is_err());
     }
 
     #[test]
