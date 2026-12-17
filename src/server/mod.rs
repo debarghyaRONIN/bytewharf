@@ -2291,9 +2291,18 @@ async fn security_headers(req: axum::extract::Request, next: middleware::Next) -
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("sandbox; default-src 'none'"),
         );
+    } else if !path.starts_with("/api/") && !path.starts_with("/hooks/") {
+        // The web app: only its own scripts run, and it talks only to this site, so an HTML
+        // injection cannot load or send anything elsewhere. Mantine sets inline styles.
+        h.entry(header::CONTENT_SECURITY_POLICY)
+            .or_insert(HeaderValue::from_static(UI_CSP));
     }
     res
 }
+
+const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; \
+    base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 
 /// Whether a request authenticated with an account password over HTTP Basic auth must be
 /// refused because the organization limits password sign-in to site admins. API tokens are

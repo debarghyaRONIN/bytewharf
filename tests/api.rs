@@ -171,6 +171,13 @@ async fn auth_rules() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    // The web app runs only its own scripts.
+    let csp = res
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(csp.contains("script-src 'self'"), "{csp:?}");
 
     // Form posts (cross-site request forgery) are refused.
     let res = plain
