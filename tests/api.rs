@@ -141,6 +141,26 @@ async fn auth_rules() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    // The new session survives: the stale cookie is not cleared after it is set.
+    let cookies: Vec<&str> = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    let session = cookies
+        .last()
+        .and_then(|c| c.split(';').next())
+        .and_then(|c| c.strip_prefix("bytewharf_session="))
+        .unwrap_or_default();
+    assert!(!session.is_empty(), "session cookie was cleared: {cookies:?}");
+    let res = plain
+        .get(format!("{}/api/v1/user", env.url))
+        .header("Cookie", format!("bytewharf_session={session}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
     let res = plain
         .get(format!("{}/some/page", env.url))
         .header("Cookie", "bytewharf_session=forged")

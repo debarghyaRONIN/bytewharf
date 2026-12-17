@@ -94,6 +94,10 @@ pub fn username_from(id: &ExternalIdentity) -> String {
         name = name.replace("..", ".");
     }
     name.truncate(63);
+    // Usernames may not end in ".git" (see `valid_slug`).
+    while let Some(stem) = name.strip_suffix(".git") {
+        name = stem.to_string();
+    }
     if name.is_empty() { "user".into() } else { name }
 }
 
@@ -125,6 +129,11 @@ mod tests {
         assert_eq!(username_from(&id(None, Some("x.y@corp.example"))), "x.y");
         assert_eq!(username_from(&id(None, None)), "s-1");
         assert_eq!(username_from(&id(Some("..."), None)), "user");
+        assert_eq!(username_from(&id(Some("repo.git"), None)), "repo");
+        assert!(crate::server::valid_slug(&username_from(&id(
+            Some(format!("{}é", "a".repeat(62)).as_str()),
+            None
+        ))));
     }
 
     #[test]

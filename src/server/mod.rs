@@ -1986,20 +1986,34 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
             Err(e) => ApiError::internal(e).into_response(),
         };
     }
-    // Account passwords sent with HTTP Basic auth count towards the same throttle as the
-    // sign-in form.
+    // Account passwords sent with HTTP Basic auth count towards the same throttles as the
+    // sign-in form: per account, and per client address (so one address cannot try a password
+    // against every account).
     let basic_login = crate::auth::basic_credentials(req.headers())
         .filter(|(_, secret)| !secret.starts_with(crate::auth::TOKEN_PREFIX))
         .map(|(name, _)| format!("login:{}", name.to_lowercase()));
+    let address_key = basic_login.as_ref().and_then(|_| {
+        req.extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| format!("ip:{}", c.0.ip()))
+    });
     if let Some(key) = &basic_login
-        && state.limiter.blocked(key, ratelimit::ACCOUNT_LIMIT)
+        && (state.limiter.blocked(key, ratelimit::ACCOUNT_LIMIT)
+            || address_key
+                .as_ref()
+                .is_some_and(|a| state.limiter.blocked(a, ratelimit::ADDRESS_LIMIT)))
     {
         return ratelimit::too_many().into_response();
     }
     let result = state.auth.authenticate(req.headers()).await;
     if let Some(key) = &basic_login {
         match &result {
-            Err(AuthError::Invalid) => state.limiter.fail(key),
+            Err(AuthError::Invalid) => {
+                state.limiter.fail(key);
+                if let Some(a) = &address_key {
+                    state.limiter.fail(a);
+                }
+            }
             Ok(Some(_)) => state.limiter.clear(key),
             _ => {}
         }
@@ -2033,7 +2047,14 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
             } else {
                 ApiError::new(StatusCode::UNAUTHORIZED, "invalid credentials").into_response()
             };
-            if crate::auth::session_cookie(res.headers()).is_none() {
+            // Clear the stale cookie, unless the handler (signing in) just set a new one.
+            let sets_session = res
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .any(|v| v.starts_with(&format!("{}=", crate::auth::SESSION_COOKIE)));
+            if !sets_session {
                 res.headers_mut()
                     .append(header::SET_COOKIE, clear_session_cookie().parse().unwrap());
             }

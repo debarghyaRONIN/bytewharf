@@ -1128,6 +1128,27 @@ async fn append_log(state: &AppState, run_id: i64, idx: i64, body: &[u8]) -> Api
     Ok(())
 }
 
+/// How much of `bytes` to send now: all of it, less a UTF-8 character cut off at the end. Bytes
+/// that are not UTF-8 at all are sent (and shown as replacement characters), so a log holding
+/// them never stops moving.
+fn complete_utf8_len(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let b = bytes[len - back];
+        if b & 0xC0 == 0x80 {
+            continue; // a continuation byte: look further back for the lead byte
+        }
+        let needed = match b {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        return if back < needed { len - back } else { len };
+    }
+    len
+}
+
 #[derive(Deserialize)]
 pub struct LogQuery {
     #[serde(default)]
@@ -1173,12 +1194,10 @@ pub async fn step_log(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(ApiError::internal(e)),
     }
-    // Do not split a UTF-8 character across two reads.
-    let mut end = content.len();
-    while end > 0 && std::str::from_utf8(&content[..end]).is_err() && content.len() - end < 4 {
-        end -= 1;
+    // Do not split a UTF-8 character across two reads (unless no more output will come).
+    if !complete || content.len() == 256 * 1024 {
+        content.truncate(complete_utf8_len(&content));
     }
-    content.truncate(end);
     let next_offset = q.offset + content.len() as u64;
     Ok(Json(LogChunk {
         content: String::from_utf8_lossy(&content).into_owned(),
@@ -2058,4 +2077,23 @@ pub async fn job_finish(
     let error: String = input.error.chars().take(2000).collect();
     job_ended(&state, &run, &job, status, error).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::complete_utf8_len;
+
+    #[test]
+    fn log_reads_keep_utf8_characters_whole() {
+        assert_eq!(complete_utf8_len(b"plain"), 5);
+        assert_eq!(complete_utf8_len("é".as_bytes()), 2);
+        // The first two bytes of a three-byte character wait for the third.
+        assert_eq!(complete_utf8_len(&"ab€".as_bytes()[..4]), 2);
+        assert_eq!(complete_utf8_len(&[b'a', 0xF0]), 1);
+        // Bytes that are not UTF-8 are passed on rather than held back forever.
+        assert_eq!(complete_utf8_len(&[0xFF]), 1);
+        assert_eq!(complete_utf8_len(&[0xFF, b'\n']), 2);
+        assert_eq!(complete_utf8_len(&[0x80, 0x80, 0x80, 0x80]), 4);
+        assert_eq!(complete_utf8_len(&[]), 0);
+    }
 }
