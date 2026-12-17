@@ -153,7 +153,10 @@ async fn auth_rules() {
         .and_then(|c| c.split(';').next())
         .and_then(|c| c.strip_prefix("bytewharf_session="))
         .unwrap_or_default();
-    assert!(!session.is_empty(), "session cookie was cleared: {cookies:?}");
+    assert!(
+        !session.is_empty(),
+        "session cookie was cleared: {cookies:?}"
+    );
     let res = plain
         .get(format!("{}/api/v1/user", env.url))
         .header("Cookie", format!("bytewharf_session={session}"))

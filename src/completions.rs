@@ -104,12 +104,10 @@ pub fn evaluate_runner_autoscale(
     let min_r = min_runners.max(0);
     let max_r = max_runners.max(min_r);
     let target = target_jobs_per_runner.max(1);
-    let needed = if queued_matching_jobs == 0 {
-        min_r
-    } else {
-        let ceil = (queued_matching_jobs as i64 + target - 1) / target;
-        ceil.clamp(min_r, max_r)
-    };
+    // Busy runners are already taken: queued jobs need runners on top of them.
+    let busy = (active_managed_runners - idle_managed_candidates.max(0)).max(0);
+    let for_queue = (queued_matching_jobs as i64 + target - 1) / target;
+    let needed = (busy + for_queue).clamp(min_r, max_r);
 
     if needed > active_managed_runners {
         return RunnerAutoscaleDecision {
@@ -183,10 +181,18 @@ mod tests {
         assert!(!runner_matches_executor("docker", Some("shell")));
         assert!(!runner_matches_executor("shell", Some("docker")));
 
-        let up = evaluate_runner_autoscale(5, 1, 0, 8, 2, false, 0);
+        let up = evaluate_runner_autoscale(5, 1, 0, 8, 2, false, 1);
         assert_eq!(up.action, "scale_up");
         assert_eq!(up.new_desired, 3);
         assert_eq!(up.delta, 2);
+
+        // Two busy runners do not serve a third queued job: start another one.
+        let busy = evaluate_runner_autoscale(1, 2, 0, 8, 1, false, 0);
+        assert_eq!(busy.action, "scale_up");
+        assert_eq!(busy.new_desired, 3);
+        // But never beyond the maximum.
+        let capped = evaluate_runner_autoscale(4, 2, 0, 3, 1, false, 0);
+        assert_eq!(capped.new_desired, 3);
 
         let hold = evaluate_runner_autoscale(0, 3, 1, 8, 1, true, 2);
         assert_eq!(hold.action, "hold");
