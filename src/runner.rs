@@ -1334,20 +1334,38 @@ async fn send_generated_host(api: &JobApi, volume: &str, path: &str) -> anyhow::
     Ok(())
 }
 
-async fn have_sh() -> bool {
-    static HAVE: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
-    *HAVE
-        .get_or_init(|| async {
-            Command::new("sh")
+async fn find_sh() -> Option<&'static std::path::Path> {
+    static SH: tokio::sync::OnceCell<Option<std::path::PathBuf>> =
+        tokio::sync::OnceCell::const_new();
+    SH.get_or_init(|| async {
+        let mut candidates: Vec<std::path::PathBuf> = vec![std::path::PathBuf::from("sh")];
+        if cfg!(windows) {
+            for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+                if let Ok(base) = std::env::var(var) {
+                    let base = std::path::PathBuf::from(base);
+                    candidates.push(base.join("Git\\bin\\sh.exe"));
+                    candidates.push(base.join("Git\\usr\\bin\\sh.exe"));
+                    candidates.push(base.join("Programs\\Git\\bin\\sh.exe"));
+                }
+            }
+        }
+        for path in candidates {
+            let ok = Command::new(&path)
                 .args(["-c", "exit 0"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .await
-                .is_ok_and(|s| s.success())
-        })
-        .await
+                .is_ok_and(|s| s.success());
+            if ok {
+                return Some(path);
+            }
+        }
+        None
+    })
+    .await
+    .as_deref()
 }
 
 /// Runs one step directly on the runner's host, in the job's workspace directory. The step
@@ -1363,9 +1381,18 @@ async fn run_host_step(
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<StepOutcome> {
     let dir = host_workspace_dir(volume);
-    // `sh` where there is one (on Windows, Git for Windows provides it); otherwise the step
+    // `sh` where there is one (including Git for Windows); otherwise the step
     // becomes a batch file, so that every line of it runs.
-    let mut cmd = if cfg!(windows) && !have_sh().await {
+    let mut cmd = if let Some(sh) = find_sh().await {
+        let script = if job.debug {
+            format!("set -ex\n{}", step.run)
+        } else {
+            format!("set -e\n{}", step.run)
+        };
+        let mut c = Command::new(sh);
+        c.args(["-c", &script]);
+        c
+    } else {
         let file = dir.join(format!(".bytewharf-step-{idx}.cmd"));
         let body = format!(
             "@echo {}\r\n{}\r\n",
@@ -1378,15 +1405,6 @@ async fn run_host_step(
         tokio::fs::write(&file, body).await?;
         let mut c = Command::new("cmd");
         c.arg("/C").arg(&file);
-        c
-    } else {
-        let script = if job.debug {
-            format!("set -ex\n{}", step.run)
-        } else {
-            format!("set -e\n{}", step.run)
-        };
-        let mut c = Command::new("sh");
-        c.args(["-c", &script]);
         c
     };
     cmd.env_clear();
@@ -1453,12 +1471,7 @@ async fn collect_child_logs(
     }
     drop(tx);
 
-    let masks: Vec<String> = step
-        .secrets
-        .values()
-        .filter(|v| v.len() >= 3)
-        .cloned()
-        .collect();
+    let masks = secret_masks(step.secrets.values());
     let uploader = tokio::spawn(upload_logs(api.clone(), idx, rx, masks));
 
     let outcome = tokio::select! {
@@ -1510,13 +1523,12 @@ async fn upload_logs(api: JobApi, idx: usize, mut rx: mpsc::Receiver<Vec<u8>>, m
             },
             _ = tick.tick() => {}
         }
-        let cut = if !open || pending.len() >= 64 * 1024 {
-            pending.len()
-        } else {
-            match pending.iter().rposition(|&b| b == b'\n') {
-                Some(i) => i + 1,
-                None => continue,
-            }
+        let cut = match pending.iter().rposition(|&b| b == b'\n') {
+            _ if !open => pending.len(),
+            Some(i) => i + 1,
+            // A long line with no end yet: send it whole rather than hold it forever.
+            None if pending.len() >= 64 * 1024 => pending.len(),
+            None => continue,
         };
         if cut == 0 {
             continue;
@@ -1528,16 +1540,48 @@ async fn upload_logs(api: JobApi, idx: usize, mut rx: mpsc::Receiver<Vec<u8>>, m
     }
 }
 
-/// Replaces every occurrence of a secret value with ***.
-pub fn mask(chunk: Vec<u8>, secrets: &[String]) -> Vec<u8> {
-    if secrets.is_empty() {
-        return chunk;
+/// The strings masked in a step's log: each secret value, and each line of a multi-line one
+/// (a private key, say), since uploads are cut at line ends and may split the whole value.
+pub fn secret_masks<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut masks: Vec<String> = Vec::new();
+    for v in values {
+        let lines = v.lines().map(|l| l.trim_end_matches('\r'));
+        for m in std::iter::once(v.as_str()).chain(lines.filter(|_| v.contains('\n'))) {
+            if m.trim().len() >= 3 && !masks.iter().any(|x| x == m) {
+                masks.push(m.to_string());
+            }
+        }
     }
-    let mut text = String::from_utf8_lossy(&chunk).into_owned();
-    for s in secrets {
-        text = text.replace(s.as_str(), "***");
+    // Longest first, so a whole value is masked before any of its lines.
+    masks.sort_by_key(|m| std::cmp::Reverse(m.len()));
+    masks
+}
+
+/// Replaces every occurrence of a secret value with ***. Works on bytes, so output that is not
+/// UTF-8 (or a chunk cut inside a character) passes through unchanged.
+pub fn mask(mut chunk: Vec<u8>, secrets: &[String]) -> Vec<u8> {
+    for s in secrets
+        .iter()
+        .map(|s| s.as_bytes())
+        .filter(|s| !s.is_empty())
+    {
+        if !chunk.windows(s.len()).any(|w| w == s) {
+            continue;
+        }
+        let mut out = Vec::with_capacity(chunk.len());
+        let mut i = 0;
+        while i < chunk.len() {
+            if chunk[i..].starts_with(s) {
+                out.extend_from_slice(b"***");
+                i += s.len();
+            } else {
+                out.push(chunk[i]);
+                i += 1;
+            }
+        }
+        chunk = out;
     }
-    text.into_bytes()
+    chunk
 }
 
 fn random_suffix() -> String {
@@ -1558,5 +1602,17 @@ mod tests {
         );
         assert_eq!(out, b"token=*** and again ***\n");
         assert_eq!(mask(b"plain".to_vec(), &[]), b"plain");
+
+        let key = "-----BEGIN KEY-----\nAAAAsecretline\n-----END KEY-----".to_string();
+        let masks = secret_masks([&key].into_iter());
+        assert_eq!(masks[0], key);
+        // A chunk holding only part of the key still hides the key's lines.
+        let out = mask(b"AAAAsecretline\n".to_vec(), &masks);
+        assert_eq!(out, b"***\n");
+        // Bytes that are not UTF-8 are kept as they are.
+        assert_eq!(
+            mask(vec![0xff, b'x', 0xfe], &["abc".into()]),
+            vec![0xff, b'x', 0xfe]
+        );
     }
 }
