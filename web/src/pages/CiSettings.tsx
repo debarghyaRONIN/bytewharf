@@ -572,7 +572,8 @@ export function RunnersPanel() {
   const autoscaler = useQuery({ queryKey: ['runner-autoscaler'], queryFn: api.autoscalerOverview, refetchInterval: 15000 })
   const [name, setName] = useState('')
   const [executor, setExecutor] = useState<string>('docker')
-  const [token, setToken] = useState<{ value: string; executor: string } | null>(null)
+  const [isolated, setIsolated] = useState(false)
+  const [token, setToken] = useState<{ value: string; executor: string; isolated: boolean } | null>(null)
   const [policyName, setPolicyName] = useState('')
   const [policyExecutor, setPolicyExecutor] = useState('docker')
   const [policyLabels, setPolicyLabels] = useState('linux,x64')
@@ -582,10 +583,11 @@ export function RunnersPanel() {
     qc.invalidateQueries({ queryKey: ['runner-autoscaler'] })
   }
   const create = useMutation({
-    mutationFn: () => api.createRunner(name.trim(), executor),
+    mutationFn: () => api.createRunner(name.trim(), executor, isolated && executor !== 'shell'),
     onSuccess: (r) => {
-      setToken({ value: r.token, executor: r.runner.executor })
+      setToken({ value: r.token, executor: r.runner.executor, isolated: r.runner.isolated })
       setName('')
+      setIsolated(false)
       refresh()
     },
   })
@@ -616,6 +618,10 @@ export function RunnersPanel() {
   })
   const remove = useMutation({ mutationFn: api.deleteRunner, onSuccess: refresh })
   const pause = useMutation({ mutationFn: (r: { id: number; paused: boolean }) => api.pauseRunner(r.id, r.paused), onSuccess: refresh })
+  const markIsolated = useMutation({
+    mutationFn: (r: { id: number; isolated: boolean }) => api.setRunnerIsolated(r.id, r.isolated),
+    onSuccess: refresh,
+  })
   const queue = useQuery({ queryKey: ['runner-queue'], queryFn: api.runnerQueue, refetchInterval: 10000 })
   const origin = window.location.origin
 
@@ -649,6 +655,14 @@ export function RunnersPanel() {
               data={['docker', 'podman', 'shell']}
               w={160}
             />
+            <Checkbox
+              label="Isolated machine"
+              description="Sandboxed (gVisor), safe for untrusted code"
+              checked={isolated && executor !== 'shell'}
+              disabled={executor === 'shell'}
+              onChange={(e) => setIsolated(e.currentTarget.checked)}
+              mb={4}
+            />
             <Button type="submit" loading={create.isPending}>
               Register runner
             </Button>
@@ -664,7 +678,17 @@ export function RunnersPanel() {
             <Stack gap="xs">
               <Text size="sm">It won't be shown again. Start the runner with:</Text>
               <CopyField value={token.value} />
-              <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token.value} \\\nBYTEWHARF_RUNNER_EXECUTOR=${token.executor} \\\nBYTEWHARF_RUNNER_LABELS=linux,x64 \\\nbytewharf-runner`}</Code>
+              {token.isolated ? (
+                <>
+                  <Text size="sm">
+                    On a dedicated Linux machine, as root, run the setup script from <Code>deploy/runner</Code>. It installs Docker and
+                    gVisor, firewalls jobs away from private networks and starts the runner:
+                  </Text>
+                  <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token.value} \\\nsh setup-isolated-runner.sh`}</Code>
+                </>
+              ) : (
+                <Code block>{`BYTEWHARF_URL=${origin} \\\nBYTEWHARF_RUNNER_TOKEN=${token.value} \\\nBYTEWHARF_RUNNER_EXECUTOR=${token.executor} \\\nBYTEWHARF_RUNNER_LABELS=linux,x64 \\\nbytewharf-runner`}</Code>
+              )}
             </Stack>
           </Alert>
         )}
@@ -708,6 +732,7 @@ export function RunnersPanel() {
                     <Table.Th>Running</Table.Th>
                     <Table.Th>Last contact</Table.Th>
                     <Table.Th>Active</Table.Th>
+                    <Table.Th>Isolated</Table.Th>
                     <Table.Th w={60} />
                   </Table.Tr>
                 </Table.Thead>
@@ -723,6 +748,14 @@ export function RunnersPanel() {
                         </Group>
                         <Text size="xs" c="dimmed">
                           {r.online ? 'online' : 'offline'} · <Badge size="xs" variant="outline">{r.executor || 'docker'}</Badge>
+                          {r.isolated && (
+                            <>
+                              {' '}
+                              <Badge size="xs" color="teal" variant="light">
+                                isolated
+                              </Badge>
+                            </>
+                          )}
                           {r.version && ` · v${r.version}`} · {r.capacity} slot{r.capacity === 1 ? '' : 's'}
                         </Text>
                       </Table.Td>
@@ -760,6 +793,24 @@ export function RunnersPanel() {
                           checked={!r.paused}
                           onChange={(e) => pause.mutate({ id: r.id, paused: !e.currentTarget.checked })}
                           aria-label={`${r.paused ? 'Resume' : 'Pause'} ${r.name}`}
+                        />
+                      </Table.Td>
+                      <Table.Td>
+                        <Switch
+                          checked={r.isolated}
+                          disabled={r.executor === 'shell' || r.executor === 'native'}
+                          onChange={(e) => {
+                            const on = e.currentTarget.checked
+                            if (
+                              !on ||
+                              window.confirm(
+                                `Mark ${r.name} as isolated? Do this only for a machine set up with setup-isolated-runner.sh: it will run untrusted projects' pipelines.`,
+                              )
+                            ) {
+                              markIsolated.mutate({ id: r.id, isolated: on })
+                            }
+                          }}
+                          aria-label={`${r.name} is isolated`}
                         />
                       </Table.Td>
                       <Table.Td>

@@ -490,6 +490,8 @@ export interface Runner {
   version: string
   capacity: number
   executor: string
+  /** A site admin confirmed it sandboxes jobs on a machine of its own. */
+  isolated: boolean
   online: boolean
   jobs: { runnerId: number; repo: string; runNumber: number; job: string; startedAt: number | null }[]
 }
@@ -813,6 +815,10 @@ export interface OrgSettings {
   defaultMaxConcurrentRuns: number
   defaultMaxWorkspaces: number
   maintenanceMode: boolean
+  /** Pipelines of untrusted projects run only on isolated runners. */
+  requireIsolatedRunners: boolean
+  /** Ids of projects whose jobs may also run on runners that are not isolated. */
+  trustedRunnerProjects: number[]
 }
 
 export interface BackupRecord {
@@ -1913,8 +1919,9 @@ export const api = {
   deleteWorkspaceSnapshot: (id: number) => request<void>('DELETE', `/workspaces/snapshots/${id}`),
 
   runners: () => request<Runner[]>('GET', '/admin/runners'),
-  createRunner: (name: string, executor = 'docker') =>
-    request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name, executor }),
+  createRunner: (name: string, executor = 'docker', isolated = false) =>
+    request<{ runner: Runner; token: string }>('POST', '/admin/runners', { name, executor, isolated }),
+  setRunnerIsolated: (id: number, isolated: boolean) => request<Runner>('PUT', `/admin/runners/${id}`, { isolated }),
   deleteRunner: (id: number) => request<void>('DELETE', `/admin/runners/${id}`),
   pauseRunner: (id: number, paused: boolean) => request<Runner>('PUT', `/admin/runners/${id}`, { paused }),
   runnerQueue: () => request<QueueReport>('GET', '/admin/runners/queue'),

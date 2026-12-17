@@ -927,6 +927,17 @@ verification:
 - Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and
   `X-Frame-Options: SAMEORIGIN`; registry, package and git responses are additionally sent with
   `Content-Security-Policy: sandbox`, and manifests are accepted only with OCI/Docker media types.
+  Web app pages get a CSP that runs only the app's own scripts and connects only to this site.
+- **Runner placement.** Runners have an `isolated` flag only site admins set. With the
+  organization setting `requireIsolatedRunners`, a runner takes a job only if it is isolated —
+  flagged *and* claiming with a `sandbox` (the gVisor runtime it runs steps under, reported by
+  `BYTEWHARF_RUNNER_ISOLATED=1`) — or the job's project is in `trustedRunnerProjects` (ids, so a
+  re-created project with the same slug is not trusted). The check is in the claim query's
+  filter (`OrgSettings::runner_may_take`), and the autoscaler counts only the jobs a policy's
+  runners could take. Built-in autoscaler policies (no webhook) cannot be isolated.
+  `deploy/runner/setup-isolated-runner.sh` prepares a machine: gVisor, `icc: false`, public DNS,
+  and an iptables chain on `docker0` that rejects private, link-local and metadata addresses
+  (except the server's own host and port) and all traffic to the machine itself.
 - Failed passwords are throttled per account (10 per 15 minutes) and per address (50), over the
   sign-in form and HTTP Basic auth alike; one-time codes are throttled per account (10). Counts
   live in memory (`src/server/ratelimit.rs`).

@@ -826,7 +826,10 @@ pub async fn list_runners(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerUpdate {
-    paused: bool,
+    #[serde(default)]
+    paused: Option<bool>,
+    #[serde(default)]
+    isolated: Option<bool>,
 }
 
 pub async fn update_runner(
@@ -836,7 +839,12 @@ pub async fn update_runner(
     JsonBody(input): JsonBody<RunnerUpdate>,
 ) -> ApiResult<Json<crate::store::Runner>> {
     require_site_admin(&user)?;
-    Ok(Json(state.store.set_runner_paused(id, input.paused).await?))
+    Ok(Json(
+        state
+            .store
+            .update_runner(id, input.paused, input.isolated)
+            .await?,
+    ))
 }
 
 #[derive(Serialize)]

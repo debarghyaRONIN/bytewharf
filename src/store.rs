@@ -270,6 +270,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0037_platform_completions",
         include_str!("../migrations/0037_platform_completions.sql"),
     ),
+    (
+        "0038_isolated_runners",
+        include_str!("../migrations/0038_isolated_runners.sql"),
+    ),
 ];
 
 #[derive(Clone)]

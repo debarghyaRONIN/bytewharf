@@ -203,6 +203,8 @@ pub struct RunnerAutoscalePolicy {
     pub desired_runners: i64,
     pub last_scaled_at: Option<i64>,
     pub created_at: i64,
+    /// Runners it provisions are isolated (only for policies with a provisioning webhook).
+    pub isolated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +220,7 @@ pub struct NewRunnerAutoscalePolicy {
     pub image_or_template: String,
     pub webhook_url: String,
     pub enabled: bool,
+    pub isolated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,6 +276,7 @@ fn autoscale_policy_row(r: &Row) -> rusqlite::Result<RunnerAutoscalePolicy> {
         desired_runners: r.get(12)?,
         last_scaled_at: r.get(13)?,
         created_at: r.get(14)?,
+        isolated: r.get(15)?,
     })
 }
 
@@ -317,8 +321,8 @@ impl Store {
                 "INSERT INTO runner_autoscale_policies
                     (name, labels, executor, min_runners, max_runners, target_jobs_per_runner,
                      cooldown_seconds, scale_down_idle_seconds, image_or_template, webhook_url,
-                     enabled, desired_runners, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?4, ?12)
+                     enabled, desired_runners, created_at, isolated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?4, ?12, ?13)
                  ON CONFLICT(name) DO UPDATE SET
                     labels = excluded.labels,
                     executor = excluded.executor,
@@ -329,7 +333,8 @@ impl Store {
                     scale_down_idle_seconds = excluded.scale_down_idle_seconds,
                     image_or_template = excluded.image_or_template,
                     webhook_url = excluded.webhook_url,
-                    enabled = excluded.enabled",
+                    enabled = excluded.enabled,
+                    isolated = excluded.isolated",
                 params![
                     input.name,
                     labels_str,
@@ -343,6 +348,7 @@ impl Store {
                     input.webhook_url,
                     input.enabled,
                     now,
+                    input.isolated,
                 ],
             )
             .map_err(conflict)?;
@@ -350,7 +356,7 @@ impl Store {
                 "SELECT id, name, labels, executor, min_runners, max_runners,
                         target_jobs_per_runner, cooldown_seconds, scale_down_idle_seconds,
                         image_or_template, webhook_url, enabled, desired_runners,
-                        last_scaled_at, created_at
+                        last_scaled_at, created_at, isolated
                    FROM runner_autoscale_policies WHERE name = ?1",
                 [&input.name],
                 autoscale_policy_row,
@@ -365,7 +371,7 @@ impl Store {
                 "SELECT id, name, labels, executor, min_runners, max_runners,
                         target_jobs_per_runner, cooldown_seconds, scale_down_idle_seconds,
                         image_or_template, webhook_url, enabled, desired_runners,
-                        last_scaled_at, created_at
+                        last_scaled_at, created_at, isolated
                    FROM runner_autoscale_policies ORDER BY name",
             )?;
             let rows = stmt.query_map([], autoscale_policy_row)?;
@@ -432,8 +438,8 @@ impl Store {
             let _ = hash;
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO runners (name, token_hash, created_by, created_at, labels, version, capacity, executor)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'autoscaled', 1, ?6)",
+                "INSERT INTO runners (name, token_hash, created_by, created_at, labels, version, capacity, executor, isolated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'autoscaled', 1, ?6, ?7)",
                 params![
                     &name,
                     hash_hex,
@@ -441,6 +447,7 @@ impl Store {
                     now,
                     policy.labels.join(" "),
                     policy.executor,
+                    policy.isolated && !policy.webhook_url.is_empty(),
                 ],
             )?;
             let runner_id = tx.last_insert_rowid();

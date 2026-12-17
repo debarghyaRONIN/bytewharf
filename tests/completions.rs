@@ -629,3 +629,151 @@ async fn shared_image_cache() {
         .await;
     assert_eq!(cache["totalHits"], 1, "{cache}");
 }
+
+/// Claims a job as a runner would; `sandbox` is what an isolated runner reports.
+async fn claim_as(env: &Env, token: &str, sandbox: &str) -> (StatusCode, Value) {
+    let res = Client::new()
+        .post(format!("{}/api/v1/runner/claim", env.url))
+        .bearer_auth(token)
+        .header("X-Bytewharf-Request", "1")
+        .json(&json!({ "labels": [], "version": "test", "capacity": 1, "executor": "docker", "sandbox": sandbox }))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = res.json().await.unwrap_or(Value::Null);
+    (status, body)
+}
+
+#[tokio::test]
+async fn isolated_runners_take_untrusted_projects_jobs() {
+    let env = start().await;
+    let admin = register_user(&env, "admin").await;
+    let stranger = register_user(&env, "stranger").await;
+    let pipeline = "image: alpine:3\nsteps:\n  - name: build\n    run: echo hi\n";
+    for (who, project) in [(&admin, "inhouse"), (&stranger, "public")] {
+        env.ok(
+            who,
+            "POST",
+            "/api/v1/projects",
+            Some(json!({ "slug": project })),
+        )
+        .await;
+        env.ok(
+            who,
+            "POST",
+            &format!("/api/v1/projects/{project}/repos"),
+            Some(json!({ "slug": "app" })),
+        )
+        .await;
+    }
+    let inhouse = env
+        .ok(&admin, "GET", "/api/v1/projects/inhouse", None)
+        .await["id"]
+        .clone();
+
+    // Only site admins decide where pipelines run.
+    let (st, _) = env
+        .call(
+            &stranger,
+            "PATCH",
+            "/api/v1/admin/settings",
+            Some(json!({ "requireIsolatedRunners": false })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let settings = env
+        .ok(
+            &admin,
+            "PATCH",
+            "/api/v1/admin/settings",
+            Some(json!({ "requireIsolatedRunners": true, "trustedRunnerProjects": [inhouse] })),
+        )
+        .await;
+    assert_eq!(settings["requireIsolatedRunners"], true);
+
+    commit(
+        &env,
+        &admin,
+        "inhouse",
+        "app",
+        ".bytewharf/pipeline.yaml",
+        pipeline,
+    )
+    .await;
+    commit(
+        &env,
+        &stranger,
+        "public",
+        "app",
+        ".bytewharf/pipeline.yaml",
+        pipeline,
+    )
+    .await;
+
+    let register = |name: &'static str, isolated: bool| {
+        let env = &env;
+        let admin = &admin;
+        async move {
+            let reg = env
+                .ok(
+                    admin,
+                    "POST",
+                    "/api/v1/admin/runners",
+                    Some(json!({ "name": name, "isolated": isolated })),
+                )
+                .await;
+            assert_eq!(reg["runner"]["isolated"], isolated);
+            (
+                reg["token"].as_str().unwrap().to_string(),
+                reg["runner"]["id"].as_i64().unwrap(),
+            )
+        }
+    };
+    let (trusted_token, _) = register("in-house", false).await;
+    let (sandbox_token, sandbox_id) = register("sandbox", false).await;
+    // An admin marks a runner isolated after setting up its machine.
+    let updated = env
+        .ok(
+            &admin,
+            "PUT",
+            &format!("/api/v1/admin/runners/{sandbox_id}"),
+            Some(json!({ "isolated": true })),
+        )
+        .await;
+    assert_eq!(updated["isolated"], true);
+    assert_eq!(updated["paused"], false);
+
+    // The in-house runner takes the trusted project's job...
+    let (st, job) = claim_as(&env, &trusted_token, "").await;
+    assert_eq!(st, StatusCode::OK, "{job}");
+    assert_eq!(job["repo"], "inhouse/app", "{job}");
+    // ...but never the stranger's. Nor does the isolated runner while it is not running in
+    // isolated mode (a machine set up wrong).
+    let (trusted_again, unsandboxed) = tokio::join!(
+        claim_as(&env, &trusted_token, ""),
+        claim_as(&env, &sandbox_token, ""),
+    );
+    assert_eq!(
+        trusted_again.0,
+        StatusCode::NO_CONTENT,
+        "{}",
+        trusted_again.1
+    );
+    assert_eq!(unsandboxed.0, StatusCode::NO_CONTENT, "{}", unsandboxed.1);
+    // In isolated mode it does.
+    let (st, job) = claim_as(&env, &sandbox_token, "runsc").await;
+    assert_eq!(st, StatusCode::OK, "{job}");
+    assert_eq!(job["repo"], "public/app", "{job}");
+
+    // The built-in autoscaler starts runners on the server's machine: never isolated.
+    let (st, body) = env
+        .call(
+            &admin,
+            "POST",
+            "/api/v1/admin/runners/autoscaler/policies",
+            Some(json!({ "name": "burst", "isolated": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+}

@@ -153,6 +153,9 @@ pub struct RunnerAutoscalePolicyInput {
     pub webhook_url: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// The machines the webhook provisions sandbox jobs (see isolated runners).
+    #[serde(default)]
+    pub isolated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -215,6 +218,12 @@ pub async fn upsert_autoscaler_policy(
         ));
     }
     let webhook_url = input.webhook_url.trim().to_string();
+    if input.isolated && webhook_url.is_empty() {
+        return Err(ApiError::bad_request(
+            "the built-in autoscaler starts runners on this server's machine, which is not \
+             isolated; set a provisioning webhook that starts isolated machines",
+        ));
+    }
     if !webhook_url.is_empty() {
         crate::gitrepo::resolve_url(&webhook_url, state.config.remotes_allow_private)
             .await
@@ -234,6 +243,7 @@ pub async fn upsert_autoscaler_policy(
             image_or_template: input.image_or_template.trim().to_string(),
             webhook_url,
             enabled: input.enabled,
+            isolated: input.isolated,
         })
         .await?;
     Ok((StatusCode::CREATED, Json(saved)))
@@ -307,10 +317,15 @@ pub async fn run_runner_autoscaler_cycle(
     };
 
     let busy_ids: std::collections::HashSet<i64> = busy.iter().map(|b| b.runner_id).collect();
-    let parsed_jobs: Vec<Job> = queued
+    let parsed_jobs: Vec<(Job, i64)> = queued
         .iter()
-        .filter_map(|q| serde_json::from_str::<Job>(&q.spec).ok())
+        .filter_map(|q| {
+            serde_json::from_str::<Job>(&q.spec)
+                .ok()
+                .map(|j| (j, q.project_id))
+        })
         .collect();
+    let org = state.settings.get().await;
 
     let mut provisioned = Vec::new();
     let mut terminated = Vec::new();
@@ -319,8 +334,9 @@ pub async fn run_runner_autoscaler_cycle(
     for p in policies.iter().filter(|p| p.enabled) {
         let matching_jobs = parsed_jobs
             .iter()
-            .filter(|j| {
-                j.runs_on().iter().all(|l| p.labels.contains(l))
+            .filter(|(j, project_id)| {
+                org.runner_may_take(p.isolated && !p.webhook_url.is_empty(), *project_id)
+                    && j.runs_on().iter().all(|l| p.labels.contains(l))
                     && runner_matches_executor(&p.executor, j.executor())
             })
             .count();

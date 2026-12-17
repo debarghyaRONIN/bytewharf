@@ -78,6 +78,9 @@ push mirrors: servers that receive every branch and tag after each change.
 | `BYTEWHARF_RUNNER_LABELS` | (none) | (runner) Comma-separated labels jobs can ask for with `runs_on` |
 | `BYTEWHARF_RUNNER_EPHEMERAL` | off | (runner) `1`: run one job and exit, for autoscaled runners |
 | `BYTEWHARF_RUNNER_EXECUTOR` | `docker` | (runner) `docker`, `podman`, or `shell` to run steps on the runner's host; jobs choose with `executor:` |
+| `BYTEWHARF_RUNNER_RUNTIME` | (Docker's default) | (runner) Container runtime for steps, e.g. `runsc` for gVisor |
+| `BYTEWHARF_RUNNER_NETWORK` | (Docker's default bridge) | (runner) Docker network for step containers |
+| `BYTEWHARF_RUNNER_ISOLATED` | off | (runner) `1`: isolated mode, see [isolated runners](#isolated-runners) |
 | `BYTEWHARF_RUNNER_BINARY` | next to the server | `bytewharf-runner` program the built-in autoscaler starts |
 | `BYTEWHARF_REMOTES_ALLOW_PRIVATE` | `false` | Let imports, mirrors and webhooks reach loopback and private-network servers |
 
@@ -178,9 +181,33 @@ BYTEWHARF_URL=http://127.0.0.1:3200 BYTEWHARF_RUNNER_TOKEN=bwr_… cargo run --r
 ```
 
 Steps run unprivileged (`no-new-privileges`, no Docker socket) in a fresh volume per run. Optional
-`BYTEWHARF_RUNNER_MEMORY` and `BYTEWHARF_RUNNER_CPUS` limit each step container. Containers are
-not a hard security boundary: run untrusted pipelines on a dedicated runner machine. A runner
+`BYTEWHARF_RUNNER_MEMORY` and `BYTEWHARF_RUNNER_CPUS` limit each step container. A runner
 receives secret values from the server, so a runner on another machine must reach it over HTTPS.
+
+### Isolated runners
+
+Ordinary containers are not a hard security boundary, and a `shell` runner runs steps on its host.
+Before people you do not trust run pipelines, give their jobs runners of their own:
+
+1. Under Settings → Runners, register a runner with **Isolated machine** ticked.
+2. On a dedicated Debian or Ubuntu machine (a VM or cloud instance that holds nothing else), copy
+   a `bytewharf-runner` built for it and run, as root,
+   [`deploy/runner/setup-isolated-runner.sh`](deploy/runner/setup-isolated-runner.sh) with
+   `BYTEWHARF_URL`, `BYTEWHARF_RUNNER_TOKEN` and `BYTEWHARF_RUNNER_BIN`. It installs Docker and
+   [gVisor](https://gvisor.dev), so steps run on a user-space kernel rather than the machine's;
+   firewalls jobs away from private networks, the cloud metadata service and the machine itself
+   (they reach the internet and the Bytewharf server); stops containers of concurrent jobs talking
+   to each other; limits each step's memory, CPUs and processes; and starts the runner as a
+   service in isolated mode (`BYTEWHARF_RUNNER_ISOLATED=1`, `BYTEWHARF_RUNNER_RUNTIME=runsc`).
+3. In the admin settings, turn on **Run untrusted pipelines only on isolated runners**
+   (`requireIsolatedRunners`). Jobs then run only on runners an admin marked isolated *and* that
+   report running in isolated mode; a machine set up wrong gets no untrusted work. Projects you
+   list under **Trusted projects** (`trustedRunnerProjects`, by id) may also use your other
+   runners, for example ones that deploy. Only site admins change these settings and the flag.
+
+An isolated runner refuses to start without its sandboxing runtime, and never runs steps on its
+host. Autoscaler policies can be isolated too, when their provisioning webhook starts isolated
+machines; the built-in autoscaler starts runners on the server's machine, so its never are.
 
 ## Container registry
 

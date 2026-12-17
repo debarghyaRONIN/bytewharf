@@ -1430,6 +1430,7 @@ function OrgSettingsForm({
   onSaved: (next: OrgSettings) => void
 }) {
   const [form, setForm] = useState<OrgSettings>(initial)
+  const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, enabled: isAdmin })
   const save = useMutation({
     mutationFn: () => api.updateOrgSettings(form),
     onSuccess: (next) => {
@@ -1535,6 +1536,25 @@ function OrgSettingsForm({
               onChange={(v) => setForm({ ...form, defaultMaxWorkspaces: Number(v) || 0 })}
             />
           </Group>
+          <Switch
+            label="Run untrusted pipelines only on isolated runners"
+            description="Turn on before letting people you do not trust run pipelines. Jobs of projects not listed below run only on runners marked isolated."
+            checked={form.requireIsolatedRunners}
+            disabled={!isAdmin}
+            onChange={(e) => setForm({ ...form, requireIsolatedRunners: e.currentTarget.checked })}
+          />
+          {form.requireIsolatedRunners && (
+            <MultiSelect
+              label="Trusted projects"
+              description="Their pipelines may also run on runners that are not isolated (for example ones that deploy)"
+              placeholder="None"
+              searchable
+              disabled={!isAdmin}
+              data={(projects.data ?? []).map((p) => ({ value: String(p.id), label: p.slug }))}
+              value={form.trustedRunnerProjects.map(String)}
+              onChange={(v) => setForm({ ...form, trustedRunnerProjects: v.map(Number) })}
+            />
+          )}
           <Switch
             label="Maintenance mode"
             description="Pause new repository creations, pipeline runs, and workspace launches"

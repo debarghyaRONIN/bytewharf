@@ -40,6 +40,20 @@ pub struct OrgSettings {
     pub default_max_concurrent_runs: u32,
     pub default_max_workspaces: u32,
     pub maintenance_mode: bool,
+    /// Pipelines run only on runners a site admin marked isolated, except in the projects of
+    /// `trusted_runner_projects`. Turn on before letting people you do not trust run pipelines.
+    pub require_isolated_runners: bool,
+    /// Ids of projects whose jobs may also run on runners that are not isolated.
+    pub trusted_runner_projects: Vec<i64>,
+}
+
+impl OrgSettings {
+    /// Whether a runner may take a job of `project_id`.
+    pub fn runner_may_take(&self, runner_isolated: bool, project_id: i64) -> bool {
+        runner_isolated
+            || !self.require_isolated_runners
+            || self.trusted_runner_projects.contains(&project_id)
+    }
 }
 
 impl Default for OrgSettings {
@@ -58,6 +72,8 @@ impl Default for OrgSettings {
             default_max_concurrent_runs: 0,
             default_max_workspaces: 0,
             maintenance_mode: false,
+            require_isolated_runners: false,
+            trusted_runner_projects: Vec::new(),
         }
     }
 }
@@ -242,8 +258,8 @@ pub async fn update_org(
     JsonBody(input): JsonBody<serde_json::Map<String, Value>>,
 ) -> ApiResult<Json<OrgSettings>> {
     require_org(&state, &user, Perm::OrgSettingsManage).await?;
-    let mut merged =
-        serde_json::to_value(state.settings.get().await).map_err(ApiError::internal)?;
+    let current = state.settings.get().await;
+    let mut merged = serde_json::to_value(&current).map_err(ApiError::internal)?;
     for (k, v) in &input {
         if merged.get(k).is_none() {
             return Err(ApiError::bad_request(format!("unknown setting {k:?}")));
@@ -257,6 +273,16 @@ pub async fn update_org(
     if next.password_login == "admins" && !me.is_admin {
         return Err(ApiError::bad_request(
             "only a site admin can limit password sign-in to site admins",
+        ));
+    }
+    // Which code may run on which machines is a site admin's decision, like runners themselves.
+    if !me.is_admin
+        && (next.require_isolated_runners != current.require_isolated_runners
+            || next.trusted_runner_projects != current.trusted_runner_projects)
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "only site admins can change where pipelines may run",
         ));
     }
     let values: Vec<(String, Value)> = input

@@ -21,10 +21,11 @@ pub struct Runner {
     pub version: String,
     pub capacity: i64,
     pub executor: String,
+    /// A site admin confirmed this runner sandboxes jobs on a machine of its own.
+    pub isolated: bool,
 }
 
-const RUNNER_COLS: &str =
-    "id, name, created_at, last_seen_at, labels, paused, version, capacity, executor FROM runners";
+const RUNNER_COLS: &str = "id, name, created_at, last_seen_at, labels, paused, version, capacity, executor, isolated FROM runners";
 
 fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
     Ok(Runner {
@@ -37,6 +38,7 @@ fn runner_row(r: &Row) -> rusqlite::Result<Runner> {
         version: r.get(6)?,
         capacity: r.get(7)?,
         executor: r.get(8)?,
+        isolated: r.get(9)?,
     })
 }
 
@@ -81,6 +83,7 @@ pub struct QueuedJob {
     pub id: i64,
     pub spec: String,
     pub queued_at: Option<i64>,
+    pub project_id: i64,
 }
 
 impl Store {
@@ -101,11 +104,23 @@ impl Store {
         created_by: i64,
         executor: String,
     ) -> Result<Runner> {
+        self.create_runner_full(name, token_hash, created_by, executor, false)
+            .await
+    }
+
+    pub async fn create_runner_full(
+        &self,
+        name: String,
+        token_hash: String,
+        created_by: i64,
+        executor: String,
+        isolated: bool,
+    ) -> Result<Runner> {
         self.call(move |conn| {
             let now = now_millis();
             conn.execute(
-                "INSERT INTO runners (name, token_hash, created_by, created_at, executor) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![name, token_hash, created_by, now, executor],
+                "INSERT INTO runners (name, token_hash, created_by, created_at, executor, isolated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![name, token_hash, created_by, now, executor, isolated],
             )
             .map_err(super::conflict)?;
             Ok(Runner {
@@ -118,6 +133,7 @@ impl Store {
                 version: String::new(),
                 capacity: 1,
                 executor,
+                isolated,
             })
         })
         .await
@@ -150,10 +166,21 @@ impl Store {
     }
 
     pub async fn set_runner_paused(&self, id: i64, paused: bool) -> Result<Runner> {
+        self.update_runner(id, Some(paused), None).await
+    }
+
+    /// Changes what a site admin controls about a runner; `None` keeps the current value.
+    pub async fn update_runner(
+        &self,
+        id: i64,
+        paused: Option<bool>,
+        isolated: Option<bool>,
+    ) -> Result<Runner> {
         self.call(move |conn| {
             if conn.execute(
-                "UPDATE runners SET paused = ?1 WHERE id = ?2",
-                params![paused, id],
+                "UPDATE runners SET paused = COALESCE(?1, paused), isolated = COALESCE(?2, isolated)
+                  WHERE id = ?3",
+                params![paused, isolated, id],
             )? == 0
             {
                 return Err(StoreError::NotFound);
@@ -194,8 +221,9 @@ impl Store {
     pub async fn queued_jobs(&self) -> Result<Vec<QueuedJob>> {
         self.call(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT j.id, j.spec, j.queued_at FROM run_jobs j
+                "SELECT j.id, j.spec, j.queued_at, rp.project_id FROM run_jobs j
                    JOIN pipeline_runs r ON r.id = j.run_id
+                   JOIN repos rp ON rp.id = r.repo_id
                   WHERE j.status = 'queued' AND r.cancel_requested = 0
                   ORDER BY j.queued_at, j.id LIMIT 1000",
             )?;
@@ -204,6 +232,7 @@ impl Store {
                     id: r.get(0)?,
                     spec: r.get(1)?,
                     queued_at: r.get(2)?,
+                    project_id: r.get(3)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -919,23 +948,24 @@ impl Store {
         job_token_hash: String,
         fits: impl Fn(&str) -> bool + Send + 'static,
     ) -> Result<Option<(Run, RunJob)>> {
-        self.claim_job_with_limit(runner_id, job_token_hash, 0, fits)
+        self.claim_job_with_limit(runner_id, job_token_hash, 0, move |spec, _| fits(spec))
             .await
     }
 
+    /// Claims the oldest queued job `fits` accepts, given its spec and its project's id.
     pub async fn claim_job_with_limit(
         &self,
         runner_id: i64,
         job_token_hash: String,
         default_max_concurrent_runs: i64,
-        fits: impl Fn(&str) -> bool + Send + 'static,
+        fits: impl Fn(&str, i64) -> bool + Send + 'static,
     ) -> Result<Option<(Run, RunJob)>> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             let now = now_millis();
             let candidate: Option<i64> = {
                 let mut stmt = tx.prepare(
-                    "SELECT j.id, j.spec
+                    "SELECT j.id, j.spec, rp.project_id
                        FROM run_jobs j
                        JOIN pipeline_runs r ON r.id = j.run_id
                        JOIN repos rp ON rp.id = r.repo_id
@@ -955,7 +985,7 @@ impl Store {
                 let mut rows = stmt.query([default_max_concurrent_runs])?;
                 let mut found = None;
                 while let Some(row) = rows.next()? {
-                    if fits(&row.get::<_, String>(1)?) {
+                    if fits(&row.get::<_, String>(1)?, row.get(2)?) {
                         found = Some(row.get(0)?);
                         break;
                     }

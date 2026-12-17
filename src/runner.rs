@@ -43,6 +43,15 @@ pub struct RunnerConfig {
     pub executor: String,
     /// Run one job, then exit: for runners an autoscaler starts per job.
     pub ephemeral: bool,
+    /// Container runtime for step containers (`--runtime`), e.g. `runsc` for gVisor.
+    pub runtime: Option<String>,
+    /// Docker network for step containers (`--network`), e.g. one whose traffic the host's
+    /// firewall keeps away from private addresses.
+    pub network: Option<String>,
+    /// Isolated mode: steps run only in containers under `runtime`, never on this host. The
+    /// runner reports its sandbox to the server, which gives untrusted projects' jobs only to
+    /// runners that are both marked isolated by an admin and report one.
+    pub isolated: bool,
 }
 
 impl RunnerConfig {
@@ -59,7 +68,7 @@ impl RunnerConfig {
                 crate::completions::normalize_executor(&raw).map_err(|e| anyhow::anyhow!("{e}"))?
             }
         };
-        Ok(Self {
+        Self {
             server: env("BYTEWHARF_URL")
                 .unwrap_or_else(|| "http://127.0.0.1:3200".into())
                 .trim_end_matches('/')
@@ -100,9 +109,54 @@ impl RunnerConfig {
                 labels.dedup();
                 labels
             },
-            executor,
             ephemeral: env("BYTEWHARF_RUNNER_EPHEMERAL").is_some_and(|v| v == "1" || v == "true"),
-        })
+            runtime: env("BYTEWHARF_RUNNER_RUNTIME"),
+            network: env("BYTEWHARF_RUNNER_NETWORK"),
+            isolated: env("BYTEWHARF_RUNNER_ISOLATED").is_some_and(|v| v == "1" || v == "true"),
+            executor,
+        }
+        .checked()
+    }
+
+    fn checked(self) -> anyhow::Result<Self> {
+        let flag_ok = |v: &str| {
+            !v.is_empty()
+                && !v.starts_with('-')
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        for (name, v) in [
+            ("BYTEWHARF_RUNNER_RUNTIME", &self.runtime),
+            ("BYTEWHARF_RUNNER_NETWORK", &self.network),
+        ] {
+            if let Some(v) = v
+                && !flag_ok(v)
+            {
+                bail!("{name}: {v:?} is not a valid name");
+            }
+        }
+        if self.isolated {
+            if is_host_executor(&self.executor) {
+                bail!(
+                    "an isolated runner runs steps in containers: use the docker or podman executor, not {}",
+                    self.executor
+                );
+            }
+            if self.runtime.is_none() {
+                bail!(
+                    "an isolated runner needs a sandboxing container runtime: set BYTEWHARF_RUNNER_RUNTIME (e.g. runsc for gVisor)"
+                );
+            }
+        }
+        Ok(self)
+    }
+
+    /// What the runner tells the server about its sandbox: the runtime, in isolated mode.
+    fn sandbox(&self) -> &str {
+        match (&self.runtime, self.isolated) {
+            (Some(r), true) => r,
+            _ => "",
+        }
     }
 }
 
@@ -228,7 +282,6 @@ async fn check_docker(cfg: &RunnerConfig) -> anyhow::Result<()> {
     match out {
         Ok(o) if o.status.success() => {
             tracing::info!("docker {}", String::from_utf8_lossy(&o.stdout).trim());
-            Ok(())
         }
         Ok(o) => bail!(
             "docker is not working: {}",
@@ -236,6 +289,45 @@ async fn check_docker(cfg: &RunnerConfig) -> anyhow::Result<()> {
         ),
         Err(e) => bail!("cannot run {:?}: {e}", cfg.docker),
     }
+    // A runtime or network that does not exist would fail every job: refuse to start instead.
+    if let Some(runtime) = &cfg.runtime {
+        let out = Command::new(&cfg.docker)
+            .args(["info", "--format", "{{json .Runtimes}}"])
+            .output()
+            .await?;
+        let runtimes: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+        if runtimes.get(runtime).is_none() {
+            bail!(
+                "container runtime {runtime:?} is not configured in {}; runtimes: {}",
+                cfg.docker,
+                String::from_utf8_lossy(&out.stdout).trim()
+            );
+        }
+        tracing::info!(runtime = %runtime, isolated = cfg.isolated, "step containers use this runtime");
+    }
+    if let Some(network) = &cfg.network {
+        let out = Command::new(&cfg.docker)
+            .args(["network", "inspect", "--format", "{{.Name}}", network])
+            .output()
+            .await?;
+        if !out.status.success() {
+            bail!("docker network {network:?} does not exist");
+        }
+    }
+    Ok(())
+}
+
+/// `--runtime` and `--network` for a container that runs a job's code.
+fn sandbox_args(cfg: &RunnerConfig) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(r) = &cfg.runtime {
+        args.extend(["--runtime".to_string(), r.clone()]);
+    }
+    if let Some(n) = &cfg.network {
+        args.extend(["--network".to_string(), n.clone()]);
+    }
+    args
 }
 
 async fn claim(client: &Client, cfg: &RunnerConfig) -> anyhow::Result<Option<Job>> {
@@ -248,6 +340,7 @@ async fn claim(client: &Client, cfg: &RunnerConfig) -> anyhow::Result<Option<Job
             "version": env!("CARGO_PKG_VERSION"),
             "capacity": if cfg.ephemeral { 1 } else { cfg.concurrency },
             "executor": cfg.executor,
+            "sandbox": cfg.sandbox(),
         }))
         .send()
         .await?;
@@ -515,6 +608,11 @@ async fn send_generated(
             "--network",
             "none",
         ])
+        .args(
+            cfg.runtime
+                .iter()
+                .flat_map(|r| ["--runtime".to_string(), r.clone()]),
+        )
         .args(["--security-opt", "no-new-privileges"])
         .args(["-v", &format!("{volume}:/workspace:ro"), "-w", "/workspace"])
         .args(["--entrypoint", "cat", image, "--", path])
@@ -1094,6 +1192,7 @@ async fn run_step(
         "bytewharf=step",
     ])
     .args(["--security-opt", "no-new-privileges"])
+    .args(sandbox_args(cfg))
     .args(["-v", &format!("{volume}:/workspace"), "-w", "/workspace"]);
     if let Some(m) = memory {
         cmd.args(["--memory", m]);
@@ -1593,6 +1692,49 @@ fn random_suffix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn config(executor: &str, runtime: Option<&str>, isolated: bool) -> RunnerConfig {
+        RunnerConfig {
+            server: "http://server".into(),
+            token: "bwr_x".into(),
+            docker: "docker".into(),
+            memory: None,
+            cpus: None,
+            pids_limit: None,
+            concurrency: 1,
+            labels: vec![],
+            executor: executor.into(),
+            ephemeral: false,
+            runtime: runtime.map(Into::into),
+            network: None,
+            isolated,
+        }
+    }
+
+    #[test]
+    fn isolated_mode_needs_a_sandboxed_container_runtime() {
+        let ok = config("docker", Some("runsc"), true).checked().unwrap();
+        assert_eq!(ok.sandbox(), "runsc");
+        assert_eq!(
+            sandbox_args(&ok),
+            ["--runtime", "runsc"].map(String::from).to_vec()
+        );
+        // Never steps on the host, never without a sandboxing runtime.
+        assert!(config("shell", Some("runsc"), true).checked().is_err());
+        assert!(config("docker", None, true).checked().is_err());
+        // Names are passed to docker as flag values, so they must be plain names.
+        assert!(
+            config("docker", Some("--privileged"), false)
+                .checked()
+                .is_err()
+        );
+        // A runtime alone does not make a runner report a sandbox.
+        assert_eq!(config("docker", Some("runsc"), false).sandbox(), "");
+        assert_eq!(
+            config("docker", None, false).checked().unwrap().sandbox(),
+            ""
+        );
+    }
 
     #[test]
     fn masks_secrets() {

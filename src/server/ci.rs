@@ -1455,6 +1455,9 @@ pub struct RunnerInput {
     name: String,
     #[serde(default)]
     executor: Option<String>,
+    /// The runner sandboxes jobs on a machine of its own (see docs on isolated runners).
+    #[serde(default)]
+    isolated: bool,
 }
 
 pub async fn create_runner(
@@ -1476,7 +1479,13 @@ pub async fn create_runner(
     let (token, hash) = new_token(RUNNER_TOKEN_PREFIX);
     let runner = state
         .store
-        .create_runner_with_executor(name, hash, require_user(&user)?.id, executor)
+        .create_runner_full(
+            name,
+            hash,
+            require_user(&user)?.id,
+            executor,
+            input.isolated,
+        )
         .await
         .map_err(|e| match e {
             StoreError::Conflict => {
@@ -1542,6 +1551,9 @@ pub struct ClaimInput {
     capacity: i64,
     #[serde(default = "default_executor")]
     executor: String,
+    /// The sandboxing runtime the runner runs steps under in isolated mode; empty otherwise.
+    #[serde(default)]
+    sandbox: String,
 }
 
 fn default_executor() -> String {
@@ -1604,9 +1616,19 @@ pub async fn claim(
             StoreError::NotFound => unauthorized(),
             other => other.into(),
         })?;
+    // Isolated only if an admin marked it so and it runs in its sandboxed mode now: a
+    // misconfigured machine gets no untrusted work.
+    let mut sandboxed = false;
     if !body.is_empty() {
         let info: ClaimInput = serde_json::from_slice(&body)
             .map_err(|e| ApiError::bad_request(format!("invalid claim: {e}")))?;
+        sandboxed = !info.sandbox.trim().is_empty();
+        if runner.isolated && !sandboxed {
+            tracing::warn!(
+                runner = %runner.name,
+                "runner is marked isolated but is not running in isolated mode; it gets only trusted projects' jobs"
+            );
+        }
         let mut labels: Vec<String> = info.labels.into_iter().take(20).collect();
         labels.sort();
         labels.dedup();
@@ -1648,15 +1670,18 @@ pub async fn claim(
         let (job_token, job_hash) = new_token(JOB_TOKEN_PREFIX);
         let have = labels.clone();
         let exec = runner_executor.clone();
-        let fits = move |spec: &str| {
-            serde_json::from_str::<Job>(spec)
-                .map(|j| {
-                    j.runs_on().iter().all(|l| have.contains(l))
-                        && crate::completions::runner_matches_executor(&exec, j.executor())
-                })
-                .unwrap_or(true)
-        };
         let org = state.settings.get().await;
+        let placement = org.clone();
+        let isolated = runner.isolated && sandboxed;
+        let fits = move |spec: &str, project_id: i64| {
+            placement.runner_may_take(isolated, project_id)
+                && serde_json::from_str::<Job>(spec)
+                    .map(|j| {
+                        j.runs_on().iter().all(|l| have.contains(l))
+                            && crate::completions::runner_matches_executor(&exec, j.executor())
+                    })
+                    .unwrap_or(true)
+        };
         if org.maintenance_mode {
             tokio::time::sleep(CLAIM_WAIT).await;
             return Ok(StatusCode::NO_CONTENT.into_response());
